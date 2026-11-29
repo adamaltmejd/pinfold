@@ -5,7 +5,7 @@
 
 ## Finding
 
-Every prototype VZ guest that ran the registry-research-toolkit release
+In check 8's six runs, every prototype VZ guest that ran the registry-research-toolkit release
 catalog build (`reg-build build --release`) corrupted its own memory
 within 54–282 s. The faults were kernel oopses, `BUG: Bad rss-counter`,
 slab freelist corruption and a `reg-build` segfault. That held with no
@@ -15,8 +15,9 @@ both pinfold's 6.18.57 kernel and Apple's 6.18.15.
 The prototype attached its disks with
 `VZDiskImageStorageDeviceAttachment initWithURL:readOnly:error:`, which
 leaves the caching mode automatic. Apple's containerization moved every
-VZ disk to the cached mode in commit 622d102 (apple/container#1041,
-closing #614 and #867), for the same symptoms under host load.
+VZ disk to the cached mode in commit 622d102
+(apple/containerization#576), after apple/container#1041, which closed
+apple/container#614 and #867,, for the same symptoms under host load.
 
 ## Runs
 
