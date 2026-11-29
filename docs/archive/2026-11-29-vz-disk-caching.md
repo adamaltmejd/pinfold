@@ -17,7 +17,7 @@ The prototype attached its disks with
 leaves the caching mode automatic. Apple's containerization moved every
 VZ disk to the cached mode in commit 622d102
 (apple/containerization#576), after apple/container#1041, which closed
-apple/container#614 and #867,, for the same symptoms under host load.
+apple/container#614 and #867, for the same symptoms under host load.
 
 ## Runs
 
