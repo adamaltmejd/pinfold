@@ -7,7 +7,7 @@ logs: `~/code/pinfold-runtime-study-2026-11-27/vzcorrupt/runs/ctl-cached/`.
 One run: the registry-research-toolkit release catalog build, 20 GiB
 guest, 8 vCPU, cached disks with full sync, balloon on, the spec's
 controller (margin 512 MiB, idle window 5 s, PSI skip above 5, relaxed
-margin 2048 MiB on sustained normal, never full size). The build was
+margin 2048 MiB on sustained normal, never full size), as prototyped. The build was
 followed by 300 s of idle. Natural host pressure only: 39 of 838 samples
 at warn, minimum free 36%, no host swapouts.
 
@@ -24,13 +24,15 @@ Two observations:
   the target to use plus margin while the build was still growing. The
   footprint fell from 10554 to 8873 MiB by the next sample, and the
   guest deflated on OOM 7 s later; the controller re-set the target.
-  This run does not show whether the reduction was worth that cost, so
-  the spec's rule is unchanged.
+  The prototype's rolling five-second rule allowed a shrink at a fresh
+  peak; the spec's rule, which shrinks only memory the guest freed, does
+  not. The spec is unchanged.
 - **Reclaim waits for pressure, by design.** After the build the guest
   used about 300 MiB, but the footprint stayed at 8952 MiB for 250 s
   while the host stayed at normal. The first warn shrank it to 2536 MiB.
 
 Check 8's safety criteria pass: under the balloon the build completed
 without faults or a long stall. Its tuning criteria (wall time, reclaim
-depth) are inconclusive in one run and move to the controller's
-implementation, where the real controller can be measured.
+depth) are inconclusive in one run. Decision: they are deferred to the
+controller's implementation and measured there (https://github.com/adamaltmejd/pinfold/issues/525), since only the
+safety criteria could block the design.
