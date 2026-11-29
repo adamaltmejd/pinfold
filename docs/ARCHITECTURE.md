@@ -1620,8 +1620,9 @@ pinfold. The next `up` naming a disk pinfold created whose box never came
 ready treats it as absent: it removes it and creates it again. Before
 `ready` the guest syncs each new disk's copy. pinfold then fsyncs the
 disk's image, so a disk whose box came ready holds its whole `from` after
-a host power loss. On macOS each writable disk attaches in VZ's full
-synchronization mode, so a guest flush reaches stable storage. A disk has no
+a host power loss. On macOS every VZ disk, in box and job VMs, attaches
+in VZ's cached caching mode (apple/container#614), and each writable disk
+in its full synchronization mode, so a guest flush reaches stable storage. A disk has no
 labels and no owner beyond its attachments. A disk, its file, its
 attachments and its records belong to one state root; another root
 naming the same disk gets its own. Free extents of at least
