@@ -13,20 +13,24 @@ at warn, minimum free 36%, no host swapouts.
 
 | Criterion (written before the runs) | Result |
 |---|---|
-| Build completes | rc=0 in 517 s; no console faults, no OOM kill. Balloon off took 397–501 s in three runs |
-| No stall: PSI full avg10 > 10 for 60 s, or any > 40 | Longest span above 10 was 14 s; maximum 22.7 |
-| Reclaim after idle | One shrink at warn returned 6.4 GiB within 30 s; footprint 2536 MiB against a 2327 MiB allowance |
+| Build completes | Pass: rc=0, no console faults, no OOM kill |
+| No stall: PSI full avg10 > 10 for 60 s, or any > 40 | Pass: longest span above 10 was 14 s; maximum 22.7 |
+| Wall time within 25% of balloon off | Inconclusive: 517 s against 397 and 501 s for the two matched balloon-off runs (cached, full sync) |
+| Reclaim: mean footprint above use plus margin ≤ 1 GiB, over 60 samples from 60 s after the last shrink | Inconclusive: the run ended 60 s after that shrink. One shrink at warn cut the footprint from 8952 to 2536 MiB within 30 s; the last 60 samples average 1879 MiB above use plus margin, measured partly after the target relaxed |
 
 Two observations:
 
 - **A growing guest was shrunk.** At warn onset (74 s) the controller set
   the target to use plus margin while the build was still growing. The
-  guest deflated on OOM 7 s later, and the controller re-set the target.
-  Nothing was gained: memory the guest never touched costs the host
-  nothing. The spec now shrinks only below the guest's peak since the
-  last target.
+  footprint fell from 10554 to 8873 MiB by the next sample, and the
+  guest deflated on OOM 7 s later; the controller re-set the target.
+  This run does not show whether the reduction was worth that cost, so
+  the spec's rule is unchanged.
 - **Reclaim waits for pressure, by design.** After the build the guest
   used about 300 MiB, but the footprint stayed at 8952 MiB for 250 s
   while the host stayed at normal. The first warn shrank it to 2536 MiB.
 
-This closes check 8.
+Check 8's safety criteria pass: under the balloon the build completed
+without faults or a long stall. Its tuning criteria (wall time, reclaim
+depth) are inconclusive in one run and move to the controller's
+implementation, where the real controller can be measured.

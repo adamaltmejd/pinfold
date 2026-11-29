@@ -806,10 +806,9 @@ Builder, converter and formatter VMs carry none.
   - Init streams MemAvailable and PSI to the owner over the box's vsock,
     on a connection the owner opens (Transport). The owner's heartbeat
     on it carries nothing init uses. The guest boots with `psi=1`.
-  - On warn or critical, the target drops to the guest's use plus a
-    margin only below memory the guest has freed: its peak use since the
-    last target, once that memory has been idle for a few seconds. A
-    guest still growing is not shrunk.
+  - On warn or critical, the target becomes the guest's use plus a
+    margin, applied only after the memory the guest freed has been idle
+    for a few seconds.
   - It skips a guest under its own memory pressure, and sets the target
     again after any deflate.
   - On a sustained return to normal it relaxes the margin. It does not
