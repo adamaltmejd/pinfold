@@ -14,8 +14,12 @@ on:
         description: Firecracker version to build for, like v1.18.0; empty for vmm.toml's
         type: string
         default: ""
-      config_sha256:
-        description: sha256 of that version's guest config; required with firecracker
+      config_sha256_x86_64:
+        description: sha256 of that version's x86_64 guest config; required with firecracker
+        type: string
+        default: ""
+      config_sha256_aarch64:
+        description: sha256 of that version's aarch64 guest config; required with firecracker
         type: string
         default: ""
 
@@ -24,8 +28,16 @@ permissions:
 
 jobs:
   build:
-    name: Build
-    runs-on: ubuntu-26.04
+    name: Build ${{ matrix.arch }}
+    # build.sh builds for the runner's architecture.
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-26.04
+          - arch: aarch64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,7 +52,7 @@ jobs:
       - name: Build
         env:
           GUEST_FIRECRACKER: ${{ inputs.firecracker }}
-          GUEST_CONFIG_SHA256: ${{ inputs.config_sha256 }}
+          GUEST_CONFIG_SHA256: ${{ inputs[format('config_sha256_{0}', matrix.arch)] }}
         run: |
           if [ -n "$GUEST_FIRECRACKER$GUEST_CONFIG_SHA256" ]; then
             echo "$GUEST_FIRECRACKER" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'
@@ -50,7 +62,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: guest-kernel
+          name: guest-kernel-${{ matrix.arch }}
           path: dist/*
           if-no-files-found: error
 
@@ -69,11 +81,13 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: guest-kernel
+          pattern: guest-kernel-*
+          merge-multiple: true
           path: dist
 
       # A prerelease is never the latest release, which `pinfold update`
-      # reads. A new build needs new pins.
+      # reads. An existing release gains only the kernels it lacks; a
+      # published asset is never replaced. A new build needs new pins.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -83,7 +97,15 @@ jobs:
           firecracker=v$(sed -n 's/^version = "\([^+"]*\)+[^"]*"$/\1/p' crates/pinfold/vmm.toml)
           firecracker=${GUEST_FIRECRACKER:-$firecracker}
           tag="guest-kernel-$KERNEL-firecracker-$firecracker"
-          printf 'Firecracker guest kernel %s with Firecracker %s guest config.\n\n## Caller changes\n\nNone\n' \
-            "$KERNEL" "$firecracker" >"$RUNNER_TEMP/notes"
-          gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "$tag" --notes-file "$RUNNER_TEMP/notes" dist/*
+          if published=$(gh release view "$tag" --json assets --jq '.assets[].name'); then
+            for kernel in dist/*; do
+              if ! printf '%s\n' "$published" | grep -qxF "${kernel##*/}"; then
+                gh release upload "$tag" "$kernel"
+              fi
+            done
+          else
+            printf 'Guest kernel %s from Firecracker %s guest configs: vmlinux for Firecracker on x86_64, Image for Virtualization.framework on aarch64.\n\n## Caller changes\n\nNone\n' \
+              "$KERNEL" "$firecracker" >"$RUNNER_TEMP/notes"
+            gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "$tag" --notes-file "$RUNNER_TEMP/notes" dist/*
+          fi

@@ -261,7 +261,7 @@ def replace(text, old, new):
 
 def repin_firecracker(texts, cutoff):
     """Move Firecracker in vmm.toml with the guest kernel release built for it
-    and the guest config pin it implies. The release must already exist: the
+    and the guest config pins it implies. The release must already exist: the
     guest-kernel workflow publishes it, never this script."""
     vmm = tomllib.loads(texts[VMM])
     firecracker, kernel = vmm["asset"]
@@ -302,16 +302,18 @@ def repin_firecracker(texts, cutoff):
         raise ValueError(f"{kernel_url}: no publisher SHA-256")
     kernel_sha = verified(kernel_url, "sha256", bytes.fromhex(digest[7:]))
     [(url, sha)] = rows
-    config = fetch(
-        "https://raw.githubusercontent.com/firecracker-microvm/firecracker/"
-        f"v{target}/resources/guest_configs/"
-        f"microvm-kernel-ci-x86_64-{pinned.rsplit('.', 1)[0]}.config"
-    )
-    old = re.search(r"^CONFIG_SHA256=[0-9a-f]{64}$", texts[KERNEL], re.MULTILINE)[0]
+    for arch in ["x86_64", "aarch64"]:
+        config = fetch(
+            "https://raw.githubusercontent.com/firecracker-microvm/firecracker/"
+            f"v{target}/resources/guest_configs/"
+            f"microvm-kernel-ci-{arch}-{pinned.rsplit('.', 1)[0]}.config"
+        )
+        key = f"{arch.upper()}_CONFIG_SHA256"
+        old = re.search(rf"^{key}=[0-9a-f]{{64}}$", texts[KERNEL], re.MULTILINE)[0]
+        texts[KERNEL] = replace(
+            texts[KERNEL], old, f"{key}={hashlib.sha256(config).hexdigest()}"
+        )
     print(f"firecracker {current} -> {target}, guest kernel -> {tag}")
-    texts[KERNEL] = replace(
-        texts[KERNEL], old, f"CONFIG_SHA256={hashlib.sha256(config).hexdigest()}"
-    )
     for old, new in [
         (firecracker["url"], url),
         (firecracker["sha256"], sha),
