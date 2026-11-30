@@ -78,10 +78,9 @@ Not protected:
   A bind mount of part of a project or a protected path is not recognized
   as inside it. A share folder is also a share.
 - A share exposes all its readable contents, including ignored and untracked
-  files, Git history and repository configuration. Allowed model endpoints
-  can receive those contents. Working files have no protection against
-  deletion, corruption or concurrent edits, no conflict detection and no
-  atomic snapshot. Reads may be stale or internally inconsistent, box Git reads can
+  files, Git history and repository configuration. Working files have no
+  protection against deletion, corruption or concurrent edits, no conflict
+  detection and no atomic snapshot. Reads may be stale or internally inconsistent, box Git reads can
   fail after host Git writes, and a failed write may still damage a file.
   No fixed visibility or recovery delay is guaranteed. A share file
   hard-linked to a file outside the share, Git objects from a local clone
@@ -99,10 +98,10 @@ Not protected:
 - Host and box Git in one share. A host Git command that rewrites the index
   (`git status`, `git diff`, `git add`, `git commit`) while the box uses Git
   can make a box commit record other files as deleted and exit 0.
-  `GIT_OPTIONAL_LOCKS=0` stops host `git status` from rewriting the index.
-  Host `git diff` still rewrites it, and host commits while the box commits
-  still drop commits from the branch and record files as deleted. A box commit within
-  about a second of a host commit can drop the host commit from the branch.
+  `GIT_OPTIONAL_LOCKS=0` stops host `git status`, not `git diff`, from
+  rewriting the index. Host commits while the box commits still drop
+  commits from the branch and record files as deleted, and a box commit
+  within about a second of a host commit can drop the host commit.
   Lost commits survive only in the reflog or as dangling objects, if at all.
 - There is no cross-box coordination. A box-created nested `.git` can change
   the project selected by discovery, including a linked worktree’s selected
@@ -114,11 +113,9 @@ Not protected:
   boundary: another process can replace it between the check and use.
   Host creation of aliases or replacement of admitted mount sources during
   a run is outside the admission guarantee.
-- Project contents: an agent with a model API can put them in a prompt.
 - What the host does with fetched refs: merging, checking out, building
-  or opening them runs the box's content as the user. A merged
-  `.husky/pre-commit`, editor config or planted `sub/.git`
-  is the user's from then on.
+  or opening them runs the box's content as the user (host execution,
+  above).
 - The Git remote's guarantee ends at refs under `refs/remotes/box/*` and
   new tags under `refs/tags/*`, and Git writes them:
   - A refspec on the command line that maps a ref to another name
@@ -578,13 +575,11 @@ The box spec `up` reads from stdin:
   follows nothing inside a live host tree.
 - An image symlink along a destination fails the start (Lifecycle step
   5); admission does not inspect the image tree.
-- Share admission resolves one set of protected host directories: pinfold's
-  configuration, state, cache, artifacts, supplied init and ownership
-  directories, and the selected profile directories. A share source that
-  contains or is contained by any resolved protected directory refuses as
-  `spec`, including targets of externally linked directories. Selected
-  profile files are protected too. These share checks add no refusal for
-  readonly mounts or disks.
+- Share admission resolves the protected paths (Configuration) other than
+  the project's own configuration files. A share source that contains or
+  is contained by one refuses as `spec`, including targets of externally
+  linked directories. These checks add no refusal for readonly mounts or
+  disks.
 - A guest `chown` changes nothing on the host; every file the box
   creates in a share is the host user's.
 - macOS supplies Git an exact-path `safe.directory` exception for each
@@ -777,14 +772,12 @@ run ...` (or `events`); it may never have existed or have been removed
   over the exec connection, after boot, and the exec service holds it in
   memory.
 
-On macOS, read-only is the guest's mount flag. VZ also shares the
+On macOS, read-only is the guest's mount flag; the controls above keep
+box processes from removing or replacing the mount. VZ also shares the
 directory read-only, as defence in depth against a guest-kernel
-compromise, which is outside this protection. The uid, capability,
-`no_new_privs`, read-only root and nested user namespace controls above
-prevent ordinary box processes from removing or replacing the read-only
-mount.
-Every process that looks at a share runs as the host uid. Box work
-cannot list the exec service's `/proc/<pid>/fd`.
+compromise, which is outside this protection. Every process that looks
+at a share runs as the host uid. Box work cannot list the exec service's
+`/proc/<pid>/fd`.
 
 Runtime command lines and VM configurations are built as data.
 
@@ -839,9 +832,8 @@ The VMM's standard descriptors are `/dev/null`. Its only other
 descriptors from the owner are read-write ones on the images it
 writes, which hold their locks (Transport).
 
-A compromised VMM reaches only that tree, as the user: no home, no other
-box's disks or socket, no host network or abstract socket, no host
-process. Getting further needs a host kernel bug.
+A compromised VMM reaches only that tree, as the user; getting further
+needs a host kernel bug.
 
 ### Process supervision
 
@@ -1395,11 +1387,11 @@ Caller context and local image metadata are frozen. The builder guest uses
 pinned BuildKit's native Dockerfile frontend; `#syntax` cannot select another.
 The host leases and validates every local image identity the build consults and
 supplies its OCI context; metadata lookup closes before RUN. The selected job and
-source policy are host-written on a separate read-only device attached blank
-at boot; the host writes it through its fixed backing without resizing or replacing
-it, then syncs and closes its writers before authorizing use; init leaves
-that device unopened until authorization, then invalidates its block cache
-and mounts it read-only. A deleted identity
+source policy are on a read-only device of their own, attached blank at boot.
+The host writes it in place at its fixed size, then syncs and closes its writers
+and authorizes use; only then does init open it, drop its block cache and mount
+it read-only.
+A deleted identity
 fails preparation and is never retargeted. A source policy refuses
 managed-image registry fallback and pins discovered external image digests for
 the build pass; those digests are internal metadata, not an attestation of
