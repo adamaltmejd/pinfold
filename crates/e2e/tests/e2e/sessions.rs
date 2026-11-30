@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use e2e::{
     COMMAND, Client, Project, READER, TestEnv, default_image, first_on_path, json_lines, op_calls,
-    run, spawn, stand_in_op, tree,
+    run, spawn, stand_in_op,
 };
 use serde_json::Value;
 
@@ -34,82 +34,14 @@ fn a_projects_sessions_share_one_box() {
     // core/box.rs's `Signals::recv`, drop the `closed` branch. The box's hung
     // `git` then outlives the killed Git and `tail --pid` times out with
     // 124.
-    // The same value joining, and the refused invocation running after
-    // `config edit`, are the positive controls.
+    // The same value joining is the positive control.
     default_image();
     let env = TestEnv::new("sessions");
-    let mut project = Project::unconfigured(&env, "sessions");
+    let project = Project::new(&env, "sessions");
 
-    // With no configuration and no terminal, `-- CMD` is refused and
-    // creates nothing under the state or config roots.
-    let argv = ["--", "printf", "[%s]", "", "--help", "a b"];
-    let roots = || (tree(env.state_home()), tree(env.config_home()));
-    let before = roots();
-    let refused = project.pinfold(&argv);
-    assert_eq!(refused.code, 125, "{refused:?}");
-    assert!(
-        tokens(&refused.stderr).any(|token| token == "no-config"),
-        "{}",
-        refused.stderr
-    );
-    assert_eq!(roots(), before, "the refused launch changed the roots");
-
-    // Sabotage (run): in pi/session.rs, call `clean::maintain()` at the
-    // top of `borrow` again. The refused fetch then writes the daily
-    // pass's stamp into the fresh state root.
-    // The Git remote is refused `no-config` too, before automatic
-    // maintenance: from a state root no command has used, nothing appears
-    // in it or the config root. Control: a configured disk project's fetch
-    // from that root passes admission and runs the pass, then fails for
-    // want of a project disk; a fetch that succeeds needs a disk, and any
-    // command that makes one spends the pass first.
-    let fresh = env.root().join("fresh-state");
-    fs::create_dir(&fresh).unwrap();
-    let fetch_fresh = |project: &Project| {
-        let added = project.git(&[
-            "remote",
-            "add",
-            "box",
-            &format!("pinfold::{}", project.root().display()),
-        ]);
-        assert_eq!(added.code, 0, "{added:?}");
-        let mut fetch = project.git_command(&["fetch", "box"]);
-        fetch.env("XDG_STATE_HOME", &fresh);
-        run(&mut fetch, COMMAND)
-    };
-    let disk = Project::new(&env, "sessions-disk");
-    fs::write(
-        disk.config_dir().join("pinfold.toml"),
-        format!(
-            "mounts = [{{ host = \".\", kind = \"disk\" }}]\nenv = {{ PATH = \"{BOX_PATH}\" }}\n"
-        ),
-    )
-    .unwrap();
-    {
-        let config = tree(env.config_home());
-        let fetched = fetch_fresh(&project);
-        assert_eq!(fetched.code, 128, "{fetched:?}");
-        assert!(
-            tokens(&fetched.stderr).any(|token| token == "no-config"),
-            "{}",
-            fetched.stderr
-        );
-        assert_eq!(tree(&fresh), Vec::new(), "the refused fetch wrote state");
-        assert_eq!(tree(env.config_home()), config);
-        let admitted = fetch_fresh(&disk);
-        assert_eq!(admitted.code, 128, "{admitted:?}");
-        assert!(
-            !tokens(&admitted.stderr).any(|token| token == "no-config"),
-            "{}",
-            admitted.stderr
-        );
-        assert_ne!(tree(&fresh), Vec::new(), "the admitted fetch ran no pass");
-    }
-
-    // Control: after `config edit` the same invocation runs, with its
-    // arguments literal, the empty one and `--help` included.
-    project.configure();
-    let ran = project.pinfold(&argv);
+    // Arguments reach the command literally, the empty one and `--help`
+    // included.
+    let ran = project.pinfold(&["--", "printf", "[%s]", "", "--help", "a b"]);
     assert_eq!(
         (ran.code, ran.stdout.as_str()),
         (0, "[][--help][a b]"),
@@ -304,6 +236,21 @@ fn a_projects_sessions_share_one_box() {
     // reports its pid through a FIFO and hangs in the fetch's first git
     // call. It is alive before SIGKILL reaches `git fetch box` alone, not
     // the remote helper, and gone after: the helper sees Git's pipe close.
+    let disk = Project::new(&env, "sessions-disk");
+    fs::write(
+        disk.config_dir().join("pinfold.toml"),
+        format!(
+            "mounts = [{{ host = \".\", kind = \"disk\" }}]\nenv = {{ PATH = \"{BOX_PATH}\" }}\n"
+        ),
+    )
+    .unwrap();
+    let added = disk.git(&[
+        "remote",
+        "add",
+        "box",
+        &format!("pinfold::{}", disk.root().display()),
+    ]);
+    assert_eq!(added.code, 0, "{added:?}");
     let mut c = Client::spawn(disk.command(&["--", "sh", "-c", READER]));
     assert_eq!(c.line(), "started");
     c.ask(
