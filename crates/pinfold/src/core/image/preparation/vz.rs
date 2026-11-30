@@ -204,6 +204,7 @@ fn watch(
     // The join reports the failure too, whichever the job saw first.
     Err(match stopped {
         Ok(()) => io::Error::other(detail),
+        Err(error) if runtime::unconfirmed(&error) => error,
         Err(error) => io::Error::other(format!("{detail}; stopping it: {error}")),
     })
 }

@@ -303,9 +303,15 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
     // Proxy workers end before retirement can authorize resource deletion.
     let stopped_proxy = proxy.as_mut().map_or(Ok(()), |(server, _)| server.stop());
     // A wait error is not proof of death. Recheck the VMM's image locks
-    // before deleting state.
+    // before deleting state. A VM VZ never confirmed stopped may lock its
+    // images later: its claim and state stay for recovery.
+    let unconfirmed = matches!(&result, Err(error) if crate::core::runtime::unconfirmed(error));
     let cleanup = async {
         stopped_proxy?;
+        if unconfirmed {
+            claim.finish(false).await?;
+            return Err(io::Error::other("a VM may still run; its claim stays"));
+        }
         crate::core::runtime::wait_released(&name, STOPPED_WAIT)?;
         claim.retire_previous()?;
         let writable = tokio::task::spawn_blocking(move || {
@@ -1002,24 +1008,25 @@ async fn run_job(
                 }
             },
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
-                cancel.store(true, Ordering::Release); let _ = reader.await;
-                Err(io::Error::other("resource: builder job deadline"))
+                cancel.store(true, Ordering::Release);
+                unconfirmed_or(reader.await, io::Error::other("resource: builder job deadline"))
             },
             _ = claim.stop_requested() => {
-                cancel.store(true, Ordering::Release); let _ = reader.await;
-                Err(io::ErrorKind::Interrupted.into())
+                cancel.store(true, Ordering::Release);
+                unconfirmed_or(reader.await, io::ErrorKind::Interrupted.into())
             },
             _ = &mut audit.failure => {
-                cancel.store(true, Ordering::Release); let _ = reader.await;
-                Err(io::Error::other("audit-log: builder audit failed"))
+                cancel.store(true, Ordering::Release);
+                unconfirmed_or(reader.await, io::Error::other("audit-log: builder audit failed"))
             },
         }
     }.await;
-    // The job's own error says more than the VM's; the VM's still fails an
-    // otherwise complete job.
-    let stopped = vm.stop().await;
-    let received = received?;
-    stopped?;
+    // The job's own error says more than the VM's, unless VZ never
+    // confirmed the stop; the VM's still fails an otherwise complete job.
+    let received = match vm.stop().await {
+        Err(error) if crate::core::runtime::unconfirmed(&error) => return Err(error),
+        stopped => received.and_then(|received| stopped.map(|()| received))?,
+    };
     if phase.egress() && matches!(&received, Received::Oci(_) | Received::Failed(_)) {
         clean_cache(prepared, cancel, claim, audit).await?;
     }
@@ -1099,14 +1106,24 @@ async fn watch_worker<T>(
         result = &mut worker => result.map_err(io::Error::other)?,
         _ = claim.stop_requested() => {
             cancel.store(true, Ordering::Release);
-            let _ = worker.await;
-            Err(io::ErrorKind::Interrupted.into())
+            unconfirmed_or(worker.await, io::ErrorKind::Interrupted.into())
         },
         _ = audit_failed => {
             cancel.store(true, Ordering::Release);
-            let _ = worker.await;
-            Err(io::Error::other("audit-log: builder audit failed"))
+            unconfirmed_or(worker.await, io::Error::other("audit-log: builder audit failed"))
         },
+    }
+}
+
+/// A cancelled worker's formatter VZ never confirmed stopped is its
+/// failure; otherwise `stopped`, what cancelled it.
+fn unconfirmed_or<T>(
+    joined: Result<io::Result<T>, tokio::task::JoinError>,
+    stopped: io::Error,
+) -> io::Result<T> {
+    match joined {
+        Ok(Err(error)) if crate::core::runtime::unconfirmed(&error) => Err(error),
+        _ => Err(stopped),
     }
 }
 

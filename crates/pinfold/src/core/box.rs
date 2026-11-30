@@ -407,12 +407,18 @@ impl Box {
             claim.starting();
         }
         if let Some(stopped) = stopped {
-            if let Ok(claimed) = claimed {
-                claim.retire()?;
-                claimed.undo(runtime, &plan.name);
-            }
+            let error = match claimed {
+                Ok(claimed) => {
+                    claim.retire()?;
+                    claimed.undo(runtime, &plan.name);
+                    stopped
+                }
+                // A formatter VZ never confirmed stopped is the failure.
+                Err(Err(error)) if kept => error.into(),
+                Err(_) => stopped,
+            };
             claim.finish(!kept).await?;
-            return Err(stopped);
+            return Err(error);
         }
         let claimed = match claimed {
             Ok(claimed) => claimed,
@@ -465,7 +471,6 @@ impl Box {
                 &mut progress,
             )
             .await?;
-            disk::filled(runtime, &progress.claimed.created)?;
             // Last before ready: every ready run has a launch record, and a
             // run that fails to start leaves none.
             runs::write_launch(&run_id, launch_record(&plan, &observed, &image))?;
@@ -486,6 +491,9 @@ impl Box {
                 return Err(Stop::NotReady("box exited before ready".to_string()));
             }
             claim.ready().map_err(Stop::Failed)?;
+            // Only a committed ready fills a new disk: a failed start's stays
+            // unfilled, so a retry fills it again.
+            disk::filled(runtime, &progress.claimed.created).map_err(Stop::Failed)?;
             Ok(result)
         });
         let (labels, egress_log) = match started {

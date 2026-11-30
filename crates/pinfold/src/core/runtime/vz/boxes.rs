@@ -275,8 +275,9 @@ impl Dial for Guest {
 
 /// What the owner asks of the watcher.
 enum Request {
-    /// The memory stream, once ready.
-    Heartbeat(UnixStream),
+    /// The memory stream, once ready. The answer comes once the stream
+    /// stood with no VZ event pending, or after the VM's end.
+    Heartbeat(UnixStream, oneshot::Sender<()>),
     /// Stop the VM, unless it already ended, and answer once VZ reports it
     /// stopped.
     Stop(oneshot::Sender<io::Result<()>>),
@@ -395,9 +396,14 @@ impl Box {
         let stream = joined
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
+        let (checked, check) = oneshot::channel();
         self.requests
-            .send(Request::Heartbeat(stream))
+            .send(Request::Heartbeat(stream, checked))
             .map_err(|_| "the box's watcher ended".to_string())?;
+        let _ = check.await;
+        if let Some(detail) = self.ended.borrow().clone() {
+            return Err(format!("box exited before ready: {detail}"));
+        }
         self.connector.close_boot();
         Ok(())
     }
@@ -514,6 +520,7 @@ fn watch_vm(
     let mut vm = Some(vm);
     let mut booted = Some(booted);
     let mut heartbeat = None::<UnixStream>;
+    let mut checked = None::<oneshot::Sender<()>>;
     // The stop's outcome when the watcher stopped the VM itself.
     let mut stopped: Option<io::Result<()>> = None;
     let end = |detail: &str| {
@@ -530,7 +537,10 @@ fn watch_vm(
             Err(mpsc::TryRecvError::Disconnected) => Some(Request::Stop(oneshot::channel().0)),
         };
         match request {
-            Some(Request::Heartbeat(stream)) => heartbeat = Some(stream),
+            Some(Request::Heartbeat(stream, answer)) => {
+                heartbeat = Some(stream);
+                checked = Some(answer);
+            }
             Some(Request::Stop(answer)) => {
                 let result = match (vm.take(), stopped.take()) {
                     (Some(vm), _) => vm.stop().map(drop),
@@ -544,10 +554,18 @@ fn watch_vm(
             None => {}
         }
         let Some(running) = vm.as_ref() else {
+            checked.take();
             thread::sleep(HEARTBEAT_INTERVAL);
             continue;
         };
-        let ending = match running.events().recv_timeout(HEARTBEAT_INTERVAL) {
+        // A readiness check drains VZ's pending events, beating the stream
+        // after each, before it answers.
+        let wait = match checked {
+            Some(_) => Duration::ZERO,
+            None => HEARTBEAT_INTERVAL,
+        };
+        let mut drained = false;
+        let ending = match running.events().recv_timeout(wait) {
             Ok(Event::Boot(stream)) => match booted.take() {
                 Some(booted) => {
                     let _ = booted.send(stream);
@@ -556,7 +574,11 @@ fn watch_vm(
                 None => Some(State::Running),
             },
             Ok(Event::Stopped(_)) => Some(running.state()),
-            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Ok(_) => None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                drained = true;
+                None
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => Some(State::Error),
         }
         .or_else(|| {
@@ -564,6 +586,9 @@ fn watch_vm(
             (!beat(stream)).then(|| settle(running))
         });
         let Some(state) = ending else {
+            if drained && let Some(answer) = checked.take() {
+                let _ = answer.send(());
+            }
             continue;
         };
         heartbeat = None;
@@ -714,12 +739,14 @@ fn broker_client(
 /// (Transport). The owner holds the VZ connection, so only this shutdown
 /// ends it before the guest does. A failed write to the guest leaves the
 /// guest's side to the other copy, which first relays what the guest sent
-/// before it ended: its EXIT among it.
+/// before it ended: its EXIT among it. A client's hangup is watched apart
+/// from the copies: the copy up may block on a guest that stopped reading.
 fn relay(client: &UnixStream, guest: &UnixStream) {
     let close = || {
         let _ = client.shutdown(Shutdown::Both);
         let _ = guest.shutdown(Shutdown::Both);
     };
+    let done = AtomicBool::new(false);
     thread::scope(|scope| {
         let up = thread::Builder::new().spawn_scoped(scope, || {
             let mut bytes = [0; 64 << 10];
@@ -736,9 +763,28 @@ fn relay(client: &UnixStream, guest: &UnixStream) {
             }
             close();
         });
-        if up.is_ok() {
+        let hangup = thread::Builder::new().spawn_scoped(scope, || {
+            // macOS reports POLLHUP once the client's side closed, even
+            // with its bytes still unread.
+            while !done.load(Ordering::Acquire) {
+                let deadline = Instant::now() + BROKER_DEADLINE;
+                let hung_up = pipe::wait_ready(
+                    Some(client.as_fd()),
+                    nix::poll::PollFlags::POLLHUP,
+                    deadline,
+                    Some(&done),
+                    "box broker",
+                );
+                if hung_up.is_ok() {
+                    close();
+                    return;
+                }
+            }
+        });
+        if up.is_ok() && hangup.is_ok() {
             let _ = io::copy(&mut &*guest, &mut &*client);
         }
+        done.store(true, Ordering::Release);
         close();
     });
 }
