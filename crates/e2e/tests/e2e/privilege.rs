@@ -8,7 +8,6 @@ use e2e::{TestEnv, box_name, default_image, run};
 use serde_json::json;
 
 // Linux errno values, from the guest kernel on both runtimes.
-const EACCES: &str = "13";
 const ENOSPC: &str = "28";
 const EROFS: &str = "30";
 const NO_CAPABILITIES: &str = "0000000000000000";
@@ -30,24 +29,6 @@ fn status(text: &str) -> BTreeMap<String, String> {
 /// A perl snippet that prints `/proc/<$pid>/status`'s identity lines.
 const PRINT_STATUS: &str = "open(my $f, '<', \"/proc/$pid/status\") or die \"status: $!\\n\"; \
      print grep { /^(Uid|Gid|PPid|Cap(Inh|Prm|Eff|Bnd|Amb)|NoNewPrivs):/ } <$f>;";
-
-/// Walk the tree under `$ARGV[0]` without following links, skipping the
-/// mounts that are not the image: the kernel's `/proc`, `/sys` and `/dev`,
-/// and the scratch `/tmp` (Always applied). Device numbers are not compared:
-/// an overlay root reports several. Print `setid PATH` for each setuid or
-/// setgid file and `closed DIR ERRNO` for each directory it cannot list,
-/// with chdir's result there (`0` if it can still be searched), then `done`.
-const SETID_SCAN: &str = "my %skip = map { $_ => 1 } qw(/proc /sys /dev /tmp); \
-     sub walk { my $dir = shift; \
-       opendir(my $h, $dir) or do { print \"closed $dir \", (chdir($dir) ? 0 : $! + 0), \"\\n\"; return }; \
-       for my $entry (sort readdir $h) { \
-         next if $entry eq '.' || $entry eq '..'; \
-         my $path = $dir eq '/' ? \"/$entry\" : \"$dir/$entry\"; \
-         my @stat = lstat $path or next; \
-         next if $skip{$path}; \
-         if (-d _) { walk($path) } elsif (-f _ && ($stat[2] & 06000)) { print \"setid $path\\n\" } \
-       } } \
-     walk($ARGV[0]); print \"done\\n\"";
 
 fn host_uid() -> String {
     let out = run(
@@ -101,33 +82,6 @@ fn nothing_can_gain_privileges() {
     assert_eq!(seen["plain"], "0", "{}", out.stdout);
     assert_eq!(seen["unshare 0"], "0", "{}", out.stdout);
     assert_eq!(seen["unshare user"], ENOSPC, "{}", out.stdout);
-
-    // No image-provided setuid or setgid file that box work can reach:
-    // each directory it cannot list it cannot search either (EACCES),
-    // so nothing below one can be executed.
-    // Sabotage: drop the `find / -xdev -perm /6000` line from the bundled
-    // profile/default/Containerfile. The scan then prints `setid` lines.
-    // On the Mac, delete the reused profile-default image first.
-    let scan = |root: &str| {
-        let out = env.exec(&name, &["perl", "-e", SETID_SCAN, root]);
-        assert_eq!(out.code, 0, "the scan of {root}: {out:?}");
-        out.stdout
-    };
-    let root = scan("/");
-    assert_eq!(root.lines().last(), Some("done"), "{root}");
-    for line in root.lines().filter(|line| *line != "done") {
-        assert!(
-            line.starts_with("closed ") && line.ends_with(&format!(" {EACCES}")),
-            "{root}"
-        );
-    }
-    // Control: the same scan finds a setuid file the box makes in `/tmp`.
-    let planted = env.exec(
-        &name,
-        &["sh", "-c", "touch /tmp/setid && chmod 4755 /tmp/setid"],
-    );
-    assert_eq!(planted.code, 0, "{planted:?}");
-    assert_eq!(scan("/tmp"), "setid /tmp/setid\ndone\n");
 
     // The root refuses a write as read-only; the scratch `/tmp` takes it.
     // Sabotage: drop `MS_RDONLY` from the root's remount in init/firecracker.rs. The

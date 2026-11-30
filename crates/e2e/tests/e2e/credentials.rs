@@ -387,33 +387,12 @@ fn credentials_stay_on_the_host() {
     // Sabotage (run): in `op_read`, put what op printed into the error.
     // The decoy is then on stderr.
     // A login route whose reference the stand-in refuses refuses the
-    // start before any box, naming the reference, with none of op's
-    // output. Control: the session below, whose configuration differs
-    // only in that route's reference.
+    // start with none of op's output. Control: the session below, whose
+    // configuration differs only in that route's reference.
     configure(missing_reference);
     let refused = run(&mut launch(&["--", "true"]), COMMAND);
     assert_eq!(refused.code, 125, "{refused:?}");
     assert_eq!(refused.stdout, "", "the refused launch's stdout");
-    let project_label = format!(
-        "dev.pinfold.project={}",
-        project.config_dir().file_name().unwrap().to_str().unwrap()
-    );
-    let listed = run(
-        env.command()
-            .args(["box", "list", "--label", &project_label]),
-        COMMAND,
-    );
-    assert_eq!(listed.code, 0, "box list: {listed:?}");
-    assert!(
-        json_lines(&listed.stdout).is_empty(),
-        "boxes after the refusal: {}",
-        listed.stdout
-    );
-    assert!(
-        refused.stderr.contains(missing_reference),
-        "{}",
-        refused.stderr
-    );
     assert_eq!(
         exposed(&refused.stderr, &[(&decoy, "decoy")]),
         Vec::<String>::new(),

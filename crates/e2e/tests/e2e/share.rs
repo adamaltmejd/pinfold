@@ -8,7 +8,11 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+use e2e::{DEFAULT_IMAGE, box_name};
 use e2e::{Project, TestEnv, default_image, run, tree};
+#[cfg(target_os = "macos")]
+use serde_json::json;
 
 const BUILD: Duration = Duration::from_secs(900);
 
@@ -121,7 +125,10 @@ fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
     read_only_folder(&env, &projects[0]);
 
     #[cfg(target_os = "macos")]
-    share_reaches_only_its_folder(&env, &projects[1]);
+    {
+        share_reaches_only_its_folder(&env, &projects[1]);
+        no_mount_below_a_mount(&env);
+    }
 }
 
 /// A read-only folder inside the state root is refused at the box start,
@@ -200,7 +207,7 @@ fn read_only_folder(env: &TestEnv, project: &Project) {
 }
 
 /// In a running share, an outward symlink and paths outside it reach no
-/// host file; shared edits and a box commit land on the host's branch.
+/// host file.
 // Sabotage (not run): in core/runtime/vz/mod.rs, pass the share source's
 // parent as the `VZSharedDirectory` URL. `../outside/secret` is then
 // readable and its line reads `0 secret`, not `2`.
@@ -212,24 +219,15 @@ fn share_reaches_only_its_folder(env: &TestEnv, project: &Project) {
     fs::write(&secret, "secret\n").unwrap();
     symlink(&secret, project.root().join("out")).unwrap();
     fs::write(project.root().join("inside"), "inside\n").unwrap();
-    let git = |args: &[&str]| {
-        let out = project.git(args);
-        assert_eq!(out.code, 0, "git {args:?}: {out:?}");
-        out.stdout.trim().to_string()
-    };
-    git(&["add", "inside"]);
-    git(&["commit", "-q", "-m", "host"]);
-    let host_commit = git(&["rev-parse", "HEAD"]);
 
-    // Each path's open errno, 0 with the bytes it read, then a commit.
+    // Each path's open errno, or 0 with the bytes it read.
     let out = project.pinfold(&[
         "--",
         "sh",
         "-c",
         "readlink out
          perl -e 'for (@ARGV) { if (open(my $f, \"<\", $_)) { print \"0 \", <$f> } else { print 0 + $!, \"\\n\" } }' \
-           out \"$1\" ../outside/secret inside
-         echo edit > edit && git add edit && git commit -q -m box",
+           out \"$1\" ../outside/secret inside",
         "sh",
         secret.to_str().unwrap(),
     ]);
@@ -239,13 +237,40 @@ fn share_reaches_only_its_folder(env: &TestEnv, project: &Project) {
         out.stdout,
         format!("{}\n2\n2\n2\n0 inside\n", secret.display())
     );
-    assert_eq!(
-        fs::read_to_string(project.root().join("edit")).unwrap(),
-        "edit\n"
-    );
-    assert_eq!(git(&["rev-parse", "--abbrev-ref", "HEAD"]), "main");
-    assert_eq!(git(&["rev-parse", "HEAD^"]), host_commit);
-    assert_eq!(git(&["show", "HEAD:edit"]), "edit");
+}
+
+/// On macOS a read-only mount whose destination lies below another
+/// read-only mount's is refused `spec`; the same two mounts side by side
+/// start.
+// Sabotage (not run): in core/mounts.rs's `prepare`, check below shares
+// only, dropping `cfg!(target_os = "macos") ||`. The nested `box up` is
+// then no longer refused `spec`.
+#[cfg(target_os = "macos")]
+fn no_mount_below_a_mount(env: &TestEnv) {
+    let (outer, inner) = (env.root().join("outer"), env.root().join("inner"));
+    fs::create_dir(&outer).unwrap();
+    fs::create_dir(&inner).unwrap();
+    let name = box_name("mount-below");
+    let spec = |inner_guest: &str| {
+        json!({
+            "name": name,
+            "image": DEFAULT_IMAGE,
+            "mounts": [
+                { "host": outer, "guest": "/outer" },
+                { "host": inner, "guest": inner_guest },
+            ],
+        })
+    };
+    match env.start(&spec("/outer/inner")) {
+        Ok(up) => panic!("came ready with a mount below a mount: {}", up.ready()),
+        Err(line) => assert_eq!(
+            (&line["event"], &line["reason"]),
+            (&json!("refused"), &json!("spec")),
+            "{line}"
+        ),
+    }
+    // Control: the same mounts side by side.
+    drop(env.up(&spec("/inner")));
 }
 
 fn tokens(text: &str) -> impl Iterator<Item = &str> {

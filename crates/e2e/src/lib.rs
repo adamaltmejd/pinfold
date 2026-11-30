@@ -823,17 +823,19 @@ fn suite_cache() -> &'static Path {
     })
 }
 
+/// The reference `build --profile default` gives its image, in any cache.
+pub const DEFAULT_IMAGE: &str = "localhost/pinfold/profile-default:latest";
+
 /// The built-in `default` profile's image, which has curl and perl. Images
 /// live in the suite cache, so the suite builds it once per run.
 pub fn default_image() -> &'static str {
-    const IMAGE: &str = "localhost/pinfold/profile-default:latest";
     static BUILT: OnceLock<Result<(), String>> = OnceLock::new();
     once(&BUILT, || {
         let env = TestEnv::new("default-image");
         run(env.command().args(["build", "--profile", "default"]), BUILD)
             .ok("pinfold build --profile default");
     });
-    IMAGE
+    DEFAULT_IMAGE
 }
 
 /// A running box and the `box up` process that owns it. Dropping it closes
@@ -1014,7 +1016,7 @@ impl Below {
     /// Every live process below `pid`, with its command name; at least one.
     pub fn of(pid: u32) -> Below {
         let parents: Vec<_> = live()
-            .map(|(child, _, parent, _, name)| (child, parent, name))
+            .map(|(child, _, parent, name)| (child, parent, name))
             .collect();
         let mut found = Vec::new();
         let mut frontier = vec![pid];
@@ -1046,9 +1048,9 @@ impl Below {
     }
 }
 
-/// `/proc/PID/stat`'s pid, state, parent pid, session id and command name.
+/// `/proc/PID/stat`'s pid, state, parent pid and command name.
 #[cfg(target_os = "linux")]
-fn stat(pid: u32) -> Option<(u32, String, u32, u32, String)> {
+fn stat(pid: u32) -> Option<(u32, String, u32, String)> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // `PID (COMM) STATE PPID PGRP SESSION ...`; COMM may hold spaces and
     // parentheses.
@@ -1057,24 +1059,12 @@ fn stat(pid: u32) -> Option<(u32, String, u32, u32, String)> {
     let mut fields = tail.split_whitespace();
     let state = fields.next()?.to_string();
     let parent = fields.next()?.parse().ok()?;
-    let session = fields.nth(1)?.parse().ok()?;
-    Some((pid, state, parent, session, name.to_string()))
-}
-
-/// The live direct children of `pid` that lead a session of their own
-/// (`setsid`), from /proc: a client's detached owner, not the forks it
-/// has yet to exec.
-#[cfg(target_os = "linux")]
-pub fn detached_children(pid: u32) -> Vec<u32> {
-    live()
-        .filter(|(child, _, parent, session, _)| *parent == pid && session == child)
-        .map(|(child, ..)| child)
-        .collect()
+    Some((pid, state, parent, name.to_string()))
 }
 
 /// Every process in /proc that is not a zombie, as [`stat`] reads it.
 #[cfg(target_os = "linux")]
-fn live() -> impl Iterator<Item = (u32, String, u32, u32, String)> {
+fn live() -> impl Iterator<Item = (u32, String, u32, String)> {
     fs::read_dir("/proc")
         .expect("read /proc")
         .flatten()
@@ -1084,7 +1074,6 @@ fn live() -> impl Iterator<Item = (u32, String, u32, u32, String)> {
 }
 
 /// Wait, bounded, until `pid` has exited (see [`exited`]).
-#[cfg(target_os = "linux")]
 pub fn wait_exited(pid: u32) {
     let deadline = Instant::now() + COMMAND;
     while !exited(pid) {
@@ -1112,6 +1101,13 @@ fn exited(pid: u32) -> bool {
             tail.split_whitespace().next() == Some("Z")
         }
     }
+}
+
+/// Whether `pid` has exited: `kill -0` finds no such process. A zombie
+/// still counts as running; launchd reaps an orphan at once.
+#[cfg(not(target_os = "linux"))]
+fn exited(pid: u32) -> bool {
+    run(Command::new("kill").args(["-0", &pid.to_string()]), COMMAND).code != 0
 }
 
 /// A box whose owner a test killed. Dropping it removes the box by name

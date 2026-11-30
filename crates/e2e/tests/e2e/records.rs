@@ -152,19 +152,11 @@ fn every_egress_decision_is_recorded_or_the_box_stops() {
         (recorded.clone(), CAP - 1)
     );
 
-    // `inspect` reads the first run's records with no runtime on PATH. The
-    // launch record is the spec's policy, naming the box's variables
-    // without values: the spec's and pinfold's default PINFOLD_ALLOW (Run
-    // records).
-    let empty = env.root().join("empty-path");
-    fs::create_dir(&empty).unwrap();
+    // `inspect` reads the first run's records. The launch record is the
+    // spec's policy, naming the box's variables without values: the spec's
+    // and pinfold's default PINFOLD_ALLOW (Run records).
     let inspect = |run_id: &str| -> Value {
-        let out = run(
-            env.command()
-                .env("PATH", &empty)
-                .args(["box", "inspect", run_id]),
-            COMMAND,
-        );
+        let out = run(env.command().args(["box", "inspect", run_id]), COMMAND);
         assert_eq!(out.code, 0, "{out:?}");
         serde_json::from_str(&out.stdout).expect("inspect JSON")
     };

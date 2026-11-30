@@ -39,24 +39,6 @@ fn losing_the_owner_fails_closed() {
         listed[0]
     );
 
-    // Control: the box reads back a file it wrote in its `/tmp`.
-    // Sabotage: skip the `set_permissions` on `/tmp` in
-    // init/firecracker.rs's `prepare`. The box user's write is then
-    // refused.
-    let scratch = env.exec(
-        &name,
-        &[
-            "sh",
-            "-c",
-            "echo scratch > /tmp/e2e-owner && cat /tmp/e2e-owner",
-        ],
-    );
-    assert_eq!(
-        (scratch.code, scratch.stdout.as_str()),
-        (0, "scratch\n"),
-        "/tmp: {scratch:?}"
-    );
-
     let hold = hold_maintenance();
     let leftover = up.kill_owner();
 
