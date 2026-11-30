@@ -262,6 +262,8 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
         _ = terminate.recv() => { let _ = restoring.await; return Err(io::ErrorKind::Interrupted.into()); },
     }
     claim.prepare(&state, false, job_images(&state))?;
+    // Only a confirmed cleanup removes the record: a VM may hold its images.
+    claim.starting();
     let mut proxy = None;
     let result = {
         let work = run_transaction(
