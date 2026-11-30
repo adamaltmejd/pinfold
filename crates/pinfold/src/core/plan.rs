@@ -1071,7 +1071,7 @@ impl Plan {
             for path in [&mount.host, &mount.guest] {
                 if !valid_mount_path(path) {
                     return Err(invalid(format!(
-                        "mount path {:?} must not hold ',' or an ASCII control character",
+                        "mount path {:?} must not hold an ASCII control character",
                         path
                     )));
                 }
@@ -1107,7 +1107,7 @@ impl Plan {
             for path in std::iter::once(&disk.guest).chain(&disk.from) {
                 if !valid_mount_path(path) {
                     return Err(invalid(format!(
-                        "disk path {:?} must not hold ',' or an ASCII control character",
+                        "disk path {:?} must not hold an ASCII control character",
                         path
                     )));
                 }
@@ -1321,7 +1321,7 @@ impl Plan {
         {
             if !guest.is_absolute() || !valid_mount_path(guest) {
                 return Err(invalid(format!(
-                    "guest path {:?} must be absolute and hold no comma or ASCII control character",
+                    "guest path {:?} must be absolute and hold no ASCII control character",
                     guest
                 )));
             }
@@ -1467,15 +1467,13 @@ fn valid_env_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-/// A mount path that survives `type=bind,source=HOST,target=GUEST`: the
-/// value is concatenated, not CSV-quoted, and the runtime's option parser
-/// reads a comma as a separator and a control character as noise.
+/// A mount or disk path holds no ASCII control character.
 pub(crate) fn valid_mount_path(path: &Path) -> bool {
     !path
         .as_os_str()
         .as_encoded_bytes()
         .iter()
-        .any(|byte| *byte == b',' || *byte < 0x20 || *byte == 0x7f)
+        .any(|byte| *byte < 0x20 || *byte == 0x7f)
 }
 
 /// A plain route's value: a host and an explicit port in 1–65535, nothing

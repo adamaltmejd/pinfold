@@ -618,8 +618,8 @@ The box spec `up` reads from stdin:
   kernel's filesystems hold the box's controls. So is one at or below
   `/tmp`, or at `/`, `/etc` or `/etc/resolv.conf`, which would hide or
   fill Always applied's `/tmp` or empty `/etc/resolv.conf`.
-- A mount or disk path holding `,` or an ASCII control character is
-  refused as `spec`, naming the path.
+- A mount or disk path holding an ASCII control character is refused as
+  `spec`, naming the path.
 
 #### Other validation
 
@@ -1423,7 +1423,10 @@ payloads together are at most 1 GiB. Caller context keeps its separate 512 MiB
 bound. Snapshot accounting includes filesystem allocation and directory
 overhead. The converter receives only the host's validated read-only OCI
 layout, has no egress, and flattens with pinned BuildKit and the guest's tar and
-mkfs.ext4. It runs no inherited image trigger and leaves the original OCI
+mkfs.ext4. Both job VMs use the build claim's generation socket
+directory (Lifecycle step 3); on Linux the proxy's socket name is removed
+from it before the converter starts, so nothing in the converter's jail can
+reach the proxy. The converter runs no inherited image trigger and leaves the original OCI
 configuration unchanged. Ownership, modes, links, whiteouts, capabilities and
 ACL metadata must survive. The host receives the raw root as opaque bounded
 hashed bytes and reuses only a completed representation whose manifest,
@@ -1837,7 +1840,8 @@ of NAME, whatever its age, and no other name's.
 - everything automatic, now, and every dead owner's claim as `box prune`
   does
 - the unused build cache (remove only an exclusively claimed idle owned
-  builder cache)
+  builder cache), and each image directory in pinfold's `images/` store
+  that the catalog does not name and no image lease holds
 - with `--idle AGE` (a whole number followed by `s`, `m`, `h` or `d`), state and disks of the current folder's project
   (the id it resolves to, as project commands resolve it and check its
   mount) if it has not run for that long; with `--idle AGE

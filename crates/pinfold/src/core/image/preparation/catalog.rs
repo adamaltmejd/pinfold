@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -25,7 +25,6 @@ const OBJECT_MAX: usize = 4096;
 const INDEX: &str = "application/vnd.oci.image.index.v1+json";
 const MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 const CONFIG: &str = "application/vnd.oci.image.config.v1+json";
-const IMAGE_OWNER: &str = ".pinfold-image";
 /// The one OCI architecture images have here: the host's own, which its
 /// guest kernel runs.
 pub(super) const ARCHITECTURE: &str = if cfg!(target_os = "macos") {
@@ -910,7 +909,7 @@ pub fn publish(
         sources: verified.sources,
     };
     let target = image_dir(&verified.id)?;
-    claim_image_directory(&target, &verified.id)?;
+    directory(&target)?;
     let layout = target.join("oci");
     if !layout.exists() {
         // The receipt's layout contains only host-created fixed names.
@@ -1088,68 +1087,9 @@ pub fn remove(reference: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn owner_bytes(id: &str) -> Vec<u8> {
-    format!("pinfold-image-v1\n{id}\n").into_bytes()
-}
-
-fn owned_image_directory(path: &Path, id: &str) -> io::Result<bool> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir()
-        || metadata.uid() != nix::unistd::getuid().as_raw()
-        || metadata.mode() & 0o7777 != 0o700
-    {
-        return Ok(false);
-    }
-    let marker = path.join(IMAGE_OWNER);
-    let expected = owner_bytes(id);
-    let metadata = match fs::symlink_metadata(&marker) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    if !metadata.is_file()
-        || metadata.uid() != nix::unistd::getuid().as_raw()
-        || metadata.mode() & 0o7777 != 0o600
-        || metadata.len() != expected.len() as u64
-    {
-        return Ok(false);
-    }
-    let mut bytes = Vec::new();
-    File::options()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW)
-        .open(marker)?
-        .take(expected.len() as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes == expected)
-}
-
-fn claim_image_directory(path: &Path, id: &str) -> io::Result<()> {
-    match fs::DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => {
-            // Write ownership before any OCI/root bytes. An interruption before
-            // this small marker completes leaves an unowned directory intact.
-            let mut marker = new_file(&path.join(IMAGE_OWNER))?;
-            marker.write_all(&owner_bytes(id))?;
-            marker.sync_all()?;
-            File::open(path)?.sync_all()?;
-            File::open(path.parent().expect("image directory has a parent"))?.sync_all()
-        }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if owned_image_directory(path, id)? {
-                Ok(())
-            } else {
-                Err(invalid(
-                    "image-store: output directory has no matching ownership marker",
-                ))
-            }
-        }
-        Err(error) => Err(error),
-    }
-}
-
-/// Collect marked immutable output left before publication or after the last
-/// ref's removal. The catalog lock excludes publishers and new image leases.
+/// Collect immutable output left before publication or after the last ref's
+/// removal: an image directory the catalog does not name and no lease holds.
+/// The catalog lock excludes publishers and new image leases.
 pub fn collect_unreferenced() -> io::Result<()> {
     let directory = store()?;
     match fs::symlink_metadata(&directory) {
@@ -1169,8 +1109,8 @@ pub fn collect_unreferenced() -> io::Result<()> {
         };
         let id = format!("sha256:{name}");
         if digest_hex(&id).is_err()
+            || !entry.file_type()?.is_dir()
             || catalog.images.contains_key(&id)
-            || !owned_image_directory(&entry.path(), &id)?
             || leased(&id)?
         {
             continue;
