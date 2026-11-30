@@ -97,14 +97,21 @@ jobs:
           firecracker=v$(sed -n 's/^version = "\([^+"]*\)+[^"]*"$/\1/p' crates/pinfold/vmm.toml)
           firecracker=${GUEST_FIRECRACKER:-$firecracker}
           tag="guest-kernel-$KERNEL-firecracker-$firecracker"
-          if published=$(gh release view "$tag" --json assets --jq '.assets[].name'); then
-            # A draft or a failed upload's placeholder needs an operator.
-            if [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != false ] ||
-              gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" \
-                --jq '.assets[] | select(.state != "uploaded") | .name' | grep -q .; then
-              echo "$tag is a draft or holds an unfinished asset; fix it by hand" >&2
+          for kernel in "vmlinux-$KERNEL" "Image-$KERNEL"; do
+            if [ ! -s "dist/$kernel" ]; then
+              echo "dist/$kernel is missing" >&2
               exit 1
             fi
+          done
+          if release=$(gh release view "$tag" --json isDraft,assets); then
+            # A draft or a failed upload's placeholder needs an operator.
+            unfinished=$(printf '%s' "$release" | jq -r \
+              'if .isDraft then "the release is a draft" else (.assets[] | select(.state != "uploaded") | .name) end')
+            if [ -n "$unfinished" ]; then
+              echo "$tag needs fixing by hand: $unfinished" >&2
+              exit 1
+            fi
+            published=$(printf '%s' "$release" | jq -r '.assets[].name')
             uploaded=0
             for kernel in dist/*; do
               if ! printf '%s\n' "$published" | grep -qxF "${kernel##*/}"; then
