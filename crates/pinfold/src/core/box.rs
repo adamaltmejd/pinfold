@@ -495,18 +495,21 @@ impl Box {
                     .cancel
                     .store(true, std::sync::atomic::Ordering::Relaxed);
                 // A VM whose start or formatter stop VZ never confirmed may
-                // still run: the claim, state and disks stay for recovery.
-                let mut kept = matches!(&stop, Stop::Failed(error) if runtime::unconfirmed(error));
+                // still run: the claim, state and disks stay for recovery,
+                // and a cancelled worker's such failure is the cleanup's.
+                let failed = matches!(&stop, Stop::Failed(error) if runtime::unconfirmed(error));
+                let mut unconfirmed = None;
                 if let Some(preparing) = progress.preparing.take()
                     && let Ok(Err(Stop::Failed(error))) = preparing.await
+                    && runtime::unconfirmed(&error)
                 {
-                    kept |= runtime::unconfirmed(&error);
+                    unconfirmed = Some(error);
                 }
                 if let Some(booting) = progress.booting.take() {
                     match booting.await {
                         Ok(Ok(child)) => progress.child = Some(child),
-                        Ok(Err(error)) => kept |= runtime::unconfirmed(&error),
-                        Err(_) => {}
+                        Ok(Err(error)) if runtime::unconfirmed(&error) => unconfirmed = Some(error),
+                        _ => {}
                     }
                 }
                 if let Some(finishing) = progress.finishing.take() {
@@ -518,8 +521,11 @@ impl Box {
                         let (removed, status) = child.abort(&plan.name).await;
                         (removed, Some(status))
                     }
-                    None if kept => (Err(io::Error::other("the VM's start is unconfirmed")), None),
-                    None => (runtime.down(&plan.name).map(|()| false), None),
+                    None => match unconfirmed {
+                        Some(error) => (Err(error), None),
+                        None if failed => (Err(io::Error::other("unconfirmed")), None),
+                        None => (runtime.down(&plan.name).map(|()| false), None),
+                    },
                 };
                 let workers = stop_proxy(&mut progress.proxy);
                 let removed = removed
@@ -542,7 +548,7 @@ impl Box {
                 if let Err(error) = claim.finish(removed.is_ok()).await {
                     crate::core::process::diagnostic(format_args!("startup cleanup: {error}"));
                 }
-                if !kept {
+                if !failed {
                     removed?;
                 }
                 return Err(match stop {
