@@ -1349,6 +1349,22 @@ fn home_disk(plan: &Plan, seeds: Vec<Seed>) -> io::Result<Seeding> {
             disk.guest.display()
         )));
     }
+    // A mount between the disk and HOME holds HOME; a seed below a share
+    // would land in the host's directory.
+    let disk_guest = crate::core::plan::guest_path(&disk.guest);
+    if let Some(mount) = plan.mounts.iter().find(|mount| {
+        let guest = crate::core::plan::guest_path(&mount.guest);
+        (home.starts_with(&guest) && guest.starts_with(&disk_guest))
+            || (mount.kind == MountKind::Share
+                && seeds
+                    .iter()
+                    .any(|seed| home.join(&seed.path).starts_with(&guest)))
+    }) {
+        return Err(refuse(format!(
+            "HOME or a seed is on the mount at {}",
+            mount.guest.display()
+        )));
+    }
     Ok(Seeding {
         guest: crate::core::plan::guest_path(&disk.guest),
         relative: relative.to_path_buf(),

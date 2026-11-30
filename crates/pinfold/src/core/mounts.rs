@@ -97,10 +97,17 @@ pub(crate) fn prepare(plan: &mut Plan, profile: Option<&Profile>) -> io::Result<
     if !shares {
         return Ok(());
     }
-    let paths = protected_paths(profile, [])?;
+    // Resolved strictly: an unusable init refuses here, before maintenance.
+    #[cfg(target_os = "macos")]
+    let init = Some(dirs::resolve_host_path(&super::artifacts::initramfs_dir()?)?);
+    #[cfg(not(target_os = "macos"))]
+    let init = None::<PathBuf>;
+    let paths = protected_paths(profile, init)?;
     for mount in plan.mounts.iter_mut() {
         mount.guest = guest_path(&mount.guest);
         if mount.kind == MountKind::Share {
+            // A trailing `/` would make the lstat below follow a final symlink.
+            mount.host = mount.host.components().collect();
             if mount.guest.file_name() == Some(std::ffi::OsStr::new("*")) {
                 return Err(invalid(
                     "share destination would be a Git safe.directory pattern",

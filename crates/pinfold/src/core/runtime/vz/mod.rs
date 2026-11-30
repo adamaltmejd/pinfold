@@ -296,6 +296,18 @@ impl Vm {
                 "a VM has at most {VIRTIO_DEVICES} virtio devices"
             )));
         }
+        // A symlink could resolve into a share, which box work writes.
+        for path in [config.kernel, config.initramfs]
+            .into_iter()
+            .chain(config.disks.iter().map(|disk| disk.path))
+        {
+            if std::fs::symlink_metadata(path)?.is_symlink() {
+                return Err(io::Error::other(format!(
+                    "VZ boots from {}, a symlink",
+                    path.display()
+                )));
+            }
+        }
         let queue = DispatchQueue::new("dev.pinfold.vm", None);
         let (sender, events) = mpsc::channel();
         let machine = Arc::new(Mutex::new(OnQueue(None)));

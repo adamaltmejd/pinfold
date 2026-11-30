@@ -482,12 +482,11 @@ fn prepare(host: &mut UnixStream, builder: bool) -> io::Result<(Request, OwnedFd
                 Some("noinit_itable"),
             )?;
             // The macOS formatter's template has none; Linux's mkfs leaves one.
-            match fs::remove_dir(tmp.join("lost+found")) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
+            match nix::unistd::unlinkat(&tmp, "lost+found", nix::unistd::UnlinkatFlags::RemoveDir) {
+                Ok(()) | Err(nix::errno::Errno::ENOENT) => {}
+                Err(error) => return Err(error.into()),
             }
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o1777))?;
+            nix::sys::stat::fchmod(&tmp, nix::sys::stat::Mode::from_bits_truncate(0o1777))?;
         }
     }
     let mut trims = Vec::new();
@@ -543,14 +542,14 @@ fn prepare(host: &mut UnixStream, builder: bool) -> io::Result<(Request, OwnedFd
                 Some("noinit_itable"),
             )?;
             if attachment.writable {
-                trims.push(super::pid1::open_directory(&target)?);
+                trims.push(target.try_clone()?);
                 if attachment.fresh {
                     super::pid1::own_fresh_root(&target, request.uid, request.gid)?;
                 }
             }
             for (guest, missing) in &request.fills {
                 if !missing && *guest == attachment.guest {
-                    let directory = disk_root(root, guest)?;
+                    let directory = target.try_clone()?;
                     as_box_user(request.uid, request.gid, || {
                         nix::unistd::fchdir(&directory)?;
                         // Unbuffered reads leave the next fill or seed stream for its owner.
@@ -642,11 +641,12 @@ fn mount(
     })
 }
 
-/// Mount `source` at `guest` inside `root`, making the mount point. Each
-/// component is made and opened without following a symlink, which a box
-/// may have left on a disk, so PID 1 creates nothing through one and
-/// refuses the mount. Mounting by path afterwards is safe: box work has
-/// not started, so nothing can swap a component in between.
+/// Mount `source` at `guest` inside `root`, making the mount point, and
+/// return the mounted root. Each component is made and opened without
+/// following a symlink, which a box may have left on a disk, so PID 1
+/// creates nothing through one and refuses the mount. A read-only
+/// virtio-fs parent is a live host tree, so PID 1 mounts on the directory
+/// it opened, and refuses a mount point swapped before it reopens it.
 fn mount_at(
     root: &Path,
     guest: impl AsRef<OsStr>,
@@ -654,10 +654,9 @@ fn mount_at(
     fstype: &str,
     flags: MsFlags,
     data: Option<&str>,
-) -> io::Result<PathBuf> {
+) -> io::Result<OwnedFd> {
     let guest = Path::new(guest.as_ref());
     let relative = guest.strip_prefix("/").unwrap_or(guest);
-    let target = root.join(relative);
     // Every walk error is an errno; name it as nix does.
     let walk = |error: io::Error| match error.raw_os_error().map(nix::errno::Errno::from_raw) {
         Some(nix::errno::Errno::ELOOP) => {
@@ -666,10 +665,26 @@ fn mount_at(
         Some(errno) => io::Error::other(format!("make {}: {errno}", guest.display())),
         None => io::Error::other(format!("make {}: {error}", guest.display())),
     };
-    super::pid1::open_directory(root)
+    let point = super::pid1::open_directory(root)
         .and_then(|root| super::pid1::make_directories(root, relative))
         .map_err(walk)?;
-    mount(source, &target, fstype, flags, data)?;
+    // `.` is the descriptor's own directory; mount(2) takes no descriptor.
+    let cwd = super::pid1::open_directory(Path::new("."))?;
+    nix::unistd::fchdir(&point)?;
+    let mounted = nix::mount::mount(Some(source), ".", Some(fstype), flags, data);
+    nix::unistd::fchdir(&cwd)?;
+    mounted.map_err(|error| {
+        io::Error::other(format!("mount {source} on {}: {error}", guest.display()))
+    })?;
+    let target = super::pid1::open_directory(root)
+        .and_then(|root| super::pid1::make_directories(root, relative))
+        .map_err(walk)?;
+    if nix::sys::stat::fstat(&target)?.st_dev == nix::sys::stat::fstat(&point)?.st_dev {
+        return Err(io::Error::other(format!(
+            "{} changed while it was mounted",
+            guest.display()
+        )));
+    }
     Ok(target)
 }
 

@@ -578,8 +578,8 @@ The box spec `up` reads from stdin:
   `spec`, including targets of externally linked directories. Selected
   profile files are protected too. These share checks add no refusal for
   readonly mounts or disks.
-- In the guest a share's top is owned by 0:0, and each file below it by
-  the uid that asks. A guest `chown` changes nothing on the host; every
+- In the guest a share's top shows 0:0 or, like each file below it, the
+  uid that asks; which one can change while the box runs. A guest `chown` changes nothing on the host; every
   file the box creates there is the host user's.
 - macOS supplies Git an exact-path `safe.directory` exception for each
   share's guest root, never `safe.directory=*`. A share destination that Git
@@ -589,7 +589,9 @@ The box spec `up` reads from stdin:
   symlinks to directories); a host path that cannot be read or is not a directory is
   refused as `spec`, naming it. A mount or disk nested in another, other
   than below a share (refused above), applies inside it whatever the
-  spec's order; two at one lexical guest path, with
+  spec's order. Inside a read-only mount its mount point must already be a
+  directory in the host directory, or it is refused as `spec`, naming
+  that host path. Two at one lexical guest path, with
   `.` and `..` resolved, are refused as `spec` before preparation.
 - A box attaches at most 13 disks and mounts, pinfold's own
   (`/tmp`, the profile's `share/` and each generated configuration directory) included;
@@ -1590,8 +1592,9 @@ with or without a TTY.
   it marks the selected one.
 - A profile whose chain has no recipe needs an explicit image or, for project commands, a project recipe.
   Without either, core refuses as `profile`, with `image-source-missing`.
-- `home/` needs `$HOME` on a writable disk; seeds (Terms) are copied in at
-  each start. Changing a profile does not reset disks or overwrite saved seeds.
+- `home/` needs `$HOME` on a writable disk, with no mount between them and
+  no share where a seed would land, or the start is refused;
+  seeds (Terms) are copied in at each start. Changing a profile does not reset disks or overwrite saved seeds.
 - pinfold does not manage pi settings: `pi install` in a box changes that
   project home only.
 - Built-ins package pi, Claude and Codex on PATH and seed missing-only home

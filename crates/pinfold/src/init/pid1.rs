@@ -379,9 +379,9 @@ pub(super) fn make_directories(mut root: OwnedFd, relative: &Path) -> io::Result
 
 /// Give a fresh disk root to the box user. A nonempty recovery directory is
 /// never removed.
-pub(super) fn own_fresh_root(root: &Path, uid: u32, gid: u32) -> io::Result<()> {
-    let _ = fs::remove_dir(root.join("lost+found"));
-    nix::unistd::chown(
+pub(super) fn own_fresh_root(root: &OwnedFd, uid: u32, gid: u32) -> io::Result<()> {
+    let _ = nix::unistd::unlinkat(root, "lost+found", nix::unistd::UnlinkatFlags::RemoveDir);
+    nix::unistd::fchown(
         root,
         Some(nix::unistd::Uid::from_raw(uid)),
         Some(nix::unistd::Gid::from_raw(gid)),

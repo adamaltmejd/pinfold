@@ -241,8 +241,8 @@ impl Boot {
 
 /// The box's environment: the image's `Env`, under the spec's, under the
 /// always-applied variables. Each share's guest root is appended to the
-/// box's Git configuration as an exact `safe.directory`: its top is owned
-/// by 0:0 in the guest (Mounts).
+/// box's Git configuration as an exact `safe.directory`: its top may show
+/// 0:0 in the guest (Mounts).
 fn env(
     plan: &Plan,
     values: &Values,
@@ -263,7 +263,9 @@ fn env(
         .collect();
     if !shares.is_empty() {
         let mut count = match vars.get(OsStr::new("GIT_CONFIG_COUNT")) {
-            None => 0usize,
+            // Git reads an empty count as none.
+            Some(value) if value.is_empty() => 0usize,
+            None => 0,
             Some(value) => value
                 .to_str()
                 .and_then(|value| value.parse().ok())

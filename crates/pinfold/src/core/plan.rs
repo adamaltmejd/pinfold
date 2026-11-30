@@ -1077,6 +1077,11 @@ impl Plan {
                 }
             }
             host_directory("mount host", &mount.host)?;
+            nix::unistd::access(
+                &mount.host,
+                nix::unistd::AccessFlags::R_OK | nix::unistd::AccessFlags::X_OK,
+            )
+            .map_err(|error| invalid(format!("mount host {}: {error}", mount.host.display())))?;
             // A Linux box copies the whole tree at each start.
             #[cfg(target_os = "linux")]
             unreadable(&mount.host).map_err(|(path, error)| {
@@ -1354,6 +1359,39 @@ impl Plan {
                     "two mounts or disks name the same guest path {}",
                     guest.display()
                 )));
+            }
+        }
+        // PID 1 cannot make a mount point inside a read-only mount.
+        for guest in &guests {
+            let parent = self
+                .mounts
+                .iter()
+                .map(|mount| (Some(mount), guest_path(&mount.guest)))
+                .chain(
+                    self.disks
+                        .iter()
+                        .map(|disk| (None, guest_path(&disk.guest))),
+                )
+                .filter(|(_, parent)| parent != guest && guest.starts_with(parent))
+                .max_by_key(|(_, parent)| parent.components().count());
+            if let Some((Some(mount), parent)) = parent
+                && mount.kind == MountKind::Readonly
+            {
+                let mut point = mount.host.clone();
+                for part in guest
+                    .strip_prefix(&parent)
+                    .expect("below its parent")
+                    .components()
+                {
+                    point.push(part);
+                    if !std::fs::symlink_metadata(&point).is_ok_and(|metadata| metadata.is_dir()) {
+                        return Err(invalid(format!(
+                            "mount point {} is not a directory in the read-only mount at {}",
+                            point.display(),
+                            parent.display()
+                        )));
+                    }
+                }
             }
         }
         // `/tmp`'s scratch image is one more.
