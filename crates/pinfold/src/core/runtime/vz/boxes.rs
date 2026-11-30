@@ -528,20 +528,22 @@ fn memory_stream(guest: &Guest, cancel: &AtomicBool) -> io::Result<UnixStream> {
 }
 
 /// Whether the memory stream still stands: one heartbeat written, and no
-/// end read. A full buffer is a busy guest, not an end. Each sample read
-/// goes to `sampled`.
+/// end read. A full buffer is a busy guest, not an end. A sample read goes
+/// to `sampled`: at most one per beat, so the guest cannot hold the
+/// watcher.
 fn beat(stream: &mut UnixStream, reader: &mut FrameReader, mut sampled: impl FnMut(&[u8])) -> bool {
     match stream.write(&[0]) {
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
         Err(_) => return false,
     }
-    loop {
-        match reader.read(stream) {
-            Ok(Some((_, payload))) => sampled(&payload),
-            Ok(None) => return true,
-            Err(_) => return false,
+    match reader.read(stream) {
+        Ok(Some((_, payload))) => {
+            sampled(&payload);
+            true
         }
+        Ok(None) => true,
+        Err(_) => false,
     }
 }
 
