@@ -78,12 +78,16 @@ pub struct Server {
     control: Arc<Control>,
     worker: Option<thread::JoinHandle<io::Result<()>>>,
     log: Arc<AuditLog>,
-    refused: Arc<AtomicUsize>,
+    refused: Refusals,
 }
+
+/// The times of a [`Handoff`]'s refusals the proxy has not logged yet.
+type Refusals = Arc<Mutex<Vec<u64>>>;
 
 impl Server {
     /// Log a [`Handoff`]'s pending refusals now, then fail if the audit log
-    /// has failed: a caller's check that every refusal so far is recorded.
+    /// has failed or the worker has exited: a caller's check that every
+    /// refusal so far is recorded and later decisions still can be.
     pub fn audited(&self) -> io::Result<()> {
         log_refused(&self.refused, &self.log);
         if self.log.failed() {
@@ -169,9 +173,9 @@ impl Connection {
 /// one stream per connection.
 pub enum Incoming {
     Listener(UnixListener),
-    /// From a [`Handoff`]: its connections, and how many it refused.
+    /// From a [`Handoff`]: its connections, and when it refused others.
     #[cfg(target_os = "macos")]
-    Handed(mpsc::Receiver<UnixStream>, Arc<AtomicUsize>),
+    Handed(mpsc::Receiver<UnixStream>, Refusals),
 }
 
 /// How VZ's listener hands each connection to the proxy, never blocking
@@ -182,13 +186,13 @@ pub enum Incoming {
 #[derive(Clone)]
 pub struct Handoff {
     sender: mpsc::SyncSender<UnixStream>,
-    refused: Arc<AtomicUsize>,
+    refused: Refusals,
 }
 
 #[cfg(target_os = "macos")]
 pub fn handoff() -> (Incoming, Handoff) {
     let (sender, receiver) = mpsc::sync_channel(MAX_CONNECTIONS);
-    let refused = Arc::new(AtomicUsize::new(0));
+    let refused = Refusals::default();
     (
         Incoming::Handed(receiver, refused.clone()),
         Handoff { sender, refused },
@@ -206,7 +210,11 @@ impl Handoff {
                 if client.set_nonblocking(true).is_ok() {
                     let _ = (&client).write(refusal(None, 503, "connection cap").as_bytes());
                 }
-                self.refused.fetch_add(1, Ordering::AcqRel);
+                // Held only to push; the drain records after releasing it.
+                self.refused
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(now());
                 true
             }
             Err(mpsc::TrySendError::Disconnected(_)) => false,
@@ -216,10 +224,11 @@ impl Handoff {
 
 /// Log the refusals a [`Handoff`] made since the last call. A concurrent
 /// call waits until the refusals another has taken are recorded.
-fn log_refused(refused: &AtomicUsize, log: &AuditLog) {
+fn log_refused(refused: &Mutex<Vec<u64>>, log: &AuditLog) {
     let _draining = log.draining.lock().unwrap_or_else(PoisonError::into_inner);
-    for _ in 0..refused.swap(0, Ordering::AcqRel) {
-        let _ = record(log, "", "refused", "connection cap", None);
+    let times = std::mem::take(&mut *refused.lock().unwrap_or_else(PoisonError::into_inner));
+    for time in times {
+        let _ = record_at(log, time, "", "refused", "connection cap", None);
     }
 }
 
@@ -270,10 +279,10 @@ pub fn start(
 ) -> io::Result<Server> {
     let rules = Arc::new(Rules::new(egress, values, codex, issued)?);
     runs::open_log(&log)?;
-    let refused: Arc<AtomicUsize> = match &listener {
+    let refused = match &listener {
         Incoming::Listener(listener) => {
             listener.set_nonblocking(true)?;
-            Arc::default()
+            Refusals::default()
         }
         #[cfg(target_os = "macos")]
         Incoming::Handed(_, refused) => refused.clone(),
@@ -456,7 +465,7 @@ fn tls_config() -> Arc<ClientConfig> {
 
 fn serve(
     listener: Incoming,
-    refused: Arc<AtomicUsize>,
+    refused: Refusals,
     rules: Arc<Rules>,
     log: Arc<AuditLog>,
     control: Arc<Control>,
@@ -522,6 +531,9 @@ fn serve(
             joined = Err(io::Error::other("proxy request worker panicked"));
         }
     }
+    // The owner's notification and `audited` see the worker's exit, which
+    // ends recording, whether or not an append failed.
+    log.close();
     accepted.and(joined)
 }
 
@@ -1782,8 +1794,20 @@ fn record(
     reason: &str,
     route: Option<serde_json::Value>,
 ) -> io::Result<()> {
+    record_at(log, now(), host, decision, reason, route)
+}
+
+/// [`record`] for a decision made at `time`.
+fn record_at(
+    log: &AuditLog,
+    time: u64,
+    host: &str,
+    decision: &str,
+    reason: &str,
+    route: Option<serde_json::Value>,
+) -> io::Result<()> {
     let mut entry = serde_json::json!({
-        "time": rfc3339(now() as i64),
+        "time": rfc3339(time as i64),
         "host": host,
         "decision": decision,
         "reason": reason,
@@ -1818,6 +1842,7 @@ fn record(
 }
 
 /// The append lock also latches the first failure and notifies the owner.
+/// The worker's exit drops the notification, which ends recording too.
 struct AuditLog {
     path: PathBuf,
     failure: Mutex<Option<oneshot::Sender<()>>>,
@@ -1825,6 +1850,14 @@ struct AuditLog {
 }
 
 impl AuditLog {
+    /// Drop the owner's notification without reporting a failed append.
+    fn close(&self) {
+        self.failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+
     fn failed(&self) -> bool {
         self.failure
             .lock()

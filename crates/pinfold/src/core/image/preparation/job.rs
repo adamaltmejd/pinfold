@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -471,7 +471,8 @@ async fn run_transaction(
     };
     check_cancel(&cancel)?;
     // VZ's handoff refuses past the connection cap before the proxy logs it.
-    // A refusal that exhausts the log fails the build before the commit.
+    // A refusal that exhausts the log, or a proxy worker that has exited,
+    // fails the build before the commit.
     audit.audited()?;
     let worker_cancel = cancel.clone();
     let publishing = tokio::task::spawn_blocking(move || {
@@ -1317,6 +1318,18 @@ fn copy_directory(
             continue;
         }
         let target = to.join(name);
+        // Every snapshot entry is created exclusively. Two context names one
+        // filesystem keeps apart and the cache's folds together (`assets`
+        // and `Assets` on case-insensitive APFS) fail instead of merging.
+        let collided = |error: io::Error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                io::Error::other(format!(
+                    "build-input: {name:?} collides with another name in its directory on this filesystem"
+                ))
+            } else {
+                error
+            }
+        };
         let kind = match entry.file_type() {
             Some(kind) => kind,
             None => {
@@ -1336,7 +1349,10 @@ fn copy_directory(
                 OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
                 Mode::empty(),
             )?);
-            catalog::directory(&target)?;
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&target)
+                .map_err(collided)?;
             copy_directory(&child, &target, cancel, budget)?;
         } else if kind == Type::File {
             let source = File::from(nix::fcntl::openat(
@@ -1345,10 +1361,11 @@ fn copy_directory(
                 OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
                 Mode::empty(),
             )?);
-            copy_open_file(source, &target, cancel, budget)?;
+            copy_open_file(source, &target, cancel, budget).map_err(collided)?;
         } else if kind == Type::Symlink {
             budget.charge(4096)?;
-            std::os::unix::fs::symlink(nix::fcntl::readlinkat(directory, name)?, target)?;
+            std::os::unix::fs::symlink(nix::fcntl::readlinkat(directory, name)?, target)
+                .map_err(collided)?;
         } else {
             return Err(io::Error::other(
                 "build-input: unsupported context file type",
