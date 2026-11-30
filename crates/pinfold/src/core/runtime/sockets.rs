@@ -21,10 +21,10 @@ use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, UnlinkatFlags, unlinkat};
 
 /// A generation directory's sockets, and those in its `v` directory.
-const SOCKETS: [&str; 2] = ["c.sock", "p.sock"];
+const SOCKETS: [&str; 1] = ["c.sock"];
 const VSOCKETS: [&str; 3] = ["v.sock", "v.sock_1000", "v.sock_3128"];
 /// A generation directory's entries.
-const ENTRIES: &[&[u8]] = &[b"generation", b"c.sock", b"p.sock", b"v"];
+const ENTRIES: &[&[u8]] = &[b"generation", b"c.sock", b"v"];
 
 #[derive(Clone)]
 pub struct Sockets {
@@ -251,20 +251,10 @@ impl Sockets {
         Ok(())
     }
 
-    pub fn proxy(&self) -> io::Result<PathBuf> {
-        self.validate()?;
-        #[cfg(target_os = "linux")]
-        return Ok(self.path.join("v/v.sock_3128"));
-        #[cfg(not(target_os = "linux"))]
-        return Ok(self.path.join("p.sock"));
-    }
-
+    #[cfg(target_os = "linux")]
     pub fn bind_proxy(&self) -> io::Result<std::os::unix::net::UnixListener> {
         self.validate()?;
-        #[cfg(target_os = "linux")]
-        return bind_at(&self.vsock, OsStr::new("v.sock_3128"));
-        #[cfg(not(target_os = "linux"))]
-        return bind_at(&self.directory, OsStr::new("p.sock"));
+        bind_at(&self.vsock, OsStr::new("v.sock_3128"))
     }
 
     pub fn bind_control(&self) -> io::Result<std::os::unix::net::UnixListener> {

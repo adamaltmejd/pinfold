@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(target_os = "linux")]
+use std::os::unix::net::UnixListener;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak, mpsc};
@@ -183,6 +185,7 @@ impl Connection {
 /// `v.sock_3128`), or VZ's listener handing over one stream per
 /// connection.
 pub enum Incoming {
+    #[cfg(target_os = "linux")]
     Listener(UnixListener),
     /// From a [`Handoff`]: its connections, and when it refused others.
     #[cfg(target_os = "macos")]
@@ -251,33 +254,33 @@ fn log_refused(refused: &Mutex<Pending>, log: &AuditLog) {
 impl Incoming {
     /// The next connection, or `None` after 100 ms without one.
     fn next(&self) -> io::Result<Option<UnixStream>> {
-        let listener = match self {
-            Self::Listener(listener) => listener,
-            #[cfg(target_os = "macos")]
-            Self::Handed(handed, _) => {
-                return match handed.recv_timeout(Duration::from_millis(100)) {
-                    Ok(client) => Ok(Some(client)),
-                    Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        Err(io::Error::other("the proxy's connection source closed"))
-                    }
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Listener(listener) => {
+                let mut ready = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
+                match poll(&mut ready, 100u16) {
+                    Ok(0) | Err(nix::errno::Errno::EINTR) => return Ok(None),
+                    Err(error) => return Err(error.into()),
+                    Ok(_) => {}
+                }
+                let accepted = {
+                    let _guard = crate::core::process::fork_guard();
+                    listener.accept()
                 };
+                match accepted {
+                    Ok((client, _)) => Ok(Some(client)),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+                    Err(error) => Err(error),
+                }
             }
-        };
-        let mut ready = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
-        match poll(&mut ready, 100u16) {
-            Ok(0) | Err(nix::errno::Errno::EINTR) => return Ok(None),
-            Err(error) => return Err(error.into()),
-            Ok(_) => {}
-        }
-        let accepted = {
-            let _guard = crate::core::process::fork_guard();
-            listener.accept()
-        };
-        match accepted {
-            Ok((client, _)) => Ok(Some(client)),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
-            Err(error) => Err(error),
+            #[cfg(target_os = "macos")]
+            Self::Handed(handed, _) => match handed.recv_timeout(Duration::from_millis(100)) {
+                Ok(client) => Ok(Some(client)),
+                Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Err(io::Error::other("the proxy's connection source closed"))
+                }
+            },
         }
     }
 }
@@ -296,6 +299,7 @@ pub fn start(
     let rules = Arc::new(Rules::new(egress, values, codex, issued)?);
     runs::open_log(&log)?;
     let refused = match &listener {
+        #[cfg(target_os = "linux")]
         Incoming::Listener(listener) => {
             listener.set_nonblocking(true)?;
             Refusals::default()

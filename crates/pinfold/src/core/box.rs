@@ -39,6 +39,9 @@ pub struct Box {
     _project: Option<nix::fcntl::Flock<std::fs::File>>,
     child: Child,
     proxy: Option<proxy::Server>,
+    /// Held while the proxy serves: on macOS its connections stop once
+    /// every handoff is dropped.
+    _endpoint: Option<runtime::Proxy>,
     audit_done: Option<bool>,
     terminal_attempted: bool,
     down: bool,
@@ -451,6 +454,7 @@ impl Box {
             sockets: claim.sockets().clone(),
             child: None,
             proxy: None,
+            endpoint: None,
             audit_done: None,
             cancel: std::sync::Arc::default(),
             preparing: None,
@@ -603,6 +607,7 @@ impl Box {
             disks: plan.disks.clone(),
             _project: project,
             proxy: progress.proxy,
+            _endpoint: progress.endpoint,
             audit_done: progress.audit_done,
             terminal_attempted: false,
             down: false,
@@ -846,6 +851,7 @@ struct Starting {
     sockets: runtime::sockets::Sockets,
     child: Option<Child>,
     proxy: Option<proxy::Server>,
+    endpoint: Option<runtime::Proxy>,
     audit_done: Option<bool>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[allow(clippy::type_complexity)]
@@ -903,34 +909,32 @@ async fn start(
         .map_err(|error| io::Error::other(format!("preparation worker failed: {error}")))??;
     *plan = resolved;
 
-    // The proxy comes up before the box, so the socket is listening when
-    // the runtime forwards it.
+    // The proxy comes up before the box, so it is listening when the
+    // runtime forwards to it.
     let mut egress_log = None;
     let runtime = runtime();
-    let socket = match &plan.egress {
-        Some(egress) => {
-            let socket = progress.sockets.proxy()?;
-            let log = runs::egress_log(&plan.labels[ownership::GENERATION_LABEL])?;
-            progress.proxy = Some(proxy::start(
-                proxy::Incoming::Listener(progress.sockets.bind_proxy()?),
-                egress,
-                values,
-                codex,
-                issued,
-                log.clone(),
-            )?);
-            egress_log = Some(log);
-            Some(socket)
-        }
-        None => None,
-    };
+    if let Some(egress) = &plan.egress {
+        let log = runs::egress_log(&plan.labels[ownership::GENERATION_LABEL])?;
+        let (incoming, endpoint) = runtime::proxy(&progress.sockets)?;
+        progress.endpoint = Some(endpoint);
+        progress.proxy = Some(proxy::start(
+            incoming,
+            egress,
+            values,
+            codex,
+            issued,
+            log.clone(),
+        )?);
+        egress_log = Some(log);
+    }
 
     // A signal that arrived during the steps above wins the select here,
     // before the runtime is asked to create anything.
     tokio::task::yield_now().await;
-    let (booting_plan, booting_values, fills, seeding, directories) = (
+    let (booting_plan, booting_values, endpoint, fills, seeding, directories) = (
         plan.clone(),
         values.clone(),
+        progress.endpoint.clone(),
         progress.claimed.fills.clone(),
         seeding.cloned(),
         progress.directories.clone(),
@@ -942,7 +946,7 @@ async fn start(
                 prepared,
                 &booting_plan,
                 &booting_values,
-                socket.as_deref(),
+                endpoint.as_ref(),
                 &fills,
                 seeding.as_ref(),
                 &directories,

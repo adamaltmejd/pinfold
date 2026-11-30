@@ -18,6 +18,7 @@ use crate::core::artifacts;
 use crate::core::disk::{Directory, Fill, Seeding};
 use crate::core::image::preparation;
 use crate::core::plan::{Plan, Values};
+use crate::core::proxy;
 use crate::core::runtime::sockets::Sockets;
 use crate::core::runtime::{output, tmp_image};
 
@@ -25,6 +26,15 @@ use crate::core::runtime::{output, tmp_image};
 const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1 pci=off init=/pinfold -- init boot";
 /// The guest's CID; the host is always 2.
 const GUEST_CID: u32 = 3;
+
+/// A box's proxy endpoint: Firecracker finds its socket, `v.sock_3128`,
+/// in the generation's vsock directory, so nothing is handed to the VM.
+#[derive(Clone)]
+pub struct Proxy;
+
+pub fn proxy(sockets: &Sockets) -> io::Result<(proxy::Incoming, Proxy)> {
+    Ok((proxy::Incoming::Listener(sockets.bind_proxy()?), Proxy))
+}
 
 /// What [`prepare`] made for one start.
 pub struct Prepared {
@@ -156,7 +166,7 @@ impl Vm {
         prepared: Prepared,
         plan: &Plan,
         values: &Values,
-        proxy_socket: Option<&Path>,
+        proxy: Option<&Proxy>,
         fills: &[Fill],
         seeding: Option<&Seeding>,
         directories: &[Directory],
@@ -191,7 +201,7 @@ impl Vm {
             plan,
             values,
             prepared.image_env,
-            proxy_socket.is_some(),
+            proxy.is_some(),
             &drives,
             fills,
             seeding,
