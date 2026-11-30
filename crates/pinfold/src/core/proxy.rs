@@ -77,9 +77,21 @@ pub struct Server {
     pub failure: oneshot::Receiver<()>,
     control: Arc<Control>,
     worker: Option<thread::JoinHandle<io::Result<()>>>,
+    log: Arc<AuditLog>,
+    refused: Arc<AtomicUsize>,
 }
 
 impl Server {
+    /// Log a [`Handoff`]'s pending refusals now, then fail if the audit log
+    /// has failed: a caller's check that every refusal so far is recorded.
+    pub fn audited(&self) -> io::Result<()> {
+        log_refused(&self.refused, &self.log);
+        if self.log.failed() {
+            return Err(io::Error::other("audit-log: builder audit failed"));
+        }
+        Ok(())
+    }
+
     /// Stop admission and interrupt every registered stream before joining.
     pub fn stop(&mut self) -> io::Result<()> {
         self.control.stop();
@@ -202,19 +214,16 @@ impl Handoff {
     }
 }
 
-impl Incoming {
-    /// Log the refusals a [`Handoff`] made since the last call.
-    fn log_refused(&self, log: &AuditLog) {
-        let refused = match self {
-            Self::Listener(_) => 0,
-            #[cfg(target_os = "macos")]
-            Self::Handed(_, refused) => refused.swap(0, Ordering::AcqRel),
-        };
-        for _ in 0..refused {
-            let _ = record(log, "", "refused", "connection cap", None);
-        }
+/// Log the refusals a [`Handoff`] made since the last call. A concurrent
+/// call waits until the refusals another has taken are recorded.
+fn log_refused(refused: &AtomicUsize, log: &AuditLog) {
+    let _draining = log.draining.lock().unwrap_or_else(PoisonError::into_inner);
+    for _ in 0..refused.swap(0, Ordering::AcqRel) {
+        let _ = record(log, "", "refused", "connection cap", None);
     }
+}
 
+impl Incoming {
     /// The next connection, or `None` after 100 ms without one.
     fn next(&self) -> io::Result<Option<UnixStream>> {
         let listener = match self {
@@ -261,24 +270,31 @@ pub fn start(
 ) -> io::Result<Server> {
     let rules = Arc::new(Rules::new(egress, values, codex, issued)?);
     runs::open_log(&log)?;
-    match &listener {
-        Incoming::Listener(listener) => listener.set_nonblocking(true)?,
+    let refused: Arc<AtomicUsize> = match &listener {
+        Incoming::Listener(listener) => {
+            listener.set_nonblocking(true)?;
+            Arc::default()
+        }
         #[cfg(target_os = "macos")]
-        Incoming::Handed(..) => {}
-    }
+        Incoming::Handed(_, refused) => refused.clone(),
+    };
     let (failure, failed) = oneshot::channel();
     let log = Arc::new(AuditLog {
         path: log,
         failure: Mutex::new(Some(failure)),
+        draining: Mutex::new(()),
     });
     let control = Arc::new(Control::default());
     let worker_control = control.clone();
-    let worker =
-        thread::Builder::new().spawn(move || serve(listener, rules, log, worker_control))?;
+    let (worker_log, worker_refused) = (log.clone(), refused.clone());
+    let worker = thread::Builder::new()
+        .spawn(move || serve(listener, worker_refused, rules, worker_log, worker_control))?;
     Ok(Server {
         failure: failed,
         control,
         worker: Some(worker),
+        log,
+        refused,
     })
 }
 
@@ -440,6 +456,7 @@ fn tls_config() -> Arc<ClientConfig> {
 
 fn serve(
     listener: Incoming,
+    refused: Arc<AtomicUsize>,
     rules: Arc<Rules>,
     log: Arc<AuditLog>,
     control: Arc<Control>,
@@ -452,7 +469,7 @@ fn serve(
                     .join()
                     .map_err(|_| io::Error::other("proxy request worker panicked"))?;
             }
-            listener.log_refused(&log);
+            log_refused(&refused, &log);
             let Some(mut client) = listener.next()? else {
                 continue;
             };
@@ -496,7 +513,7 @@ fn serve(
         }
         Ok(())
     })();
-    listener.log_refused(&log);
+    log_refused(&refused, &log);
     drop(listener);
     control.stop();
     let mut joined = Ok(());
@@ -1804,6 +1821,7 @@ fn record(
 struct AuditLog {
     path: PathBuf,
     failure: Mutex<Option<oneshot::Sender<()>>>,
+    draining: Mutex<()>,
 }
 
 impl AuditLog {

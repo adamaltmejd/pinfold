@@ -279,6 +279,15 @@ pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
             let Some(lock) = ownership::try_name_lock(&record.name)? else {
                 return Ok(());
             };
+            // A claim replaced since inventory is never pruned by it. Linux
+            // inventory depends on every record, so check this claim directly
+            // there; elsewhere `remove_orphan` checks a box's.
+            if (cfg!(target_os = "linux") || !record.images.is_empty())
+                && ownership::record(&record.name)?
+                    .is_none_or(|current| current.generation != record.generation)
+            {
+                return Ok(());
+            }
             // A build job's claim, from any cache root, is recovered as the
             // build cache's is.
             if !record.images.is_empty() {
@@ -286,13 +295,6 @@ pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
             }
             #[cfg(target_os = "linux")]
             {
-                // Linux inventory depends on every record. Check this claim
-                // directly so an unrelated corrupt record cannot block it.
-                if ownership::record(&record.name)?
-                    .is_none_or(|current| current.generation != record.generation)
-                {
-                    return Ok(());
-                }
                 runtime.down(&record.name)?;
                 ownership::remove_record(&record.name, &record.generation)
             }

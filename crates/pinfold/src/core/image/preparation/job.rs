@@ -470,6 +470,9 @@ async fn run_transaction(
         }
     };
     check_cancel(&cancel)?;
+    // VZ's handoff refuses past the connection cap before the proxy logs it.
+    // A refusal that exhausts the log fails the build before the commit.
+    audit.audited()?;
     let worker_cancel = cancel.clone();
     let publishing = tokio::task::spawn_blocking(move || {
         check_cancel(&worker_cancel)?;
@@ -516,6 +519,20 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
         cancel,
         &mut budget,
     )?;
+    // BuildKit reads `<recipe>.dockerignore` beside the recipe in place of
+    // the context's `.dockerignore`, which the context copy carries.
+    let mut ignore = request.containerfile.clone().into_os_string();
+    ignore.push(".dockerignore");
+    match fs::canonicalize(&ignore) {
+        Ok(ignore) => copy_file(
+            &ignore,
+            &input.join("recipe/Dockerfile.dockerignore"),
+            cancel,
+            &mut budget,
+        )?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
     let context_bytes = budget.bytes;
     // A managed build's CLI resolved its base profile image before this
     // snapshot. Keep that identity even if another publisher has since
