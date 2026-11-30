@@ -148,14 +148,13 @@ fn nothing_can_gain_privileges() {
     assert_eq!(write("/pinfold-e2e-probe"), EROFS);
     assert_eq!(write("/tmp/pinfold-e2e-probe"), "0");
 
-    // On Linux PID 1 keeps only CAP_SYS_ADMIN (bit 21), and the exec
+    // PID 1 keeps only CAP_SYS_ADMIN (bit 21), and the exec
     // service, PID 1's child that started this command, holds nothing.
     // Sabotage: drop the keep-only-CAP_SYS_ADMIN step from `boot` in
     // init/firecracker.rs, and PID 1 keeps every set. For the service, set
     // `PR_SET_KEEPCAPS` before `setresuid` in `become_box_user` and drop
     // `set_capabilities(None)`: the service keeps CapPrm, which exec clears
     // for the grandchild above, so only this block sees it.
-    #[cfg(target_os = "linux")]
     {
         let probe = |pid: &str| {
             let out = env.exec(

@@ -17,9 +17,9 @@ fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
     // Sabotage (run): delete `paths.extend(extra)` in core/mounts.rs's
     // `protected_paths`. With the configuration directory symlinked in,
     // `-- true` then runs and exits 0.
-    // Sabotage (run): in `protected_paths`, drop the init's own directory
-    // (keep `artifacts/init`). With `artifacts/init/<sha>` linked in, `--
-    // true` is then refused `spec` after creating project state.
+    // Sabotage (not run): in `protected_paths`, drop the init's own directory
+    // (keep `artifacts/init`). With `artifacts/init/<sha>` linked in, the
+    // `host-path-in-project` refusal of `-- true` is then missing.
     // `config edit` succeeding and the same project running, with each
     // symlink removed, are the positive controls.
     // On macOS the init case moves the initramfs every box boots from, so
