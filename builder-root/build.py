@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Linux builder/converter bootstrap without an installed builder."""
+"""Build one os-arch's builder/converter bootstrap without an installed builder."""
 
 import hashlib
 import json
@@ -14,6 +14,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LIMIT = 512 * 1024 * 1024
+# Host os-arch -> (Debian and Go architecture, Linux build machine).
+# The guest root matches the host's architecture and is built natively.
+TARGETS = {"linux-x64": ("amd64", "x86_64"), "darwin-arm64": ("arm64", "aarch64")}
 
 
 def run(*args, capture=False, cwd=None, env=None):
@@ -82,13 +85,13 @@ def extract_source(archive, directory, prefix):
     return directory / prefix
 
 
-def discovery_helper(pins, work, root, expected_source):
+def discovery_helper(pins, go_asset, arch, work, root, expected_source):
     go_pin, bk = pins["go"], pins["buildkit"]
     if not re.fullmatch("[0-9a-f]{40}", bk["commit"]):
         raise ValueError("BuildKit source commit must be an exact lowercase object id")
-    go_archive = work / f"go{go_pin['version']}.linux-amd64.tar.gz"
+    go_archive = work / f"go{go_pin['version']}.linux-{arch}.tar.gz"
     source_archive = work / f"buildkit-source-{bk['commit']}.tar.gz"
-    fetch(go_pin["url"], go_archive, go_pin["sha256"])
+    fetch(go_asset["url"], go_archive, go_asset["sha256"])
     fetch(bk["source_url"], source_archive, bk["source_sha256"])
     go = extract_source(go_archive, work / "go-source", "go")
     source = extract_source(
@@ -116,12 +119,12 @@ def discovery_helper(pins, work, root, expected_source):
         "GOSUMDB": "off",
         "CGO_ENABLED": "0",
         "GOOS": "linux",
-        "GOARCH": "amd64",
+        "GOARCH": arch,
     }
     for name in ["TMPDIR", "GOCACHE", "GOMODCACHE", "GOPATH"]:
         Path(environment[name]).mkdir()
     compiler = run(go / "bin/go", "version", capture=True, env=environment).strip()
-    if compiler != f"go version go{go_pin['version']} linux/amd64":
+    if compiler != f"go version go{go_pin['version']} linux/{arch}":
         raise ValueError("downloaded Go compiler version differs from its pin")
     binary = root / "usr/local/bin/pinfold-discover"
     command = [
@@ -145,7 +148,7 @@ def discovery_helper(pins, work, root, expected_source):
         "buildkit_source_sha256": bk["source_sha256"],
         "source_files": bk["source_files"],
         "compiler": compiler,
-        "toolchain_sha256": go_pin["sha256"],
+        "toolchain_sha256": go_asset["sha256"],
         "binary": {
             "path": "/usr/local/bin/pinfold-discover",
             "bytes": binary.stat().st_size,
@@ -160,19 +163,24 @@ def discovery_helper(pins, work, root, expected_source):
     return info, helper_source, [go_archive, source_archive]
 
 
-def build(out, work):
+def build(os_arch, out, work):
+    arch = TARGETS[os_arch][0]
     pins = json.loads((HERE / "pins.json").read_text())
+    target_pins = pins["targets"][os_arch]
+    package_list = f"packages-{os_arch}.tsv"
     sources = {
         name: digest(HERE / name)
         for name in [
             "build.py",
             "pins.json",
-            "packages.tsv",
+            package_list,
             "debian-archive.asc",
             "discover/main.go",
         ]
     }
-    recipe = hashlib.sha256(json.dumps(sources, sort_keys=True).encode()).hexdigest()
+    recipe = hashlib.sha256(
+        json.dumps({"os_arch": os_arch, "sources": sources}, sort_keys=True).encode()
+    ).hexdigest()
     if sources["debian-archive.asc"] != pins["keyring_sha256"]:
         raise ValueError("Debian signing key checksum mismatch")
     keyring = work / "debian.gpg"
@@ -185,10 +193,10 @@ def build(out, work):
     ]:
         fetch(f"{pins['snapshot']}/dists/trixie/{name}", suite / name, pins[key])
     run("gpgv", "--keyring", keyring, suite / "Release.gpg", suite / "Release")
-    index = "main/binary-amd64/Packages.xz"
+    index = f"main/binary-{arch}/Packages.xz"
     # Tie the pinned index to the authenticated Release as well as our pins.
     if not re.search(
-        rf"^ {pins['packages_sha256']} +[0-9]+ {re.escape(index)}$",
+        rf"^ {target_pins['packages_sha256']} +[0-9]+ {re.escape(index)}$",
         (suite / "Release").read_text(),
         re.MULTILINE,
     ):
@@ -196,12 +204,12 @@ def build(out, work):
     fetch(
         f"{pins['snapshot']}/dists/trixie/{index}",
         suite / index,
-        pins["packages_sha256"],
+        target_pins["packages_sha256"],
     )
     packages = [
-        line.split("\t") for line in (HERE / "packages.tsv").read_text().splitlines()
+        line.split("\t") for line in (HERE / package_list).read_text().splitlines()
     ]
-    for name, version, arch, sha, path in packages:
+    for *_, sha, path in packages:
         fetch(f"{pins['snapshot']}/{path}", mirror / path, sha)
 
     root = work / "root"
@@ -209,7 +217,7 @@ def build(out, work):
     # instead of resolving packages from another date or a live apt repository.
     run(
         "/usr/sbin/debootstrap",
-        "--arch=amd64",
+        f"--arch={arch}",
         "--variant=minbase",
         "--include=ca-certificates,e2fsprogs,util-linux",
         "--force-check-sig",
@@ -228,9 +236,11 @@ def build(out, work):
     )
     expected = "".join("\t".join(row[:3]) + "\n" for row in packages)
     if "\n".join(sorted(installed.splitlines())) + "\n" != expected:
-        raise ValueError("installed Debian package closure differs from packages.tsv")
+        raise ValueError(
+            f"installed Debian package closure differs from {package_list}"
+        )
 
-    bk = pins["buildkit"]
+    bk = target_pins["buildkit"]
     archive = work / "buildkit.tar.gz"
     fetch(bk["url"], archive, bk["sha256"])
     with tarfile.open(archive) as source:
@@ -244,7 +254,7 @@ def build(out, work):
                 shutil.copyfileobj(reader, writer)
             target.chmod(0o755)
     helper, helper_source, producer_archives = discovery_helper(
-        pins, work, root, sources["discover/main.go"]
+        pins, target_pins["go"], arch, work, root, sources["discover/main.go"]
     )
     for path in ["debootstrap", "var/lib/apt/lists", "var/cache/apt", "var/log"]:
         shutil.rmtree(root / path, ignore_errors=True)
@@ -290,8 +300,9 @@ def build(out, work):
     if asset.stat().st_size > LIMIT:
         raise ValueError("compressed bootstrap exceeds the artifact download cap")
     artifact_sha = digest(asset)
-    asset = asset.rename(stage / f"pinfold-builder-linux-x64-{artifact_sha}.tar.gz")
+    asset = asset.rename(stage / f"pinfold-builder-{os_arch}-{artifact_sha}.tar.gz")
     manifest = {
+        "os_arch": os_arch,
         "recipe_sha256": recipe,
         "sources": sources,
         "pins": pins,
@@ -317,7 +328,7 @@ def build(out, work):
     (stage / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     )
-    for name in ["packages.tsv", "pins.json", "debian-archive.asc"]:
+    for name in [package_list, "pins.json", "debian-archive.asc"]:
         shutil.copyfile(HERE / name, stage / name)
     for name in ["Release", "Release.gpg"]:
         shutil.copyfile(suite / name, stage / name)
@@ -335,23 +346,25 @@ def build(out, work):
 
 
 if __name__ == "__main__":
+    os_arch = sys.argv[1] if len(sys.argv) == 3 else None
     if (
-        len(sys.argv) != 2
+        os_arch not in TARGETS
         or os.geteuid() != 0
         or sys.platform != "linux"
-        or os.uname().machine != "x86_64"
+        or os.uname().machine != TARGETS[os_arch][1]
     ):
         sys.exit(
-            "usage: sudo python3 builder-root/build.py NEW_OUTPUT_DIR (Linux x86_64)"
+            "usage: sudo python3 builder-root/build.py OS_ARCH NEW_OUTPUT_DIR\n"
+            "linux-x64 builds on Linux x86_64, darwin-arm64 on Linux aarch64"
         )
     curl = tuple(map(int, run("curl", "--version", capture=True).split()[1].split(".")))
     if curl < (8, 4, 0):
         sys.exit("curl >= 8.4.0 is required for streaming download bounds")
-    output = Path(sys.argv[1]).resolve()
+    output = Path(sys.argv[2]).resolve()
     if output.exists():
         sys.exit("output directory already exists")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
         prefix="builder-root-", dir=output.parent
     ) as temporary:
-        build(output, Path(temporary))
+        build(os_arch, output, Path(temporary))

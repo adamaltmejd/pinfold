@@ -4,21 +4,24 @@ Linux image builds use the
 [digest-pinned archive](https://github.com/adamaltmejd/pinfold/releases/download/builder-root-1e9a62f3eb034bf8582f4ff5d6e42310b56c5fbc1de201336342647228fe18cd/pinfold-builder-linux-x64-1e9a62f3eb034bf8582f4ff5d6e42310b56c5fbc1de201336342647228fe18cd.tar.gz)
 from a published prerelease or the verified offline cache.
 
-To produce a bootstrap on Linux x64, install debootstrap, GnuPG, curl 8.4+,
-ca-certificates, e2fsprogs, GNU tar and Python 3.11.4+ with `tarfile.data_filter`.
-Build into a new directory:
+There is one bootstrap per host os-arch, and its guest root matches the
+host's architecture: `linux-x64` builds an amd64 root on Linux x86_64,
+`darwin-arm64` an arm64 root on Linux aarch64. Each builds natively.
+Install debootstrap, GnuPG, curl 8.4+, ca-certificates, e2fsprogs, GNU tar
+and Python 3.11.4+ with `tarfile.data_filter`. Build into a new directory:
 
 ```sh
-sudo python3 builder-root/build.py target/builder-root
+sudo python3 builder-root/build.py linux-x64 target/builder-root
 cd target/builder-root
 sha256sum -c SHA256SUMS
 ```
 
 No installed BuildKit, Go or git is needed. `pins.json` fixes the Debian
 snapshot, signed Release, package index, archive keys, BuildKit asset and
-source commit/archive, committed Go module/vendor controls and Go compiler.
-`packages.tsv` fixes every package's name, version, architecture, SHA-256
-and snapshot path. Downloads are HTTPS-only, at most 512 MiB and five
+source commit/archive, committed Go module/vendor controls and Go compiler,
+with the index, BuildKit asset and Go compiler per os-arch.
+`packages-<os-arch>.tsv` fixes every package's name, version, architecture,
+SHA-256 and snapshot path. Downloads are HTTPS-only, at most 512 MiB and five
 minutes each. Debootstrap runs against the downloaded file mirror with
 signature verification required, then its installed closure is checked.
 
@@ -32,14 +35,16 @@ It includes no bootstrap init or transport service.
 One finite builder VM queries host-frozen local configs on demand, then builds
 with host-selected read-only OCI inputs. Conversion uses a fresh independent VM.
 
-The manifest separates recipe identity, raw root digest and compressed
+The manifest separates recipe identity (the os-arch and its source files),
+raw root digest and compressed
 artifact digest. Filesystem bytes are not claimed to be bit-identical
 across builds. The archive filename contains its full SHA-256.
 Host tool versions are recorded. Build inputs move together in reviewed
 release work; never rehash an existing version. BuildKit uses the existing
 stable-release/seven-day publisher-digest policy.
 
-The producer downloads the pinned Go linux-amd64 archive and exact BuildKit
+The producer downloads the pinned Go archive for the root's architecture
+and the exact BuildKit
 commit archive with the same HTTPS/digest bounds. Source extraction requires
 their expected top-level directories, caps expanded file bytes at 512 MiB
 per archive and uses the stdlib data filter. It compiles `discover/main.go`
@@ -63,7 +68,9 @@ stable key for 13, from `https://ftp-master.debian.org/keys.html`:
 - `04B54C3CDCA79751B16BC6B5225629DF75B188BD`
 - `41587F7DB8C774BCCF131416762F67A0B2C39DE4`
 
-The workflow uploads build artifacts only.
+The workflow builds each os-arch on a native runner and uploads build
+artifacts only. Publishing is by hand: a prerelease tagged
+`builder-root-<archive-sha256>` carrying every output file.
 
 `crates/pinfold/builder.toml` embeds the intended URL and reviewed archive,
 raw-root and recipe identities. A rebuild is not expected to reproduce
