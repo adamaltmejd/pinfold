@@ -910,38 +910,28 @@ impl Runtime for Apple {
     }
 
     fn list_disks(&self) -> io::Result<Vec<DiskInfo>> {
-        let json = output(&["container", "volume", "list", "--format", "json"])?;
-        let volumes: Vec<ListedVolume> = parse_json("container volume list", &json)?;
-        // Another root's volumes, and any pinfold did not make, are no disks.
-        let prefix = volume("")?;
-        let mut disks = Vec::new();
-        for listed in volumes {
-            let configuration = listed.configuration;
-            let Some(name) = configuration.name.strip_prefix(&prefix) else {
-                continue;
-            };
-            disks.push(DiskInfo {
-                allocated: allocated_bytes(Path::new(&configuration.source))?,
-                name: name.to_string(),
-                size: configuration.size,
-            });
-        }
-        Ok(disks)
+        super::list_disk_images()
     }
 
+    /// Formatted in the formatter VM.
     fn create_disk(&self, name: &str, bytes: u64) -> io::Result<()> {
-        let size = format!("{}G", bytes >> 30);
-        output(&["container", "volume", "create", "-s", &size, &volume(name)?]).map(drop)
+        super::create_disk_image(name, bytes, |path| {
+            #[cfg(target_os = "macos")]
+            return super::vz::formatter::format(path, &super::disk_mkfs_options(), None);
+            // Linux builds this module only for its lints.
+            #[cfg(not(target_os = "macos"))]
+            unreachable!("no formatter for {}", path.display())
+        })
     }
 
     fn remove_disk(&self, name: &str) -> io::Result<()> {
-        output(&["container", "volume", "rm", &volume(name)?]).map(drop)
+        super::remove_disk_image(name)
     }
 
-    /// The guest synced; what the volume keeps through a host crash is
-    /// the runtime's.
-    fn sync_disk(&self, _name: &str) -> io::Result<()> {
-        Ok(())
+    /// VZ's full synchronization makes guest flushes durable; this makes
+    /// the image's own metadata so.
+    fn sync_disk(&self, name: &str) -> io::Result<()> {
+        super::sync_disk_image(name)
     }
 
     /// The native client owns only private pipes, never caller terminal fds.
@@ -1354,10 +1344,6 @@ struct ListedVolume {
 #[derive(Deserialize)]
 struct ListedVolumeConfiguration {
     name: String,
-    #[serde(rename = "sizeInBytes")]
-    size: u64,
-    /// The volume's image on the host.
-    source: String,
     #[serde(default)]
     labels: BTreeMap<String, String>,
 }

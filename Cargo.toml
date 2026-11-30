@@ -8,8 +8,13 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
 httparse = "1.10.1"
 nix = { version = "0.32.0", default-features = false, features = ["feature", "fs", "mount", "poll", "process", "sched", "signal", "socket", "user"] }
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSError", "NSObject", "NSString", "NSURL"] }
+objc2-virtualization = { version = "0.3.2", default-features = false, features = ["std", "block2", "dispatch2", "VZBootLoader", "VZDiskImageStorageDeviceAttachment", "VZEntropyDeviceConfiguration", "VZFileSerialPortAttachment", "VZLinuxBootLoader", "VZSerialPortAttachment", "VZSerialPortConfiguration", "VZSocketDevice", "VZSocketDeviceConfiguration", "VZStorageDeviceAttachment", "VZStorageDeviceConfiguration", "VZVirtioBlockDeviceConfiguration", "VZVirtioConsoleDeviceSerialPortConfiguration", "VZVirtioEntropyDeviceConfiguration", "VZVirtioSocketConnection", "VZVirtioSocketDevice", "VZVirtioSocketDeviceConfiguration", "VZVirtioSocketListener", "VZVirtualMachine", "VZVirtualMachineConfiguration", "VZVirtualMachineDelegate"] }
 ring = { version = "0.17.14", default-features = false }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8.5"

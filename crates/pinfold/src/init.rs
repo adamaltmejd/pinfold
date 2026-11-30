@@ -40,6 +40,15 @@ pub use pid1::run;
 /// Private exec metadata is removed before restoring caller-named variables.
 pub const EXEC_METADATA: &str = "PINFOLD_EXEC_METADATA";
 
+/// The host port PID 1 dials for its boot request.
+pub const BOOT_PORT: u32 = 1000;
+pub const BOOT: u8 = b'B';
+pub const CLEAN: u8 = b'C';
+/// The formatter's one request, after BOOT: the device to format, then
+/// `mkfs.ext4`'s options (count u32, strings). Answered CLEAN once the
+/// device is synced, or FAILED (text).
+pub const FORMAT: u8 = b'M';
+
 #[derive(Default)]
 pub struct ExecMetadata {
     pub agent: Option<String>,

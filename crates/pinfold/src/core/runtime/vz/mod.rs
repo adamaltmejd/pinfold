@@ -1,0 +1,400 @@
+//! Virtualization.framework on macOS: one VM per box or job, run in Apple's
+//! sandboxed Virtualization service and driven from one serial dispatch
+//! queue. This is the one module that talks to VZ.
+//!
+//! VZ's callbacks run on the queue and reach the owner as [`Event`]s in
+//! the queue's order. The service takes an exclusive `flock` on each image
+//! it attaches writable and a shared one on each read-only image, for the
+//! VM's life (Transport); pinfold holds no descriptor on them.
+
+pub(crate) mod formatter;
+pub(crate) mod initramfs;
+
+use std::io;
+use std::os::fd::FromRawFd;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use block2::RcBlock;
+use dispatch2::{DispatchQueue, DispatchRetained};
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2::{AnyThread, DefinedClass, define_class, msg_send};
+use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol, NSString, NSURL};
+use objc2_virtualization::{
+    VZDiskImageCachingMode, VZDiskImageStorageDeviceAttachment, VZDiskImageSynchronizationMode,
+    VZFileSerialPortAttachment, VZLinuxBootLoader, VZVirtioBlockDeviceConfiguration,
+    VZVirtioConsoleDeviceSerialPortConfiguration, VZVirtioEntropyDeviceConfiguration,
+    VZVirtioSocketConnection, VZVirtioSocketDevice, VZVirtioSocketDeviceConfiguration,
+    VZVirtioSocketListener, VZVirtioSocketListenerDelegate, VZVirtualMachine,
+    VZVirtualMachineConfiguration, VZVirtualMachineDelegate, VZVirtualMachineState,
+};
+
+use crate::init::BOOT_PORT;
+
+/// VZ's limit on a VM's virtio devices, of every kind together. Its
+/// validation misses it: a VM past it fails only at start, with an internal
+/// error.
+const VIRTIO_DEVICES: usize = 27;
+/// The longest VZ's start may take to complete.
+const START_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest a requested stop may take to reach VZ's stopped state.
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// One disk image, attached in VZ's cached caching mode
+/// (apple/container#614) and full synchronization mode, so a guest flush
+/// reaches stable storage.
+pub(crate) struct Disk<'a> {
+    pub path: &'a Path,
+    pub writable: bool,
+}
+
+/// One VM, built as data. It has no network device.
+pub(crate) struct Config<'a> {
+    pub kernel: &'a Path,
+    pub initramfs: &'a Path,
+    /// The kernel command line. It never carries a secret.
+    pub command_line: &'a str,
+    pub cpus: usize,
+    pub memory_mib: u64,
+    /// In device order: the first is the guest's `vda`.
+    pub disks: &'a [Disk<'a>],
+    /// Where VZ writes the guest's console.
+    pub console: &'a Path,
+}
+
+/// What VZ reports to the owner.
+pub(crate) enum Event {
+    /// VZ's start completion.
+    Started(Result<(), String>),
+    /// A guest connection to the boot port. A second one is a guest
+    /// restart: an exited PID 1 panics the kernel, and VZ reboots the
+    /// guest with no callback.
+    Boot(UnixStream),
+    /// The VM stopped without the owner's request.
+    Stopped(String),
+    /// The completion of the owner's stop.
+    StopDone(Result<(), String>),
+}
+
+/// A running VM. The boot listener stays for its life.
+pub(crate) struct Vm {
+    queue: DispatchRetained<DispatchQueue>,
+    machine: Arc<Mutex<OnQueue>>,
+    sender: Sender<Event>,
+    events: Receiver<Event>,
+}
+
+struct Machine {
+    vm: Retained<VZVirtualMachine>,
+    _listener: Retained<VZVirtioSocketListener>,
+    _boot: Retained<BootListener>,
+    _delegate: Retained<Delegate>,
+}
+
+/// The VZ objects. Only closures run on the VM's queue touch them.
+struct OnQueue(Option<Machine>);
+
+// SAFETY: every access is from a closure on the VM's serial queue, the one
+// thread VZ allows for this VM.
+unsafe impl Send for OnQueue {}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "PinfoldVzBootListener"]
+    #[ivars = Sender<Event>]
+    struct BootListener;
+
+    unsafe impl NSObjectProtocol for BootListener {}
+
+    unsafe impl VZVirtioSocketListenerDelegate for BootListener {
+        #[unsafe(method(listener:shouldAcceptNewConnection:fromSocketDevice:))]
+        fn should_accept(
+            &self,
+            _listener: &VZVirtioSocketListener,
+            connection: &VZVirtioSocketConnection,
+            _device: &VZVirtioSocketDevice,
+        ) -> bool {
+            // The connection closes its own descriptor when VZ releases it.
+            // SAFETY: the descriptor is the connection's open socket.
+            let fd = unsafe {
+                nix::libc::fcntl(connection.fileDescriptor(), nix::libc::F_DUPFD_CLOEXEC, 0)
+            };
+            let accepted = fd >= 0;
+            if accepted {
+                // SAFETY: `fd` is a new descriptor this process owns.
+                let stream = unsafe { UnixStream::from_raw_fd(fd) };
+                let _ = self.ivars().send(Event::Boot(stream));
+            }
+            accepted
+        }
+    }
+);
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "PinfoldVzDelegate"]
+    #[ivars = Sender<Event>]
+    struct Delegate;
+
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl VZVirtualMachineDelegate for Delegate {
+        #[unsafe(method(guestDidStopVirtualMachine:))]
+        fn guest_did_stop(&self, _vm: &VZVirtualMachine) {
+            let _ = self.ivars().send(Event::Stopped("the guest stopped".into()));
+        }
+
+        #[unsafe(method(virtualMachine:didStopWithError:))]
+        fn did_stop_with_error(&self, _vm: &VZVirtualMachine, error: &NSError) {
+            let _ = self.ivars().send(Event::Stopped(described(error)));
+        }
+    }
+);
+
+impl BootListener {
+    fn new(sender: Sender<Event>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(sender);
+        // SAFETY: NSObject's init on a fresh allocation.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+impl Delegate {
+    fn new(sender: Sender<Event>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(sender);
+        // SAFETY: NSObject's init on a fresh allocation.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+fn described(error: &NSError) -> String {
+    error.localizedDescription().to_string()
+}
+
+fn url(path: &Path) -> Retained<NSURL> {
+    NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
+}
+
+impl Vm {
+    /// Build and start the VM, listening on the boot port, and wait for
+    /// VZ's start completion.
+    pub(crate) fn start(config: &Config<'_>) -> io::Result<Self> {
+        // The disks, the console, vsock and entropy devices.
+        if config.disks.len() + 3 > VIRTIO_DEVICES {
+            return Err(io::Error::other(format!(
+                "a VM has at most {VIRTIO_DEVICES} virtio devices"
+            )));
+        }
+        let queue = DispatchQueue::new("dev.pinfold.vm", None);
+        let (sender, events) = mpsc::channel();
+        let machine = Arc::new(Mutex::new(OnQueue(None)));
+        let mut built = None;
+        let (into, sending) = (&machine, sender.clone());
+        let queue_ref = &queue;
+        queue.exec_sync(|| built = Some(build(config, queue_ref, into, sending)));
+        let vm = Self {
+            queue,
+            machine,
+            sender,
+            events,
+        };
+        built.expect("the queue ran the build")?;
+        let deadline = Instant::now() + START_TIMEOUT;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match vm.events.recv_timeout(remaining) {
+                Ok(Event::Started(Ok(()))) => return Ok(vm),
+                Ok(Event::Started(Err(error))) => {
+                    return Err(io::Error::other(format!("VZ start: {error}")));
+                }
+                Ok(Event::Stopped(detail)) => {
+                    return Err(io::Error::other(format!("VZ start: {detail}")));
+                }
+                Ok(_) => {}
+                Err(_) => return Err(io::Error::other("VZ start timed out")),
+            }
+        }
+    }
+
+    pub(crate) fn events(&self) -> &Receiver<Event> {
+        &self.events
+    }
+
+    /// Stop the VM through VZ and wait for its stopped state.
+    pub(crate) fn stop(self) -> io::Result<()> {
+        let (machine, sender) = (Arc::clone(&self.machine), self.sender.clone());
+        self.queue.exec_async(move || {
+            let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
+            let vm = &guard.0.as_ref().expect("the VM is built").vm;
+            // SAFETY: on the VM's queue.
+            unsafe {
+                if matches!(
+                    vm.state(),
+                    VZVirtualMachineState::Stopped | VZVirtualMachineState::Error
+                ) {
+                    let _ = sender.send(Event::StopDone(Ok(())));
+                } else if vm.canStop() {
+                    let done = sender.clone();
+                    let block = RcBlock::new(move |error: *mut NSError| {
+                        // SAFETY: VZ passes a valid error or null.
+                        let result = match error.as_ref() {
+                            None => Ok(()),
+                            Some(error) => Err(described(error)),
+                        };
+                        let _ = done.send(Event::StopDone(result));
+                    });
+                    vm.stopWithCompletionHandler(&block);
+                } else {
+                    let _ = sender.send(Event::StopDone(Err(format!(
+                        "VZ cannot stop a VM in state {}",
+                        vm.state().0
+                    ))));
+                }
+            }
+        });
+        let deadline = Instant::now() + STOP_TIMEOUT;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.events.recv_timeout(remaining) {
+                Ok(Event::StopDone(Ok(()))) => break,
+                Ok(Event::StopDone(Err(error))) => {
+                    return Err(io::Error::other(format!("VZ stop: {error}")));
+                }
+                Ok(_) => {}
+                Err(_) => return Err(io::Error::other("VZ stop timed out")),
+            }
+        }
+        let mut state = None;
+        let machine = &self.machine;
+        self.queue.exec_sync(|| {
+            let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
+            // SAFETY: on the VM's queue.
+            state = Some(unsafe { guard.0.as_ref().expect("the VM is built").vm.state() });
+        });
+        match state.expect("the queue ran") {
+            VZVirtualMachineState::Stopped | VZVirtualMachineState::Error => Ok(()),
+            other => Err(io::Error::other(format!(
+                "VZ reports the VM in state {} after its stop",
+                other.0
+            ))),
+        }
+    }
+}
+
+impl Drop for Vm {
+    /// VZ's objects are released on their queue.
+    fn drop(&mut self) {
+        let machine = &self.machine;
+        self.queue.exec_sync(|| {
+            let taken = machine
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .0
+                .take();
+            drop(taken);
+        });
+    }
+}
+
+/// Make the VM on `queue`, which this runs on, and start it.
+fn build(
+    config: &Config<'_>,
+    queue: &DispatchQueue,
+    into: &Mutex<OnQueue>,
+    sender: Sender<Event>,
+) -> io::Result<()> {
+    let error = |what: &str, error: Retained<NSError>| {
+        io::Error::other(format!("VZ {what}: {}", described(&error)))
+    };
+    // SAFETY: the configuration is built and the VM made, set up and
+    // started on its own queue; every object outlives its use.
+    unsafe {
+        if !VZVirtualMachine::isSupported() {
+            return Err(io::Error::other("VZ is not supported on this Mac"));
+        }
+        let boot =
+            VZLinuxBootLoader::initWithKernelURL(VZLinuxBootLoader::alloc(), &url(config.kernel));
+        boot.setInitialRamdiskURL(Some(&url(config.initramfs)));
+        boot.setCommandLine(&NSString::from_str(config.command_line));
+        let configuration = VZVirtualMachineConfiguration::new();
+        configuration.setBootLoader(Some(&boot));
+        configuration.setCPUCount(config.cpus);
+        configuration.setMemorySize(config.memory_mib << 20);
+
+        let console = VZFileSerialPortAttachment::initWithURL_append_error(
+            VZFileSerialPortAttachment::alloc(),
+            &url(config.console),
+            false,
+        )
+        .map_err(|e| error("console", e))?;
+        let port = VZVirtioConsoleDeviceSerialPortConfiguration::new();
+        port.setAttachment(Some(&console));
+        configuration.setSerialPorts(&NSArray::from_retained_slice(&[Retained::into_super(port)]));
+
+        let mut disks = Vec::new();
+        for disk in config.disks {
+            let attachment =
+                VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_cachingMode_synchronizationMode_error(
+                    VZDiskImageStorageDeviceAttachment::alloc(),
+                    &url(disk.path),
+                    !disk.writable,
+                    VZDiskImageCachingMode::Cached,
+                    VZDiskImageSynchronizationMode::Full,
+                )
+                .map_err(|e| error(&format!("disk {}", disk.path.display()), e))?;
+            disks.push(Retained::into_super(
+                VZVirtioBlockDeviceConfiguration::initWithAttachment(
+                    VZVirtioBlockDeviceConfiguration::alloc(),
+                    &attachment,
+                ),
+            ));
+        }
+        configuration.setStorageDevices(&NSArray::from_retained_slice(&disks));
+        configuration.setSocketDevices(&NSArray::from_retained_slice(&[Retained::into_super(
+            VZVirtioSocketDeviceConfiguration::new(),
+        )]));
+        // Without it the guest's first getrandom, mkfs.ext4's UUID among
+        // them, waits seconds for the kernel's own entropy.
+        configuration.setEntropyDevices(&NSArray::from_retained_slice(&[Retained::into_super(
+            VZVirtioEntropyDeviceConfiguration::new(),
+        )]));
+        configuration
+            .validateWithError()
+            .map_err(|e| error("configuration", e))?;
+
+        let vm = VZVirtualMachine::initWithConfiguration_queue(
+            VZVirtualMachine::alloc(),
+            &configuration,
+            queue,
+        );
+        let delegate = Delegate::new(sender.clone());
+        vm.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        let device: Retained<VZVirtioSocketDevice> =
+            Retained::cast_unchecked(vm.socketDevices().objectAtIndex(0));
+        let boot_listener = BootListener::new(sender.clone());
+        let listener = VZVirtioSocketListener::new();
+        listener.setDelegate(Some(ProtocolObject::from_ref(&*boot_listener)));
+        device.setSocketListener_forPort(&listener, BOOT_PORT);
+
+        let block = RcBlock::new(move |error: *mut NSError| {
+            // SAFETY: VZ passes a valid error or null.
+            let result = match error.as_ref() {
+                None => Ok(()),
+                Some(error) => Err(described(error)),
+            };
+            let _ = sender.send(Event::Started(result));
+        });
+        vm.startWithCompletionHandler(&block);
+        into.lock().unwrap_or_else(|error| error.into_inner()).0 = Some(Machine {
+            vm,
+            _listener: listener,
+            _boot: boot_listener,
+            _delegate: delegate,
+        });
+    }
+    Ok(())
+}

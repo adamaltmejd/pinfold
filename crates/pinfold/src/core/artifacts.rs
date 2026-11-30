@@ -419,6 +419,22 @@ pub fn init() -> io::Result<PathBuf> {
     Ok(dir.join("pinfold"))
 }
 
+/// This build's init as `/init` in a newc cpio initramfs, written once per
+/// content into the artifact cache. Every macOS VM boots from it.
+#[cfg(target_os = "macos")]
+pub fn initramfs() -> io::Result<PathBuf> {
+    let dir = dirs::artifacts_dir()?
+        .join("init")
+        .join(super::hex(digest::digest(&digest::SHA256, INIT).as_ref()))
+        .join("initramfs");
+    dirs::install_dir(&dir, |staging| {
+        let mut cpio = Vec::with_capacity(INIT.len() + 4096);
+        super::runtime::vz::initramfs::write(&mut cpio, INIT)?;
+        fs::write(staging.join("initramfs.cpio"), cpio)
+    })?;
+    Ok(dir.join("initramfs.cpio"))
+}
+
 /// One pin's cache state, as `doctor` and `artifacts` report it. Nothing
 /// here downloads.
 #[derive(Serialize)]

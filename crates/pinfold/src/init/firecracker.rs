@@ -62,8 +62,7 @@ use nix::sys::signal::{SigHandler, Signal};
 use nix::sys::socket::{AddressFamily, Backlog, SockFlag, SockType, VsockAddr};
 use nix::unistd::{ForkResult, Gid, Uid};
 
-/// The host port PID 1 dials for its boot request.
-pub const BOOT_PORT: u32 = 1000;
+pub use super::{BOOT, BOOT_PORT, CLEAN};
 /// The exec service's port. Unprivileged: the service holds no capability.
 pub const EXEC_PORT: u32 = 1024;
 /// PID 1's port for the unmount at `down`.
@@ -75,12 +74,10 @@ const HOST_CID: u32 = libc::VMADDR_CID_HOST;
 const PIDS_MAX: u32 = 2048;
 const WORK: &str = "/sys/fs/cgroup/work";
 
-pub const BOOT: u8 = b'B';
 pub const READY: u8 = b'R';
 pub const ENV_SET: u8 = b'v';
 pub const STAT: u8 = b'S';
 pub const UNMOUNT: u8 = b'U';
-pub const CLEAN: u8 = b'C';
 
 /// Where PID 1 builds the box's tree before `pivot_root`. The init disk
 /// is the kernel's root and holds `/pinfold`, `/dev` and `/mnt`.
@@ -93,6 +90,7 @@ pub fn boot() -> ! {
     if process::id() != 1 {
         die("init boot runs only as PID 1")
     }
+    leave_initramfs().unwrap_or_else(|error| die(&format!("leave the initramfs: {error}")));
     let mut host = vsock_connect(BOOT_PORT)
         .unwrap_or_else(|error| die(&format!("connect to the host: {error}")));
     let (request, control, trims) = match prepare(&mut host, false) {
@@ -126,6 +124,88 @@ pub fn boot() -> ! {
     let service = pidfd_open(service.as_raw())
         .unwrap_or_else(|error| die(&format!("watch the exec service: {error}")));
     serve_control(&request, &control, &service, trims)
+}
+
+/// On macOS init is PID 1 of an initramfs, which gets no devtmpfs from the
+/// kernel and whose root `pivot_root` cannot move. Bind the root, move the
+/// bind over `/` and chroot into it, so [`prepare`] can leave it as it
+/// leaves an init disk. An init disk's root is ext4, and this does nothing.
+fn leave_initramfs() -> io::Result<()> {
+    // ramfs's magic, and tmpfs's, which an initramfs is with CONFIG_TMPFS.
+    const ROOTFS: [i64; 2] = [0x8584_58f6, 0x0102_1994];
+    let kind = nix::sys::statfs::statfs("/")?.filesystem_type().0;
+    if !ROOTFS.contains(&(kind as i64)) {
+        return Ok(());
+    }
+    nix::mount::mount(
+        Some("/"),
+        STAGE,
+        None::<&str>,
+        MsFlags::MS_BIND,
+        None::<&str>,
+    )?;
+    nix::unistd::chdir(STAGE)?;
+    nix::mount::mount(Some("."), "/", None::<&str>, MsFlags::MS_MOVE, None::<&str>)?;
+    nix::unistd::chroot(".")?;
+    nix::unistd::chdir("/")?;
+    mount(
+        "devtmpfs",
+        Path::new("/dev"),
+        "devtmpfs",
+        MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
+        None,
+    )
+}
+
+/// Run as PID 1 of the macOS formatter: mount the builder root as a box
+/// root, run its `mkfs.ext4` on the one device FORMAT names, sync, answer,
+/// then wait for the host to stop the VM. PID 1 never exits after BOOT:
+/// its exit would restart the guest.
+pub fn format() -> ! {
+    if process::id() != 1 {
+        die("init format runs only as PID 1")
+    }
+    leave_initramfs().unwrap_or_else(|error| die(&format!("leave the initramfs: {error}")));
+    let mut host = vsock_connect(BOOT_PORT)
+        .unwrap_or_else(|error| die(&format!("connect to the host: {error}")));
+    let answer = prepare(&mut host, false).and_then(|(_, control, trims)| {
+        drop((control, trims));
+        let (kind, payload) = read_frame(&mut host)?;
+        if kind != super::FORMAT {
+            return Err(io::Error::other(format!(
+                "expected FORMAT, got frame {kind}"
+            )));
+        }
+        let mut fields = Fields(&payload);
+        let device = device(fields.bytes()?)?;
+        let mut options = Vec::new();
+        for _ in 0..fields.u32()? {
+            options.push(fields.os()?);
+        }
+        fields.end()?;
+        let output = Command::new("/usr/sbin/mkfs.ext4")
+            .args(options)
+            .arg(device)
+            .stdin(Stdio::null())
+            .output()?;
+        nix::unistd::sync();
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(io::Error::other(format!(
+                "mkfs.ext4: {}: {}",
+                output.status,
+                stderr.trim()
+            )));
+        }
+        Ok(())
+    });
+    let _ = match answer {
+        Ok(()) => write_frame(&mut host, CLEAN, &[]),
+        Err(error) => write_frame(&mut host, FAILED, error.to_string().as_bytes()),
+    };
+    loop {
+        nix::unistd::pause();
+    }
 }
 
 fn die(detail: &str) -> ! {
