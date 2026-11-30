@@ -951,10 +951,9 @@ state directory is gone. Pruning reports each failure and continues.
 
 A VM process holds an exclusive `flock` on each image it writes, the
 box's `/tmp` image included, for its whole life. On Linux the owner
-opens each image read-write and locks it, never waiting, before it
-creates the VMM, which inherits the locks; the owner closes its own
-copies right after. A start whose image is locked fails, naming
-`disk-in-use`. On macOS the VM runs in its own process of Apple's
+opens each image read-write and locks it before it creates the VMM,
+which inherits the locks; the owner closes its own copies right after.
+A start whose image stays locked for 1 s fails, naming `disk-in-use`. On macOS the VM runs in its own process of Apple's
 Virtualization service, not the owner's child, and that process takes
 the same locks itself. A VM process is alive while any read-write image
 its claim records refuses a nonblocking shared lock: a box's disks and
