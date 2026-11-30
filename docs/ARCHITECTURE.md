@@ -536,8 +536,8 @@ The box spec `up` reads from stdin:
 - A label key starting with `dev.pinfold.` is refused as `spec`, naming
   it: the namespace is pinfold's. So is a disk `name` starting with
   `pin-`: only a project creates such a disk (pi layer).
-- `profile` applies the profile's `home/` and `share/` (see Profiles), and
-  its image if `image` is absent; egress, env and resources come only
+- `profile` applies the profile's `home/` (see Profiles), and its image
+  if `image` is absent; egress, env and resources come only
   from the spec.
 - `PINFOLD_ALLOW` defaults to every host the box can reach by name,
   comma-separated: the allowlist the proxy applies (`egress.allow` and a
@@ -592,7 +592,7 @@ The box spec `up` reads from stdin:
   spec's order; two at one lexical guest path, with
   `.` and `..` resolved, are refused as `spec` before preparation.
 - A box attaches at most 13 disks and mounts, pinfold's own
-  (`/tmp`, the profile's `share/` and each generated configuration directory) included;
+  (`/tmp` and each generated configuration directory) included;
   more are refused as `spec`. pinfold also counts a VM's devices itself
   before it starts the VM, on both platforms.
 - A disk `name` is validated like a profile name and is named once per
@@ -1347,9 +1347,11 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   It carries the
   caller's `--label`s, none of which may start with `dev.pinfold.`.
 - A build never touches project homes.
-- Profile and project images record their Containerfile's SHA-256 as
-  `dev.pinfold.containerfile-sha256`. Before a project-command launch, and in doctor,
-  changed or unrecorded Containerfile inputs produce an `image-outdated`
+- Profile and project images record their recipe's SHA-256 as
+  `dev.pinfold.containerfile-sha256`: the Containerfile's, or for a profile
+  with `share/` files, that of the Containerfile and those files
+  together. Before a project-command launch, and in doctor,
+  changed or unrecorded recipe inputs produce an `image-outdated`
   hint with the rebuild command. A launch checks every image beneath the
   selected one the same way, even before it is rebuilt. An image whose
   recorded base is not the current base image's id, that records a base
@@ -1561,7 +1563,7 @@ with or without a TTY.
   pinfold.toml    config defaults (Configuration)
   Containerfile   optional image recipe
   home/           seeds for $HOME
-  share/          mounted read-only at /opt/pinfold/profile, as of each start
+  share/          built into its image at /opt/pinfold/profile
 ```
 
 - `default`, `documents` and `adam` are built into the binary from
@@ -1573,13 +1575,15 @@ with or without a TTY.
   built-in or user. A base may have its own base. A cycle, a self-reference
   or a missing base refuses as `profile`. The chain applies root first:
   each profile's `pinfold.toml` keys replace its base's as the project's
-  replace the profile's (Configuration); its `home/` and `share/` files
-  lie over its base's by path, whole files; an upper path also replaces
-  every lower entry beneath it or above it on that path, so a file and a
-  directory never meet. A share from one profile in the
-  chain mounts as that profile's own; shares from two or more mount as a
-  copy of the merged files, bytes and executable bit, written at each
-  start into the box's state dir and removed with it. A
+  replace the profile's (Configuration); its `home/` files lie over its
+  base's by path, whole files; an upper path also replaces every lower
+  entry beneath it or above it on that path, so a file and a directory
+  never meet. A profile's own `share/` files, bytes and executable bit,
+  are the last step of its image's build: copied over its base image's
+  `/opt/pinfold/profile`. They are part of its recipe, so a changed
+  share file makes the image outdated (`image-outdated`), as a changed
+  Containerfile does. A profile with `share/` files and no Containerfile
+  refuses as `profile`. A spec's own `image` carries no profile share. A
   profile's Containerfile `FROM`s the stable ref of its base's image;
   pinfold does not read the `FROM`. A profile with a Containerfile whose
   direct base has none refuses as `profile`. A profile without one uses
@@ -1606,7 +1610,7 @@ with or without a TTY.
   contain authentication configuration only.
 
 pi's two config levels both load in every run: the user level (pi's agent
-dir under `$HOME`, seeded from `home/`, with packages from `share/`) and
+dir under `$HOME`, seeded from `home/`, with packages from `share/` in the image) and
 the project's own `.pi/` and `.agents/skills`.
 
 Every built-in seeds only `/opt/pinfold/profile/pi` as its pi package and sets
@@ -2275,9 +2279,8 @@ mount host. A link swapped into a folder's path after a start is refused
 at the next start; a joining client does not touch folders on the host.
 On macOS a box with any share has preparation resolve the host again,
 which leaves a real path unchanged. A destination at, inside or containing
-the project's guest root, `/home/pinfold`, the profile's
-`/opt/pinfold/profile` or another folder's refuses as `spec` at a
-start. Other mount shapes refuse as `spec`. A change applies at the next
+the project's guest root, `/home/pinfold` or another folder's refuses
+as `spec` at a start. Other mount shapes refuse as `spec`. A change applies at the next
 box start; a different folder list refuses a joining client as
 `config-changed` (`mounts`). `build` and the Git remote attach no
 folders; a malformed `mounts` list still refuses as `spec`. Each
@@ -2295,11 +2298,11 @@ box or disk is created.
 Protected paths are pinfold's configuration, state or cache root, the
 project's configuration directory, file or Containerfile, the directory of
 the selected profile and of each base in its chain, their `pinfold.toml`,
-`Containerfile`, `home` or `share`, the selected profile's share mount,
+`Containerfile`, `home` or `share`,
 `artifacts/`, on macOS `artifacts/init` and the supplied init's own
 directory below it, and the lock
 directory. Resolution follows symlinked ancestors
-too, including missing suffixes and a dangling profile share symlink:
+too, including missing suffixes:
 box content crosses into the project and must not reach them.
 `-- CMD`, `start`, the Git remote, `build` and `config edit` check it, and `doctor`
 reports it as a finding. `config edit` skips the folders, so a

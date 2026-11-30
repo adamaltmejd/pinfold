@@ -1,6 +1,6 @@
 //! Image builds. One path builds every family: a profile's or a project's
-//! image from its Containerfile alone, and a caller's image from the
-//! caller's own context.
+//! image from its recipe alone, and a caller's image from the caller's own
+//! context.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -17,14 +17,27 @@ pub(crate) mod service;
 use crate::dirs;
 pub use service::{BuildRequest, ImageInfo};
 
-/// The Containerfile bytes a managed image was built from.
+/// The recipe a managed image was built from ([`recipe_hash`]).
 pub const CONTAINERFILE_LABEL: &str = "dev.pinfold.containerfile-sha256";
+
+/// A recipe's identity: its Containerfile's SHA-256, or with share files,
+/// that of the Containerfile and the files together.
+pub fn recipe_hash(containerfile: &[u8], share: &[profile::ShareFile]) -> String {
+    if share.is_empty() {
+        return super::sha256_hex(containerfile);
+    }
+    super::sha256_hex(serde_json::to_vec(&(containerfile, share)).expect("bytes serialize"))
+}
 
 /// Where a build's files come from.
 pub enum Context<'a> {
-    /// A fresh, empty context holding only these Containerfile bytes, so
-    /// the Containerfile is the build's only input.
-    Alone(&'a [u8]),
+    /// A fresh context holding only a recipe: the Containerfile and a
+    /// profile's own `share/` files, which the build copies last into
+    /// [`profile::SHARE_GUEST`].
+    Alone {
+        containerfile: &'a [u8],
+        share: &'a [profile::ShareFile],
+    },
     /// A directory the caller vouches for, and a Containerfile that may lie
     /// outside it.
     Dir {
@@ -98,7 +111,10 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
     labels.insert(
         CONTAINERFILE_LABEL.to_string(),
         match &build.context {
-            Context::Alone(bytes) => super::sha256_hex(bytes),
+            Context::Alone {
+                containerfile,
+                share,
+            } => recipe_hash(containerfile, share),
             Context::Dir { .. } => String::new(),
         },
     );
@@ -110,7 +126,7 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
     let latest = format!("{repository}:latest");
     let reference = format!("{repository}:{id}");
     // Declared only by the agent resolver stage; other layers keep their cache.
-    let build_arg = matches!(&build.context, Context::Alone(_))
+    let build_arg = matches!(&build.context, Context::Alone { .. })
         .then(|| ("PINFOLD_AGENT_RESOLVE".to_string(), id.clone()));
     let request = |context: &Path, containerfile: &Path| {
         service::build(BuildRequest {
@@ -124,12 +140,20 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
         })
     };
     let result = match build.context {
-        Context::Alone(bytes) => {
+        Context::Alone {
+            containerfile: bytes,
+            share,
+        } => {
             let context = dirs::cache_dir()?.join("build").join(&id);
             fs::create_dir_all(&context)?;
             let containerfile = context.join("Containerfile");
-            let result =
-                fs::write(&containerfile, bytes).and_then(|()| request(&context, &containerfile));
+            let mut recipe = bytes.to_vec();
+            if !share.is_empty() {
+                recipe.extend(format!("\nCOPY share/ {}/\n", profile::SHARE_GUEST).as_bytes());
+            }
+            let result = profile::write_share(share, &context.join("share"))
+                .and_then(|()| fs::write(&containerfile, recipe))
+                .and_then(|()| request(&context, &containerfile));
             let _ = fs::remove_dir_all(&context);
             result?
         }

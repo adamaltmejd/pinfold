@@ -11,7 +11,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use crate::core::clean;
 use crate::core::disk::Seeding;
 use crate::core::plan::{Disk, Env, Login, Mount, MountKind, Plan, Route, Values, valid_name};
-use crate::core::profile::{Profile, Seed, Share};
+use crate::core::profile::{Profile, Seed};
 use crate::core::runs::{self, Terminal};
 use crate::core::runtime::{self, BoxInfo, Child, Prepared, runtime};
 use crate::core::{ca, disk, login, ownership, proxy};
@@ -222,7 +222,7 @@ impl Box {
             login_destinations(plan).map_err(|error| refused(plan, RefusalReason::Spec, error))?;
         let directories = generated_directories(plan, &destinations);
 
-        // The profile's image, share and home seeds are the box's to apply;
+        // The profile's image and home seeds are the box's to apply;
         // the runtime sees the resolved plan. Resolving writes nothing; the
         // seeds wait until the name is claimed.
         let mut plan = plan.clone();
@@ -233,7 +233,7 @@ impl Box {
         });
         let layout_destinations = destinations.clone();
         let maintenance = expected_image.is_none() && !existing_only;
-        let (mut plan, profile) = startup_work(signals, &mut cancel_start, None, move || {
+        let mut plan = startup_work(signals, &mut cancel_start, None, move || {
             crate::core::mounts::prepare(&mut plan, profile.as_ref())
                 .map_err(|error| refused(&plan, RefusalReason::Spec, error.to_string()))?;
             let extra: Vec<&Path> = layout_destinations.iter().map(PathBuf::as_path).collect();
@@ -242,7 +242,7 @@ impl Box {
             if maintenance {
                 clean::maintain();
             }
-            Ok((plan, profile))
+            Ok(plan)
         })
         .await?;
 
@@ -458,9 +458,6 @@ impl Box {
             finishing: None,
         };
         let starting = async {
-            if let Some(share) = profile.as_ref().and_then(|profile| profile.share.as_ref()) {
-                share.materialize(&state_dir)?;
-            }
             runs::create(&run_id)?;
             let (observed, egress_log) = start(
                 &mut plan,
@@ -1068,15 +1065,8 @@ pub(crate) fn validate_project(
     let destinations = login_destinations(plan)?;
     let extra: Vec<&Path> = destinations.iter().map(PathBuf::as_path).collect();
     validate_generated(plan, &extra)?;
-    let mut resolved = plan.clone();
-    if let Some(share) = &profile.share {
-        resolved
-            .mounts
-            .push(profile_share(share, &plan.name).map_err(|error| error.to_string())?);
-    }
-    validate_generated(&resolved, &extra)?;
     if !profile.home.is_empty() {
-        home_disk(&resolved, Vec::new()).map_err(|error| error.to_string())?;
+        home_disk(plan, Vec::new()).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -1263,9 +1253,8 @@ fn issue_trust(plan: &mut Plan) -> io::Result<Option<ca::Issued>> {
     Ok(Some(issued))
 }
 
-/// Load the spec's profile and fold its image and `share/` mount into the
-/// plan without extracting files. Shared files and `$HOME` seeds wait until
-/// the name is claimed.
+/// Load the spec's profile and fold its image into the plan. `$HOME`
+/// seeds wait until the name is claimed.
 fn resolve_profile(plan: &mut Plan, supplied: Option<Profile>) -> io::Result<Option<Profile>> {
     let Some(name) = plan.profile.clone() else {
         return Ok(None);
@@ -1283,19 +1272,7 @@ fn resolve_profile(plan: &mut Plan, supplied: Option<Profile>) -> io::Result<Opt
         };
         plan.image = Some(recipe.image_ref());
     }
-    if let Some(share) = &profile.share {
-        plan.mounts.push(profile_share(share, &plan.name)?);
-    }
     Ok(Some(profile))
-}
-
-/// The read-only mount of a profile's share.
-fn profile_share(share: &Share, name: &str) -> io::Result<Mount> {
-    Ok(Mount {
-        host: share.path(name)?,
-        guest: PathBuf::from(super::profile::SHARE_GUEST),
-        kind: MountKind::Readonly,
-    })
 }
 
 /// A refusal carrying `plan`'s box name.

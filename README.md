@@ -334,15 +334,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends tree && rm -rf 
 `pinfold build --profile adam-local` builds `default`, `documents`,
 `adam`, then `adam-local`. The base's settings are defaults the profile's
 own keys replace, one key at a time; a list such as `allow` replaces the
-base's whole. The profile's `home/` and `share/` files lie over the
-base's, file by file. Without a `Containerfile` a profile uses its base's
-image. When a base changes, the profiles above it report `image-outdated`
-until rebuilt. `pinfold profile new NAME --from adam` copies `adam`'s own
+base's whole. The profile's `home/` files lie over the base's, file by
+file. Its `share/` files are built into its image at
+`/opt/pinfold/profile`, over the base's, so a profile with `share/` needs
+a `Containerfile`; without one a profile uses its base's image. When a
+base, a recipe or a share file changes, the images above it report
+`image-outdated` until rebuilt. `pinfold profile new NAME --from adam` copies `adam`'s own
 files, so the copy still builds on `documents`. A profile named like a
 built-in replaces it, also as a base.
 
 Keep Pi settings, extensions and skills in their native files under
-`home/` and `share/`. Shared files are read-only at every start.
+`home/` and `share/`. Shared files are read-only in the image.
 
 ## From another agent
 
