@@ -221,24 +221,21 @@ pub struct Prepared {
     root_disk: PathBuf,
     tmp: PathBuf,
     image_env: Vec<(OsString, OsString)>,
+    /// The generated mounts' guest paths, attached after the disks' fills.
+    generated: Vec<PathBuf>,
 }
 
 /// Install the kernel and initramfs, find the root of `image_id` and make
-/// the `/tmp` image in the state directory. Shares and read-only mounts
-/// wait for virtio-fs.
+/// the `/tmp` image in the state directory. Mounts need nothing here: each
+/// is its host directory as a virtio-fs device.
 pub fn prepare(
-    plan: &Plan,
+    _plan: &Plan,
     state_dir: &Path,
     sockets: &Sockets,
     image_id: &str,
     cancel: &AtomicBool,
     generated: &[PathBuf],
 ) -> io::Result<Prepared> {
-    if !plan.mounts.is_empty() || !generated.is_empty() {
-        return Err(io::Error::other(
-            "mounts and shares are not yet supported on macOS",
-        ));
-    }
     sockets.validate()?;
     let kernel = artifacts::vmm(Some(cancel))?.kernel;
     let initramfs = artifacts::initramfs()?;
@@ -254,6 +251,7 @@ pub fn prepare(
         initramfs,
         root_disk,
         tmp,
+        generated: generated.to_vec(),
         image_env: image_env
             .into_iter()
             .map(|(key, value)| (key.into(), value.into()))
@@ -319,7 +317,7 @@ impl Box {
         directories: &[Directory],
     ) -> io::Result<Box> {
         // vda is the root disk, then the box's disks and the `/tmp` image.
-        let drives = Drives::new(plan, &[], &[], &prepared.tmp, 0)?;
+        let drives = Drives::new(plan, None, &prepared.generated, &prepared.tmp, 0)?;
         let boot = Boot::new(
             plan,
             values,
@@ -329,7 +327,7 @@ impl Box {
             fills,
             seeding,
             directories,
-        );
+        )?;
         let disks: Vec<_> = [(prepared.root_disk.as_path(), false)]
             .into_iter()
             .chain(
@@ -351,6 +349,7 @@ impl Box {
             console: &prepared.state_dir.join("console"),
             proxy: proxy.map(|proxy| &proxy.0),
             balloon: true,
+            directories: &drives.directories,
         })?;
         let connector = vm.connector();
         let (booted, boot_stream) = oneshot::channel();

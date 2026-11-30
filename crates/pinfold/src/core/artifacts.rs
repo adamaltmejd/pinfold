@@ -385,47 +385,24 @@ const HOST_OS_ARCH: &str = if cfg!(target_os = "macos") {
     "host-linux-x64"
 };
 
+/// The `aarch64-unknown-linux-musl` init the macOS CLI embeds (build.rs).
+#[cfg(target_os = "macos")]
 const INIT: &[u8] = include_bytes!(env!("PINFOLD_INIT"));
 
-/// The init path, without extracting the embedded binary.
-///
-/// On macOS the CLI embeds the `aarch64-unknown-linux-musl` build and
-/// extracts it once per content into the artifact cache. On Linux the CLI
-/// is itself a static Linux binary and mounts its own executable.
-pub(crate) fn init_path() -> io::Result<PathBuf> {
-    if cfg!(not(target_os = "macos")) {
-        return std::env::current_exe();
-    }
-    let dir = dirs::artifacts_dir()?
+/// The directory of this build's initramfs, without writing it.
+#[cfg(target_os = "macos")]
+pub(crate) fn initramfs_dir() -> io::Result<PathBuf> {
+    Ok(dirs::artifacts_dir()?
         .join("init")
         .join(super::hex(digest::digest(&digest::SHA256, INIT).as_ref()))
-        .join("linux-arm64");
-    Ok(dir.join("pinfold"))
-}
-
-/// Prepare this build's init for attachment.
-pub fn init() -> io::Result<PathBuf> {
-    let path = init_path()?;
-    if cfg!(not(target_os = "macos")) {
-        return Ok(path);
-    }
-    let dir = path.parent().expect("init has a directory");
-    dirs::install_dir(dir, |staging| {
-        let path = staging.join("pinfold");
-        fs::write(&path, INIT)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-    })?;
-    Ok(dir.join("pinfold"))
+        .join("initramfs"))
 }
 
 /// This build's init as `/init` in a newc cpio initramfs, written once per
 /// content into the artifact cache. Every macOS VM boots from it.
 #[cfg(target_os = "macos")]
 pub fn initramfs() -> io::Result<PathBuf> {
-    let dir = dirs::artifacts_dir()?
-        .join("init")
-        .join(super::hex(digest::digest(&digest::SHA256, INIT).as_ref()))
-        .join("initramfs");
+    let dir = initramfs_dir()?;
     dirs::install_dir(&dir, |staging| {
         let mut cpio = Vec::with_capacity(INIT.len() + 4096);
         super::runtime::vz::initramfs::write(&mut cpio, INIT)?;

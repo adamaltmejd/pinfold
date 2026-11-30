@@ -45,8 +45,8 @@ pub struct Prepared {
     init_disk: PathBuf,
     /// The `/tmp` scratch image.
     tmp: PathBuf,
-    /// Each mount's read-only image and its guest path.
-    mounts: Vec<(PathBuf, PathBuf)>,
+    /// Each mount's read-only image, in the plan's order.
+    mounts: Vec<PathBuf>,
     /// The image's `Env`, the defaults under the spec's.
     image_env: Vec<(OsString, OsString)>,
     generated: Vec<PathBuf>,
@@ -76,7 +76,7 @@ pub fn prepare(
         cancelled(Some(cancel))?;
         let disk = state_dir.join(format!("mount{index}.ext4"));
         mount_image(&mount.host, &disk)?;
-        mounts.push((disk, mount.guest.clone()));
+        mounts.push(disk);
     }
     Ok(Prepared {
         state_dir: state_dir.to_path_buf(),
@@ -182,7 +182,7 @@ impl Vm {
         // the mounts' images and the `/tmp` image in this order.
         let drives = Drives::new(
             plan,
-            &prepared.mounts,
+            Some(&prepared.mounts),
             &prepared.generated,
             &prepared.tmp,
             1,
@@ -206,7 +206,7 @@ impl Vm {
             fills,
             seeding,
             directories,
-        );
+        )?;
 
         let root = state_dir.join("jail");
         fs::create_dir_all(&root)?;

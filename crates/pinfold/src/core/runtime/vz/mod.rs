@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::io;
 use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -30,8 +30,9 @@ use objc2::{AnyThread, DefinedClass, Message, define_class, msg_send};
 use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol, NSString, NSURL};
 use objc2_virtualization::{
     VZDiskImageCachingMode, VZDiskImageStorageDeviceAttachment, VZDiskImageSynchronizationMode,
-    VZFileSerialPortAttachment, VZLinuxBootLoader, VZVirtioBlockDeviceConfiguration,
-    VZVirtioConsoleDeviceSerialPortConfiguration, VZVirtioEntropyDeviceConfiguration,
+    VZFileSerialPortAttachment, VZLinuxBootLoader, VZSharedDirectory, VZSingleDirectoryShare,
+    VZVirtioBlockDeviceConfiguration, VZVirtioConsoleDeviceSerialPortConfiguration,
+    VZVirtioEntropyDeviceConfiguration, VZVirtioFileSystemDeviceConfiguration,
     VZVirtioSocketConnection, VZVirtioSocketDevice, VZVirtioSocketDeviceConfiguration,
     VZVirtioSocketListener, VZVirtioSocketListenerDelegate,
     VZVirtioTraditionalMemoryBalloonDeviceConfiguration, VZVirtualMachine,
@@ -76,6 +77,9 @@ pub(crate) struct Config<'a> {
     pub proxy: Option<&'a Handoff>,
     /// A box's memory balloon (Memory), at its full size.
     pub balloon: bool,
+    /// Each virtio-fs device's tag, host directory and whether the guest
+    /// may write it; VZ shares any other read-only.
+    pub directories: &'a [(String, PathBuf, bool)],
 }
 
 /// VZ's state of a VM, as the owner classifies an end (Transport).
@@ -284,8 +288,10 @@ impl Vm {
     /// Build and start the VM, listening on the boot port, and wait for
     /// VZ's start completion.
     pub(crate) fn start(config: &Config<'_>) -> io::Result<Self> {
-        // The disks, the console, vsock, entropy and balloon devices.
-        if config.disks.len() + 3 + usize::from(config.balloon) > VIRTIO_DEVICES {
+        // The disks, virtio-fs devices, the console, vsock, entropy and
+        // balloon devices.
+        let devices = config.disks.len() + config.directories.len() + 3;
+        if devices + usize::from(config.balloon) > VIRTIO_DEVICES {
             return Err(io::Error::other(format!(
                 "a VM has at most {VIRTIO_DEVICES} virtio devices"
             )));
@@ -616,6 +622,26 @@ fn build(
             ));
         }
         configuration.setStorageDevices(&NSArray::from_retained_slice(&disks));
+        let mut directories = Vec::new();
+        for (tag, path, writable) in config.directories {
+            let tag = NSString::from_str(tag);
+            VZVirtioFileSystemDeviceConfiguration::validateTag_error(&tag)
+                .map_err(|e| error(&format!("tag {tag}"), e))?;
+            let shared = VZSharedDirectory::initWithURL_readOnly(
+                VZSharedDirectory::alloc(),
+                &url(path),
+                !writable,
+            );
+            let share =
+                VZSingleDirectoryShare::initWithDirectory(VZSingleDirectoryShare::alloc(), &shared);
+            let device = VZVirtioFileSystemDeviceConfiguration::initWithTag(
+                VZVirtioFileSystemDeviceConfiguration::alloc(),
+                &tag,
+            );
+            device.setShare(Some(&share));
+            directories.push(Retained::into_super(device));
+        }
+        configuration.setDirectorySharingDevices(&NSArray::from_retained_slice(&directories));
         configuration.setSocketDevices(&NSArray::from_retained_slice(&[Retained::into_super(
             VZVirtioSocketDeviceConfiguration::new(),
         )]));

@@ -218,8 +218,6 @@ impl Box {
             .map_err(|error| refused(plan, RefusalReason::Spec, error))?;
         let reads_op = expected_image.is_none() && plan.reads_op();
         let (requested, mut values) = (plan, values.clone());
-        let init_path = crate::core::artifacts::init_path()?;
-        let init = init_path.as_path();
         let destinations =
             login_destinations(plan).map_err(|error| refused(plan, RefusalReason::Spec, error))?;
         let directories = generated_directories(plan, &destinations);
@@ -233,11 +231,10 @@ impl Box {
         let seeds = profile.as_mut().and_then(|profile| {
             (!profile.home.is_empty()).then(|| std::mem::take(&mut profile.home))
         });
-        let layout_init = init.to_path_buf();
         let layout_destinations = destinations.clone();
         let maintenance = expected_image.is_none() && !existing_only;
         let (mut plan, profile) = startup_work(signals, &mut cancel_start, None, move || {
-            crate::core::mounts::prepare(&mut plan, profile.as_ref(), &layout_init)
+            crate::core::mounts::prepare(&mut plan, profile.as_ref())
                 .map_err(|error| refused(&plan, RefusalReason::Spec, error.to_string()))?;
             let extra: Vec<&Path> = layout_destinations.iter().map(PathBuf::as_path).collect();
             validate_generated(&plan, &extra)
@@ -245,7 +242,6 @@ impl Box {
             if maintenance {
                 clean::maintain();
             }
-            crate::core::artifacts::init()?;
             Ok((plan, profile))
         })
         .await?;

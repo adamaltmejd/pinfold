@@ -943,6 +943,7 @@ async fn run_job(
                 request.push(u8::from(writable));
                 request.push(0); // Builder attachments are never new managed disks.
                 request.push(0); // Builder mounts are not deferred.
+                request.push(0); // Each is a block device.
             }
             request.extend(0u32.to_be_bytes());
             request.extend(0u32.to_be_bytes());

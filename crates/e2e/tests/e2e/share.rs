@@ -6,8 +6,11 @@ use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::time::Duration;
 
-use e2e::{Project, TestEnv, default_image, tree};
+use e2e::{Project, TestEnv, default_image, run, tree};
+
+const BUILD: Duration = Duration::from_secs(900);
 
 #[test]
 fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
@@ -19,12 +22,15 @@ fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
     // true` is then refused `spec` after creating project state.
     // `config edit` succeeding and the same project running, with each
     // symlink removed, are the positive controls.
-    default_image();
-    // On macOS the init case moves the supplied init, so the cache root is
-    // the test's own; it holds no image there.
+    // On macOS the init case moves the initramfs every box boots from, so
+    // the cache root, and with it the image store, is the test's own.
     let env = if cfg!(target_os = "macos") {
-        TestEnv::own_cache("protected")
+        let env = TestEnv::own_cache("protected");
+        let built = run(env.command().args(["build", "--profile", "default"]), BUILD);
+        assert_eq!(built.code, 0, "build --profile default: {built:?}");
+        env
     } else {
+        default_image();
         TestEnv::new("protected")
     };
     // A user profile on default's image, which each project selects.

@@ -18,7 +18,8 @@
 //! - Boot (guest dials host port [`BOOT_PORT`]): host sends BOOT (uid u32,
 //!   gid u32, relay u8 for a box with a proxy, root device, `/tmp` device
 //!   (empty for a tmpfs `/tmp`), attachment count u32, then device, guest
-//!   path, writable u8, fresh u8, deferred u8 each; fill count u32, then
+//!   path, writable u8, fresh u8, deferred u8, virtio-fs u8 each (with
+//!   virtio-fs, the device is the virtio-fs tag); fill count u32, then
 //!   each fill's guest path and a missing u8; directory count u32, then
 //!   each directory's disk guest root and relative path; the box CA, empty
 //!   for none), then each fill's copy stream: a new disk's `from`, or with
@@ -296,7 +297,9 @@ struct Request {
 }
 
 struct Attachment {
+    /// A block device's path, or a virtio-fs tag.
     device: String,
+    virtiofs: bool,
     guest: PathBuf,
     writable: bool,
     fresh: bool,
@@ -315,12 +318,21 @@ fn parse_request(payload: &[u8]) -> io::Result<Request> {
     };
     let mut attachments = Vec::new();
     for _ in 0..fields.u32()? {
+        let source = fields.bytes()?.to_vec();
+        let guest = guest_path(&mut fields)?;
+        let (writable, fresh, deferred) = (fields.u8()? != 0, fields.u8()? != 0, fields.u8()? != 0);
+        let virtiofs = fields.u8()? != 0;
         attachments.push(Attachment {
-            device: device(fields.bytes()?)?,
-            guest: guest_path(&mut fields)?,
-            writable: fields.u8()? != 0,
-            fresh: fields.u8()? != 0,
-            deferred: fields.u8()? != 0,
+            device: if virtiofs {
+                tag(&source)?
+            } else {
+                device(&source)?
+            },
+            virtiofs,
+            guest,
+            writable,
+            fresh,
+            deferred,
         });
     }
     let mut fills = Vec::new();
@@ -356,6 +368,13 @@ fn device(name: &[u8]) -> io::Result<String> {
         .filter(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_lowercase()))
         .ok_or_else(|| io::Error::other("a device name is not a block device's"))?;
     Ok(format!("/dev/{name}"))
+}
+
+fn tag(name: &[u8]) -> io::Result<String> {
+    String::from_utf8(name.to_vec())
+        .ok()
+        .filter(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .ok_or_else(|| io::Error::other("a virtio-fs tag is not alphanumeric"))
 }
 
 /// A plain absolute path below `/`, as [`mount_at`] walks it. The host's
@@ -500,6 +519,18 @@ fn prepare(host: &mut UnixStream, builder: bool) -> io::Result<(Request, OwnedFd
                         io::Error::other(format!("prepare {}: {error}", path.display()))
                     })?;
                 }
+            }
+            if attachment.virtiofs {
+                // A share is not a disk: PID 1 neither trims nor opens it.
+                mount_at(
+                    root,
+                    attachment.guest.as_os_str(),
+                    &attachment.device,
+                    "virtiofs",
+                    flags,
+                    None,
+                )?;
+                continue;
             }
             // pinfold's disks leave their inode tables uninitialized, and a
             // disk's host image grows only with what the box writes.
