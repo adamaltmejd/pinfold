@@ -400,9 +400,13 @@ impl Box {
         let (mut claim, claimed) =
             prepared_disks.map_err(|_| io::Error::other("disk preparation worker failed"))?;
         claim.restore_startup_control(control);
+        // A formatter VM that may still run keeps the claim: dropped, it
+        // leaves its record.
+        let kept = matches!(&claimed, Err(Err(error)) if runtime::unconfirmed(error));
+        if kept {
+            claim.starting();
+        }
         if let Some(stopped) = stopped {
-            // A formatter VM that may still run keeps the claim.
-            let kept = matches!(&claimed, Err(Err(error)) if runtime::unconfirmed(error));
             if let Ok(claimed) = claimed {
                 claim.retire()?;
                 claimed.undo(runtime, &plan.name);
@@ -443,6 +447,7 @@ impl Box {
             audit_done: None,
             cancel: std::sync::Arc::default(),
             preparing: None,
+            booting: None,
             finishing: None,
         };
         let starting = async {
@@ -474,6 +479,12 @@ impl Box {
             started = starting => started,
         };
         let started = started.and_then(|result| {
+            // The watcher may already have classified the start as failed.
+            if let Some(child) = progress.child.as_mut()
+                && child.exited()?
+            {
+                return Err(Stop::NotReady("box exited before ready".to_string()));
+            }
             claim.ready().map_err(Stop::Failed)?;
             Ok(result)
         });
@@ -483,8 +494,20 @@ impl Box {
                 progress
                     .cancel
                     .store(true, std::sync::atomic::Ordering::Relaxed);
-                if let Some(preparing) = progress.preparing.take() {
-                    let _ = preparing.await;
+                // A VM whose start or formatter stop VZ never confirmed may
+                // still run: the claim, state and disks stay for recovery.
+                let mut kept = matches!(&stop, Stop::Failed(error) if runtime::unconfirmed(error));
+                if let Some(preparing) = progress.preparing.take()
+                    && let Ok(Err(Stop::Failed(error))) = preparing.await
+                {
+                    kept |= runtime::unconfirmed(&error);
+                }
+                if let Some(booting) = progress.booting.take() {
+                    match booting.await {
+                        Ok(Ok(child)) => progress.child = Some(child),
+                        Ok(Err(error)) => kept |= runtime::unconfirmed(&error),
+                        Err(_) => {}
+                    }
                 }
                 if let Some(finishing) = progress.finishing.take() {
                     let _ = finishing.await;
@@ -495,6 +518,7 @@ impl Box {
                         let (removed, status) = child.abort(&plan.name).await;
                         (removed, Some(status))
                     }
+                    None if kept => (Err(io::Error::other("the VM's start is unconfirmed")), None),
                     None => (runtime.down(&plan.name).map(|()| false), None),
                 };
                 let workers = stop_proxy(&mut progress.proxy);
@@ -518,7 +542,9 @@ impl Box {
                 if let Err(error) = claim.finish(removed.is_ok()).await {
                     crate::core::process::diagnostic(format_args!("startup cleanup: {error}"));
                 }
-                removed?;
+                if !kept {
+                    removed?;
+                }
                 return Err(match stop {
                     Stop::Signal => UpError::Signal,
                     Stop::Control => UpError::Control,
@@ -791,6 +817,8 @@ struct Starting {
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[allow(clippy::type_complexity)]
     preparing: Option<tokio::task::JoinHandle<Result<(Plan, Prepared, Option<ca::Issued>), Stop>>>,
+    /// The runtime's start, off the owner's thread: VZ's may take 30 s.
+    booting: Option<tokio::task::JoinHandle<io::Result<Child>>>,
     finishing: Option<tokio::task::JoinHandle<io::Result<BoxInfo>>>,
     /// The disks claimed for the box, which a failed start releases.
     claimed: disk::Claimed,
@@ -867,15 +895,31 @@ async fn start(
     // A signal that arrived during the steps above wins the select here,
     // before the runtime is asked to create anything.
     tokio::task::yield_now().await;
-    let child = progress.child.insert(runtime::start(
-        prepared,
-        plan,
-        values,
-        socket.as_deref(),
-        &progress.claimed.fills,
-        seeding,
-        &progress.directories,
-    )?);
+    let (booting_plan, booting_values, fills, seeding, directories) = (
+        plan.clone(),
+        values.clone(),
+        progress.claimed.fills.clone(),
+        seeding.cloned(),
+        progress.directories.clone(),
+    );
+    let booting = progress
+        .booting
+        .insert(tokio::task::spawn_blocking(move || {
+            runtime::start(
+                prepared,
+                &booting_plan,
+                &booting_values,
+                socket.as_deref(),
+                &fills,
+                seeding.as_ref(),
+                &directories,
+            )
+        }));
+    let booted = booting.await;
+    progress.booting.take();
+    let child = progress.child.insert(
+        booted.map_err(|error| io::Error::other(format!("startup worker failed: {error}")))??,
+    );
     tokio::select! {
         biased;
         _ = audit_failure(&mut progress.proxy, &mut progress.audit_done) => return Err(Stop::Failed(io::Error::other("audit-log: egress logging failed"))),

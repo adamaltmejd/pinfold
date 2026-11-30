@@ -420,19 +420,29 @@ impl Connector {
         check: impl Fn() -> io::Result<()>,
     ) -> io::Result<UnixStream> {
         let (sender, connected) = mpsc::channel();
+        // Taken when the caller gives up, so a later connection is not
+        // held. Only VZ's side holds it strongly: a handler VZ drops
+        // uncalled disconnects the caller.
+        let answer = Arc::new(Mutex::new(Some(sender)));
+        let waiting = Arc::downgrade(&answer);
         let machine = Arc::clone(&self.machine);
         self.queue.exec_async(move || {
             let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
             // A broker client may outlive the VM.
             let Some(device) = guard.0.as_ref().map(|machine| &machine.device) else {
-                let _ = sender.send(Err("the VM is gone".to_owned()));
+                if let Some(sender) = answer.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                    let _ = sender.send(Err("the VM is gone".to_owned()));
+                }
                 return;
             };
             let held = Arc::clone(&machine);
             let block = RcBlock::new(
                 move |connection: *mut VZVirtioSocketConnection, error: *mut NSError| {
+                    let caller = answer.lock().unwrap_or_else(|error| error.into_inner());
                     // SAFETY: VZ passes a valid connection or a valid error.
                     let result = match unsafe { (connection.as_ref(), error.as_ref()) } {
+                        // Unheld, the connection is released when this returns.
+                        (Some(_), _) if caller.is_none() => return,
                         (Some(connection), _) => {
                             let stream = adopt(connection).ok_or_else(|| "dup failed".to_owned());
                             if stream.is_ok()
@@ -449,7 +459,9 @@ impl Connector {
                         (None, Some(error)) => Err(described(error)),
                         (None, None) => Err("no connection".to_owned()),
                     };
-                    let _ = sender.send(result);
+                    if let Some(sender) = caller.as_ref() {
+                        let _ = sender.send(result);
+                    }
                 },
             );
             // SAFETY: on the VM's queue.
@@ -462,7 +474,18 @@ impl Connector {
                         io::Error::other(format!("VZ connect to port {port}: {error}"))
                     });
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => check()?,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Err(error) = check() {
+                        if let Some(answer) = waiting.upgrade() {
+                            answer.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        }
+                        // A connection that came first is held: shut it.
+                        if let Ok(Ok(stream)) = connected.try_recv() {
+                            let _ = stream.shutdown(std::net::Shutdown::Both);
+                        }
+                        return Err(error);
+                    }
+                }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(io::Error::other(format!(
                         "VZ connect to port {port}: no answer"

@@ -401,8 +401,8 @@ resources. `disk-in-use`, `disk-unclean` and `limit` are decided after
 the claim; they release it and leave no state. Failed-start cleanup removes
 claimed state and any disk this `up` created when no runtime was created or
 its removal is confirmed, subject to the disk deletion checks below. If stop
-or removal cannot confirm an existing runtime is gone, the claim, state and
-disks remain for checked recovery. Fetched artifacts and ordinary home seeds
+or removal cannot confirm an existing runtime is gone, or VZ never completes
+a VM's start, the claim, state and disks remain for checked recovery. Fetched artifacts and ordinary home seeds
 may already exist and are not rolled back.
 Stable coordination lock files may remain. `up` resolves `image` in the
 local image catalog (Image preparation); `image-missing` means it could
@@ -1644,8 +1644,10 @@ root in its guest on both platforms. Linux formats every other image on
 the host. macOS formats in the formatter VM (Image preparation): a new
 disk, whatever its `size`, when it is created; the `/tmp` template; and
 image preparation's cache, work and input disks. Each macOS start's
-`/tmp` is an APFS clone of that 64 GiB template, which is formatted once
-and kept in the state root, into the generation's state directory.
+`/tmp` is an APFS clone of that 64 GiB template, kept in the state root,
+in the generation's state directory. The first start formats its own
+`/tmp` image, which its claim records, and publishes the template as its
+clone.
 
 - **Attachment:** at `up`, after the claim. One box may attach a disk writable; while it does,
   another `up` naming that disk is refused as `disk-in-use`. Boxes may

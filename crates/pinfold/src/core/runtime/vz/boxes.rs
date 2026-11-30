@@ -213,8 +213,8 @@ pub struct Prepared {
     image_env: Vec<(OsString, OsString)>,
 }
 
-/// Install the kernel and initramfs, find the root of `image_id` and clone
-/// the `/tmp` template into the state directory. Shares, read-only mounts
+/// Install the kernel and initramfs, find the root of `image_id` and make
+/// the `/tmp` image in the state directory. Shares, read-only mounts
 /// and egress wait for virtio-fs and the box proxy over vsock.
 pub fn prepare(
     plan: &Plan,
@@ -238,9 +238,8 @@ pub fn prepare(
     pipe::check_cancel(cancel)?;
     let (root_disk, image_env) = preparation::catalog::root(image_id)?;
     pipe::check_cancel(cancel)?;
-    let template = formatter::tmp_template(Some(cancel))?;
     let tmp = tmp_image(state_dir);
-    clone(&template, &tmp)?;
+    formatter::tmp_image(&tmp, Some(cancel))?;
     Ok(Prepared {
         state_dir: state_dir.to_path_buf(),
         sockets: sockets.clone(),
@@ -253,20 +252,6 @@ pub fn prepare(
             .map(|(key, value)| (key.into(), value.into()))
             .collect(),
     })
-}
-
-/// An APFS clone of `source` at `target`: it shares the template's blocks
-/// until the box writes them (Disks).
-fn clone(source: &Path, target: &Path) -> io::Result<()> {
-    let (source, target) = (
-        CString::new(source.as_os_str().as_bytes())?,
-        CString::new(target.as_os_str().as_bytes())?,
-    );
-    // SAFETY: two valid paths.
-    if unsafe { nix::libc::clonefile(source.as_ptr(), target.as_ptr(), 0) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
 }
 
 /// The guest's listeners, reached through VZ.
@@ -698,20 +683,27 @@ fn broker_client(
         return Err(io::Error::other("the broker serves only exec"));
     }
     let guest = Guest(connector.clone()).dial(EXEC_PORT, deadline, Some(stop), "box broker")?;
-    sockets
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .push(guest.try_clone()?);
-    // Firecracker's answer, so both clients read it alike.
-    pipe::write_all(
-        &mut client,
-        format!("OK {EXEC_PORT}\n").as_bytes(),
-        deadline,
-        Some(stop),
-        "box broker",
-    )?;
-    client.set_nonblocking(false)?;
-    guest.set_nonblocking(false)?;
+    let set_up = (|| {
+        sockets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(guest.try_clone()?);
+        // Firecracker's answer, so both clients read it alike.
+        pipe::write_all(
+            &mut client,
+            format!("OK {EXEC_PORT}\n").as_bytes(),
+            deadline,
+            Some(stop),
+            "box broker",
+        )?;
+        client.set_nonblocking(false)?;
+        guest.set_nonblocking(false)
+    })();
+    if let Err(error) = set_up {
+        // The owner holds the VZ connection: only this ends the guest's.
+        let _ = guest.shutdown(Shutdown::Both);
+        return Err(error);
+    }
     relay(&client, &guest);
     Ok(())
 }
