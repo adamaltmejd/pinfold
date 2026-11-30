@@ -1837,7 +1837,8 @@ of NAME, whatever its age, and no other name's.
 - everything automatic, now, and every dead owner's claim as `box prune`
   does
 - the unused build cache (remove only an exclusively claimed idle owned
-  builder cache)
+  builder cache), and each image directory in pinfold's `images/` store
+  that the catalog does not name and no image lease holds
 - with `--idle AGE` (a whole number followed by `s`, `m`, `h` or `d`), state and disks of the current folder's project
   (the id it resolves to, as project commands resolve it and check its
   mount) if it has not run for that long; with `--idle AGE
