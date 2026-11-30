@@ -77,6 +77,8 @@ Not protected:
   home directory reached through such a directory, is chosen by that box.
   A bind mount of part of a project or a protected path is not recognized
   as inside it. A share folder is also a share.
+- An agent with a model API can put the project's contents, or any
+  share's, in a prompt to an allowed model endpoint.
 - A share exposes all its readable contents, including ignored and untracked
   files, Git history and repository configuration. Working files have no
   protection against deletion, corruption or concurrent edits, no conflict
@@ -832,8 +834,9 @@ The VMM's standard descriptors are `/dev/null`. Its only other
 descriptors from the owner are read-write ones on the images it
 writes, which hold their locks (Transport).
 
-A compromised VMM reaches only that tree, as the user; getting further
-needs a host kernel bug.
+A compromised VMM reaches only that tree, as the user: no other box's
+disks or socket, no host network, no host process. Getting further needs
+a host kernel bug.
 
 ### Process supervision
 
