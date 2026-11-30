@@ -113,15 +113,9 @@ struct Resources {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum MountSource {
-    Host { path: Bytes },
-}
-
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Mount {
-    source: MountSource,
+    host: Bytes,
     guest: Bytes,
     kind: MountKind,
 }
@@ -383,9 +377,7 @@ impl Snapshot {
             .mounts
             .iter()
             .map(|mount| Mount {
-                source: MountSource::Host {
-                    path: Bytes::path(&mount.host),
-                },
+                host: Bytes::path(&mount.host),
                 guest: Bytes::path(&mount.guest),
                 kind: mount.kind,
             })
