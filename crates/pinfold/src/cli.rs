@@ -347,13 +347,10 @@ fn up(args: &[String]) -> io::Result<i32> {
                 Err(refusal) => return Ok(refused_box(&refusal)),
             }
         };
-        // Every error from here on has removed what the start made; it ends
-        // the stream as one `failed` line.
         match hold_up(&plan, signals).await {
             Ok(code) => Ok(code),
             Err(error) => {
-                let written = writeln!(
-                    io::stdout(),
+                println!(
                     "{}",
                     serde_json::json!({
                         "event": "failed",
@@ -361,10 +358,7 @@ fn up(args: &[String]) -> io::Result<i32> {
                         "detail": error.to_string(),
                     })
                 );
-                match written {
-                    Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error),
-                    _ => Ok(1),
-                }
+                Ok(1)
             }
         }
     });
@@ -549,16 +543,9 @@ fn prune(args: &[String]) -> io::Result<i32> {
         return Err(usage("box prune", "prune takes no arguments"));
     }
     let runtime = runtime();
-    let boxes = match clean::boxes(runtime) {
-        Ok(boxes) => boxes,
-        Err(error) => {
-            clean::prune_leftover_states()?;
-            return Err(error);
-        }
-    };
-    let removed = clean::prune_boxes(runtime, &boxes);
+    let removed = clean::boxes(runtime).map(|boxes| clean::prune_boxes(runtime, &boxes));
     clean::prune_leftover_states()?;
-    for dead in &removed {
+    for dead in &removed? {
         println!(
             "{}",
             serde_json::json!({
@@ -1426,14 +1413,10 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
         Ok((root, config)) => {
             let reference =
                 crate::pi::launch::resolve_image(config, &crate::pi::state::project_id(root));
-            let resolved =
-                (ready || cfg!(target_os = "linux")).then(|| image::resolve_image(&reference));
+            let resolved = image::resolve_image(&reference);
             let found = match &resolved {
-                Some(Ok(found)) => {
-                    crate::pi::launch::outdated_images(config, &reference, found.as_ref())
-                }
-                Some(Err(error)) => Err(io::Error::other(error.to_string())),
-                None => Ok(Default::default()),
+                Ok(found) => crate::pi::launch::outdated_images(config, &reference, found.as_ref()),
+                Err(error) => Err(io::Error::other(error.to_string())),
             };
             match found {
                 Ok(found) => {
@@ -1446,7 +1429,7 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
                 Err(error) => findings.push(format!("Image: {error}")),
             }
             if json {
-                configuration = Some(config_report(root, config, &reference, resolved.as_ref())?);
+                configuration = Some(config_report(root, config, &reference, &resolved)?);
             }
             image = Some(reference);
             if config.mount == crate::config::ProjectMount::Disk {
@@ -1456,13 +1439,9 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
         Err(error) => findings.push(error.to_string()),
     }
 
-    let disk = if ready || cfg!(target_os = "linux") {
-        CleanPlan::measure(runtime, None)
-            .map_err(|e| findings.push(format!("Disk usage: {e}")))
-            .ok()
-    } else {
-        None
-    };
+    let disk = CleanPlan::measure(runtime, None)
+        .map_err(|e| findings.push(format!("Disk usage: {e}")))
+        .ok();
     if let Some(plan) = &disk
         && plan.total() > 20 << 30
     {
@@ -1536,11 +1515,7 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
         println!("Logins    {}", logins_description(config));
     }
     if !boxes.is_empty() {
-        if cfg!(target_os = "macos") {
-            println!("Running boxes (macOS may keep up to each memory limit until `pinfold stop`)");
-        } else {
-            println!("Running boxes (memory limit)");
-        }
+        println!("Running boxes (memory limit)");
         let rows: Vec<Vec<String>> = boxes
             .iter()
             .map(|(name, limit)| {
@@ -1748,7 +1723,7 @@ pub fn config(args: &[String]) -> io::Result<i32> {
     };
     let reference = crate::pi::launch::resolve_image(&config, &crate::pi::state::project_id(&root));
     let resolved = image::resolve_image(&reference);
-    let report = config_report(&root, &config, &reference, Some(&resolved))?;
+    let report = config_report(&root, &config, &reference, &resolved)?;
     if json {
         println!("{report}");
         return Ok(0);
@@ -1837,20 +1812,18 @@ fn config_edit() -> io::Result<i32> {
     Ok(code)
 }
 
-/// `resolved` is the lookup of `image`, the config's image, or `None` when it
-/// was skipped.
+/// `resolved` is the lookup of `image`, the config's image.
 fn config_report(
     root: &Path,
     config: &Config,
     image: &str,
-    resolved: Option<&io::Result<Option<image::ImageInfo>>>,
+    resolved: &io::Result<Option<image::ImageInfo>>,
 ) -> io::Result<serde_json::Value> {
     let project = crate::pi::state::project_id(root);
     let [home_disk, project_disk] = crate::pi::state::disk_names(&project);
     let (image_built, image_error) = match resolved {
-        None => (None, None),
-        Some(Ok(found)) => (Some(found.is_some()), None),
-        Some(Err(error)) => (None, Some(error.to_string())),
+        Ok(found) => (Some(found.is_some()), None),
+        Err(error) => (None, Some(error.to_string())),
     };
     let mut chain = Vec::new();
     for link in config.profile.links().into_iter().rev() {
@@ -2072,7 +2045,6 @@ pub fn build(args: &[String]) -> io::Result<i32> {
             _ => eprintln!("pinfold: building {name} ({}/{count})", index + 1),
         }
         let base = below.as_ref().and_then(|built| built.id.clone());
-        #[cfg(target_os = "linux")]
         if below.is_some() && base.is_none() {
             return Err(io::Error::other(
                 "image-base-changed: rebuilt profile identity unavailable",

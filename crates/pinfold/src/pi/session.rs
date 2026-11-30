@@ -33,7 +33,7 @@ use crate::pi::{launch, rex, state};
 
 const CONTROL: Duration = Duration::from_secs(10);
 
-fn ended_line(reason: &str, generation: &str) -> String {
+pub(crate) fn ended_line(reason: &str, generation: &str) -> String {
     format!(
         "{} ({generation}); pinfold box inspect {generation}",
         terminal_text(reason)
@@ -446,11 +446,11 @@ async fn exchange(
     reply_bound: Option<Duration>,
 ) -> io::Result<(UnixStream, Reply)> {
     let mut stream = connect(locator, signals, deadline).await?;
-    wire::write_request(&mut stream, request).await?;
+    wire::write::<Request>(&mut stream, request).await?;
     let reply = match reply_bound {
-        None => wire::read_reply(&mut stream, false).await,
+        None => wire::read::<Reply>(&mut stream, false).await,
         Some(bound) => tokio::select! {
-            reply = timeout_at(Instant::now() + bound, wire::read_reply(&mut stream, true)) => reply.map_err(|_| timed_out())?,
+            reply = timeout_at(Instant::now() + bound, wire::read::<Reply>(&mut stream, true)) => reply.map_err(|_| timed_out())?,
             _ = signals.recv() => return Err(io::ErrorKind::Interrupted.into()),
         },
     };
@@ -627,7 +627,7 @@ impl Lease {
         let (send, replies) = mpsc::channel(2);
         let reader = tokio::spawn(async move {
             loop {
-                let reply = wire::read_reply(&mut read, true).await;
+                let reply = wire::read::<Reply>(&mut read, true).await;
                 let ended =
                     reply.is_err() || matches!(reply, Ok(Reply::Left {} | Reply::Ended { .. }));
                 if send.send(reply).await.is_err() || ended {
@@ -704,7 +704,7 @@ impl Lease {
         let deadline = Instant::now() + CONTROL;
         let mut acknowledged = self.draining;
         if self.ended.is_none() {
-            let _ = wire::write_request(&mut self.writer, Request::Leave {}).await;
+            let _ = wire::write::<Request>(&mut self.writer, Request::Leave {}).await;
             loop {
                 let reply = tokio::select! {
                     biased;
@@ -833,7 +833,7 @@ async fn admit(
             &_maintenance,
         )?;
         let mut stream = child.0;
-        let sent = wire::write_request(
+        let sent = wire::write::<Request>(
             &mut stream,
             Request::Bootstrap {
                 root: root.into(),
@@ -854,9 +854,9 @@ async fn admit(
                 biased;
                 reply = async {
                     if draining.is_some() {
-                        wire::read_reply(&mut stream, true).await
+                        wire::read::<Reply>(&mut stream, true).await
                     } else {
-                        timeout_at(Instant::now() + CONTROL, wire::read_reply(&mut stream, true))
+                        timeout_at(Instant::now() + CONTROL, wire::read::<Reply>(&mut stream, true))
                             .await.map_err(|_| timed_out()).and_then(|reply| reply)
                     }
                 } => reply,
@@ -1579,7 +1579,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?.block_on(async move {
         let mut signals = Signals::with_hangup()?;
         let mut stream = UnixStream::from_std(socket)?;
-        let Request::Bootstrap { root, intent, snapshot, op_values } = wire::read_request(&mut stream, false).await? else { return Err(protocol()) };
+        let Request::Bootstrap { root, intent, snapshot, op_values } = wire::read::<Request>(&mut stream, false).await? else { return Err(protocol()) };
         if state::canonical(&root)? != root { return Err(protocol()); }
         let own_executable = crate::update::working()?;
         let own_maintenance = ownership::project_lock(&state::project_id(&root))?;
@@ -1608,13 +1608,13 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
             biased;
             _ = received.recv() => { setup_cancel.store(true, Ordering::Release); let _ = resolving.await; break Err(io::Error::from(io::ErrorKind::Interrupted)) },
             _ = signals.recv() => { setup_cancel.store(true, Ordering::Release); let _ = resolving.await; break Err(io::Error::from(io::ErrorKind::Interrupted)) },
-            _ = heartbeat.tick() => { let _ = wire::write_reply(&mut writer, Reply::Starting {}).await; },
+            _ = heartbeat.tick() => { let _ = wire::write::<Reply>(&mut writer, Reply::Starting {}).await; },
             resolved = &mut resolving => break resolved.map_err(|_| io::Error::other("configuration worker failed")).and_then(|r| r),
         }};
         let resolved = setup?;
         let fields = snapshot.differences(&resolved.snapshot);
         if !fields.is_empty() {
-            wire::write_reply(&mut writer, Reply::Error { reason: "config-changed".into(), fields }).await?;
+            wire::write::<Reply>(&mut writer, Reply::Error { reason: "config-changed".into(), fields }).await?;
             return Ok(125);
         }
         let plan = resolved.plan;
@@ -1632,7 +1632,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         loop { tokio::select! {
             biased;
             _ = received.recv(), if !disconnected => { let _ = cancel.send(true); disconnected = true; },
-            _ = heartbeat.tick() => { let _ = wire::write_reply(&mut writer, Reply::Starting {}).await; },
+            _ = heartbeat.tick() => { let _ = wire::write::<Reply>(&mut writer, Reply::Starting {}).await; },
             result = &mut startup => break result,
         }}
         };
@@ -1654,7 +1654,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                     UpError::Control | UpError::Signal => Reply::error("stopped"),
                     UpError::Other(_) => Reply::error("owner-unavailable"),
                 };
-                let _ = wire::write_reply(&mut writer, reply).await;
+                let _ = wire::write::<Reply>(&mut writer, reply).await;
                 // The client may still drain this owner's stderr, so the
                 // detail is not reported there too.
                 if matches!(error, UpError::Refused(_)) { return Ok(125); }
@@ -1671,7 +1671,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 biased;
                 _ = received.recv() => break Some(Ok(Shutdown::Signal)),
                 _ = signals.recv() => break Some(Ok(Shutdown::Signal)),
-                _ = heartbeat.tick() => { let _ = wire::write_reply(&mut writer, Reply::Starting {}).await; },
+                _ = heartbeat.tick() => { let _ = wire::write::<Reply>(&mut writer, Reply::Starting {}).await; },
                 result = &mut checking => break result.map_err(|_| timed_out()).and_then(|result| result).transpose(),
             }}
         };
@@ -1685,13 +1685,13 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 _ = received.recv() => break (Some(Ok(Shutdown::Signal)), None),
                 reason = box_.ended() => break (Some(reason), None),
                 _ = signals.recv() => break (Some(Ok(Shutdown::Signal)), None),
-                _ = heartbeat.tick() => { let _ = wire::write_reply(&mut writer, Reply::Starting {}).await; },
+                _ = heartbeat.tick() => { let _ = wire::write::<Reply>(&mut writer, Reply::Starting {}).await; },
                 status = &mut request => break (None, status),
             }}
         } else { (stopped, None) };
         if let Some(reason) = stopped {
             relay.close().await;
-            let _ = wire::write_reply(&mut writer, Reply::Draining { generation: box_.run_id.clone() }).await;
+            let _ = wire::write::<Reply>(&mut writer, Reply::Draining { generation: box_.run_id.clone() }).await;
             let reason_name = reason.as_ref().map_or("owner-unavailable", |reason| {
                 if *reason == Shutdown::Signal { "stopped" } else { reason.as_str() }
             });
@@ -1699,7 +1699,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 .and_then(|()| locator.remove());
             if down.is_err() { runs::write_teardown_failure(&box_.run_id); }
             let reason_name = if box_.audit_failed() { "audit-log" } else { reason_name };
-            let _ = wire::write_reply(&mut writer, Reply::Ended {
+            let _ = wire::write::<Reply>(&mut writer, Reply::Ended {
                 generation: box_.run_id.clone(), reason: reason_name.into(), teardown_ok: down.is_ok(),
             }).await;
             reason?;
@@ -1714,10 +1714,10 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         let reply = if keep { Reply::Kept { name: plan.name.clone(), generation: box_.run_id.clone(), rex: status } }
             else { Reply::Admitted { name: plan.name.clone(), generation: box_.run_id.clone() } };
         let acknowledged = if keep {
-            wire::write_reply(&mut writer, reply).await
+            wire::write::<Reply>(&mut writer, reply).await
         } else {
             leases.insert(0, writer);
-            wire::write_reply(leases.get_mut(&0).expect("initial lease"), reply).await
+            wire::write::<Reply>(leases.get_mut(&0).expect("initial lease"), reply).await
         };
         drop(launch.take());
         if !keep && acknowledged.is_err() { leases.remove(&0); }
@@ -1788,20 +1788,20 @@ async fn serve(
             Some(event) = received.recv() => match event {
                 Event::Depart { id, leave, bad } => {
                     if let Some(mut writer) = leases.remove(&id) {
-                        if bad { let _ = wire::write_reply(&mut writer, Reply::error("session-protocol")).await; }
+                        if bad { let _ = wire::write::<Reply>(&mut writer, Reply::error("session-protocol")).await; }
                         if leave {
                             if leases.is_empty() && !keep { final_leave = Some(writer); }
-                            else { let _ = wire::write_reply(&mut writer, Reply::Left {}).await; }
+                            else { let _ = wire::write::<Reply>(&mut writer, Reply::Left {}).await; }
                         }
                     }
                 }
                 Event::Request { mut stream, request } => {
                     let request = *request;
                     if !request.addresses(root, &generation) {
-                        let _ = wire::write_reply(&mut stream, Reply::error("session-protocol")).await; continue;
+                        let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await; continue;
                     }
                     if matches!(request, Request::Borrow { share_only: true, .. }) && !snapshot.is_share() {
-                        let _ = wire::write_reply(&mut stream, Reply::Compatible { mount: snapshot.project_mount() }).await;
+                        let _ = wire::write::<Reply>(&mut stream, Reply::Compatible { mount: snapshot.project_mount() }).await;
                         continue;
                     }
                     let mut fields = match &request {
@@ -1812,16 +1812,16 @@ async fn serve(
                     if fields.is_empty() && snapshot.is_share()
                         && matches!(request, Request::Borrow { .. })
                     {
-                        let _ = wire::write_reply(&mut stream, Reply::error("share-no-crossing")).await;
+                        let _ = wire::write::<Reply>(&mut stream, Reply::error("share-no-crossing")).await;
                         continue;
                     }
                     if fields.is_empty() && matches!(request, Request::Probe { .. } | Request::Join { .. } | Request::Keep { .. }) {
                         fields = snapshot.repository_differences(root);
                     }
-                    if !fields.is_empty() { let _ = wire::write_reply(&mut stream, Reply::Error { reason: "config-changed".into(), fields }).await; continue; }
+                    if !fields.is_empty() { let _ = wire::write::<Reply>(&mut stream, Reply::Error { reason: "config-changed".into(), fields }).await; continue; }
                     match request {
-                        Request::Probe { .. } => { let _ = wire::write_reply(&mut stream, Reply::Compatible { mount: snapshot.project_mount() }).await; },
-                        Request::Keep { rex: false, .. } => { keep = true; let _ = wire::write_reply(&mut stream, Reply::Kept { name: locator.name.clone(), generation: generation.clone(), rex: None }).await; },
+                        Request::Probe { .. } => { let _ = wire::write::<Reply>(&mut stream, Reply::Compatible { mount: snapshot.project_mount() }).await; },
+                        Request::Keep { rex: false, .. } => { keep = true; let _ = wire::write::<Reply>(&mut stream, Reply::Kept { name: locator.name.clone(), generation: generation.clone(), rex: None }).await; },
                         // Relay setup runs exec helpers; admission and box_.ended() keep running.
                         Request::Keep { rex: true, .. } => {
                             keep = true;
@@ -1832,14 +1832,14 @@ async fn serve(
                                     Some(status) => Reply::Kept { name, generation, rex: Some(status) },
                                     None => Reply::Draining { generation },
                                 };
-                                let _ = wire::write_reply(&mut stream, reply).await;
+                                let _ = wire::write::<Reply>(&mut stream, reply).await;
                             });
                         },
                         Request::Join { .. } | Request::Borrow { .. } => {
                             let id = next; next += 1;
                             let (reader, writer) = stream.into_split();
                             leases.insert(id, writer);
-                            let reply = wire::write_reply(leases.get_mut(&id).expect("registered lease"), Reply::Admitted { name: locator.name.clone(), generation: generation.clone() }).await;
+                            let reply = wire::write::<Reply>(leases.get_mut(&id).expect("registered lease"), Reply::Admitted { name: locator.name.clone(), generation: generation.clone() }).await;
                             if reply.is_err() { leases.remove(&id); continue; }
                             tasks.spawn(watch_departure(reader, id, events.clone()));
                         }
@@ -1893,7 +1893,7 @@ async fn serve(
     });
     let finish = async {
         for writer in final_leave.iter_mut().chain(leases.values_mut()) {
-            let _ = wire::write_reply(
+            let _ = wire::write::<Reply>(
                 writer,
                 Reply::Draining {
                     generation: generation.clone(),
@@ -1929,10 +1929,10 @@ async fn serve(
                     teardown_ok: teardown.is_ok(),
                 }
             };
-            let _ = wire::write_reply(&mut writer, reply).await;
+            let _ = wire::write::<Reply>(&mut writer, reply).await;
         }
         for (_, mut writer) in leases {
-            let _ = wire::write_reply(
+            let _ = wire::write::<Reply>(
                 &mut writer,
                 Reply::Ended {
                     generation: generation.clone(),
@@ -1967,7 +1967,7 @@ fn report_accept(error: io::Error) -> io::Result<()> {
 
 /// Read an accepted client's first request into the owner's events.
 async fn read_first(mut stream: UnixStream, events: mpsc::Sender<Event>) {
-    match wire::read_request(&mut stream, false).await {
+    match wire::read::<Request>(&mut stream, false).await {
         Ok(request) => {
             let _ = events
                 .send(Event::Request {
@@ -1977,7 +1977,7 @@ async fn read_first(mut stream: UnixStream, events: mpsc::Sender<Event>) {
                 .await;
         }
         Err(_) => {
-            let _ = wire::write_reply(&mut stream, Reply::error("session-protocol")).await;
+            let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await;
         }
     }
 }
@@ -1988,7 +1988,7 @@ async fn watch_departure(
     id: u64,
     events: mpsc::Sender<Event>,
 ) {
-    let request = wire::read_request(&mut reader, true).await;
+    let request = wire::read::<Request>(&mut reader, true).await;
     let leave = matches!(request, Ok(Request::Leave {}));
     let bad = match &request {
         Ok(_) => !leave,
@@ -2012,7 +2012,7 @@ async fn draining_reply(event: Event, root: &Path, generation: &str) {
     } else {
         Reply::error("session-protocol")
     };
-    let _ = wire::write_reply(&mut stream, reply).await;
+    let _ = wire::write::<Reply>(&mut stream, reply).await;
 }
 
 pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
@@ -2419,7 +2419,6 @@ pub(crate) async fn borrow(root: &Path, signals: &mut Signals) -> io::Result<Cro
             }
             None
         };
-        launch::require_repo(root)?;
         return Ok(CrossingLease {
             _maintenance: maintenance,
             launch: Some(launch),

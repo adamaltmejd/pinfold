@@ -256,18 +256,7 @@ impl Box {
         // Project inputs were checked before bootstrap. Publish control before
         // helpers can wait, but never replace an existing name's evidence.
         let mut early_claim = if expected_image.is_some() {
-            let mut claim = take_claim(&plan, signals, &mut cancel_start).await?;
-            if ownership::record(&plan.name)?.is_some() {
-                return Err(refused(
-                    &plan,
-                    RefusalReason::NameInUse,
-                    "the project box name already has an ownership record".to_string(),
-                ));
-            }
-            claim
-                .prepare(&state_dir, true, Vec::new())
-                .map_err(|error| ownership_error(&plan, error))?;
-            Some(claim)
+            Some(take_claim(&plan, &state_dir, true, signals, &mut cancel_start).await?)
         } else {
             None
         };
@@ -349,23 +338,10 @@ impl Box {
             .filter(|id| !id.is_empty())
             .map(|id| ownership::project_lock(id))
             .transpose()?;
-        let prepared_early = early_claim.is_some();
         let mut claim = match early_claim {
             Some(claim) => claim,
-            None => take_claim(&plan, signals, &mut cancel_start).await?,
+            None => take_claim(&plan, &state_dir, false, signals, &mut cancel_start).await?,
         };
-        if !prepared_early {
-            if ownership::record(&plan.name)?.is_some() {
-                return Err(refused(
-                    &plan,
-                    RefusalReason::NameInUse,
-                    "the box's last owner ended uncleanly; `pinfold box prune` or `pinfold clean` resolves it".to_string(),
-                ));
-            }
-            claim
-                .prepare(&state_dir, false, Vec::new())
-                .map_err(|error| ownership_error(&plan, error))?;
-        }
         let run_id = claim.generation().to_string();
         plan.labels
             .insert(ownership::GENERATION_LABEL.to_string(), run_id.clone());
@@ -451,7 +427,6 @@ impl Box {
             cancel: std::sync::Arc::default(),
             preparing: None,
             booting: None,
-            finishing: None,
         };
         let starting = async {
             runs::create(&run_id)?;
@@ -521,9 +496,6 @@ impl Box {
                     && let Ok(Ok(child)) = booting.await
                 {
                     progress.child = Some(child);
-                }
-                if let Some(finishing) = progress.finishing.take() {
-                    let _ = finishing.await;
                 }
                 // A start leaves its writable disks unclean. Its claim is
                 // retired only once no VM of it holds an image.
@@ -818,7 +790,6 @@ struct Starting {
     preparing: Option<tokio::task::JoinHandle<Result<(Plan, Prepared, Option<ca::Issued>), Stop>>>,
     /// The runtime's start, off the owner's thread: VZ's may take 30 s.
     booting: Option<tokio::task::JoinHandle<io::Result<Child>>>,
-    finishing: Option<tokio::task::JoinHandle<io::Result<BoxInfo>>>,
     /// The disks claimed for the box, which a failed start releases.
     claimed: disk::Claimed,
     directories: Vec<disk::Directory>,
@@ -922,17 +893,7 @@ async fn start(
         _ = audit_failure(&mut progress.proxy, &mut progress.audit_done) => return Err(Stop::Failed(io::Error::other("audit-log: egress logging failed"))),
         ready = child.ready() => ready.map_err(Stop::NotReady)?,
     }
-    let name = plan.name.clone();
-    let cancel = progress.cancel.clone();
-    let finishing = progress
-        .finishing
-        .insert(tokio::task::spawn_blocking(move || {
-            crate::core::process::with_cancellation(cancel, || runtime.finish_start(&name))
-        }));
-    let actual = finishing.await;
-    progress.finishing.take();
-    let actual =
-        actual.map_err(|error| io::Error::other(format!("startup worker failed: {error}")))??;
+    let actual = runtime.finish_start(&plan.name)?;
     Ok((actual, egress_log))
 }
 
@@ -1063,7 +1024,7 @@ fn validate_generated(plan: &Plan, extra: &[&Path]) -> Result<(), String> {
         .as_ref()
         .is_some_and(|egress| !egress.routed_hosts().is_empty())
     {
-        let bundle = Path::new(ca::BUNDLE);
+        let bundle = Path::new(crate::init::BUNDLE);
         let guests = plan
             .mounts
             .iter()
@@ -1075,7 +1036,7 @@ fn validate_generated(plan: &Plan, extra: &[&Path]) -> Result<(), String> {
                 return Err(format!(
                     "guest path {} would hide the box's CA bundle {}",
                     guest.display(),
-                    ca::BUNDLE
+                    crate::init::BUNDLE
                 ));
             }
         }
@@ -1176,7 +1137,7 @@ fn prepare_logins(plan: &mut Plan, state_dir: &Path, destinations: &[PathBuf]) -
     if routed {
         for name in ca::TRUST_ENV {
             plan.env
-                .insert(name.to_owned(), Env::Exact(ca::BUNDLE.to_owned()));
+                .insert(name.to_owned(), Env::Exact(crate::init::BUNDLE.to_owned()));
         }
     }
     for destination in destinations {
@@ -1316,12 +1277,16 @@ fn home_disk(plan: &Plan, seeds: Vec<Seed>) -> io::Result<Seeding> {
     })
 }
 
+/// Claim the box's name and publish its control. An existing ownership
+/// record is evidence of an unclean end, which is never replaced.
 async fn take_claim(
     plan: &Plan,
+    state_dir: &Path,
+    fresh: bool,
     signals: &mut Signals,
     cancel_start: &mut Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<ownership::Claim, UpError> {
-    tokio::select! {
+    let mut claim = tokio::select! {
         biased;
         _ = signals.recv() => return Err(UpError::Signal),
         _ = cancelled(cancel_start) => return Err(UpError::Control),
@@ -1334,7 +1299,18 @@ async fn take_claim(
             RefusalReason::NameInUse,
             "name remained busy through the claim deadline".to_string(),
         )
-    })
+    })?;
+    if ownership::record(&plan.name)?.is_some() {
+        return Err(refused(
+            plan,
+            RefusalReason::NameInUse,
+            "the box's last owner ended uncleanly; `pinfold box prune` or `pinfold clean` resolves it".to_string(),
+        ));
+    }
+    claim
+        .prepare(state_dir, fresh, Vec::new())
+        .map_err(|error| ownership_error(plan, error))?;
+    Ok(claim)
 }
 
 async fn startup_work<T: Send + 'static>(
@@ -1389,30 +1365,16 @@ async fn resolve_logins(
     signals: &mut Signals,
     cancel_start: &mut Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<Option<login::Token>, UpError> {
-    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let worker_cancel = cancel.clone();
-    // The worker gets only the login routes' values.
+    // The worker gets only the login routes' values. Its helper waits
+    // see the worker's cancellation through `with_cancellation`.
     let login_values = values.only(plan.logins().filter_map(|(_, login)| login.source()?.ok()));
     let login_plan = plan.clone();
-    let mut resolving = tokio::task::spawn_blocking(move || {
-        login_plan.resolve_login(&login_values, Some(&worker_cancel))
-    });
-    tokio::select! {
-        biased;
-        _ = cancelled(cancel_start) => {
-            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-            let _ = resolving.await;
-            return Err(UpError::Control);
-        }
-        _ = signals.recv() => {
-            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-            let _ = resolving.await;
-            return Err(UpError::Signal);
-        }
-        result = &mut resolving => result,
-    }
-    .map_err(|error| io::Error::other(format!("login worker failed: {error}")))?
-    .map_err(|error| refused(plan, RefusalReason::Login, error))
+    startup_work(signals, cancel_start, None, move || {
+        login_plan
+            .resolve_login(&login_values, None)
+            .map_err(|error| refused(&login_plan, RefusalReason::Login, error))
+    })
+    .await
 }
 
 async fn cancelled(cancel: &mut Option<tokio::sync::watch::Receiver<bool>>) {
