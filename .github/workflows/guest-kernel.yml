@@ -89,6 +89,8 @@ jobs:
       # reads. An existing release gains only the kernels it lacks; a
       # published asset is never replaced. A new build needs new pins.
       - name: Publish
+        # Explicit bash adds pipefail, so a failed listing stops the step.
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GUEST_FIRECRACKER: ${{ inputs.firecracker }}
@@ -103,7 +105,7 @@ jobs:
               exit 1
             fi
           done
-          # The list includes drafts, and a failed request fails the step.
+          # The list includes drafts.
           release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
             --jq ".[] | select(.tag_name == \"$tag\")" | jq -s .)
           if [ "$(printf '%s' "$release" | jq length)" != 0 ]; then
