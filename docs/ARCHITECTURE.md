@@ -239,7 +239,8 @@ sysctl rather than the failing call.
    mount, before deeper attachments. Then create missing generated-mount
    parents as the box user, without changing existing ownership, and only
    then attach generated configuration. Preparation never marks a disk clean. A
-   failed start rolls no disk back: a disk it created stays unfilled and a
+   failed start rolls no disk back: a disk it created stays unfilled unless
+   the guest reported ready, and a
    writable disk it claimed stays unclean. An ordinary
    directory population already created is retained; a symlink or non-directory
    anywhere along the generated path fails startup.
@@ -930,8 +931,9 @@ process. Getting further needs a host kernel bug.
   detail `stopped`; errored is `error`; running is a guest restart,
   `restarted`, and the owner then stops it. A VM that settles into none of
   these ends as `exited`, detail `error`. If VZ never confirms a stop the
-  owner requested, the owner ends and the claim stays unclean (Lifecycle). Either event before `ready` follows the
-  `failed` contract (Process interface).
+  owner requested, the owner ends and the claim stays unclean (Lifecycle). Either event the owner has handled
+  before the boot handshake completes follows the `failed` contract
+  (Process interface); a later one may instead be `exited` after `ready`.
 - **Both:** the host listens for init's boot connection only until the
   box is ready, and closes that listener then. No other host port has a
   listener once the box is ready, so a guest connection to CID 2 on any

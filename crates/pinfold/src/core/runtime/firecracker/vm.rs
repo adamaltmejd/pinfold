@@ -290,11 +290,6 @@ impl Vm {
         self.vmm.exited()
     }
 
-    /// Whether the VM ended: the final admission's check.
-    pub async fn exited_now(&mut self) -> io::Result<bool> {
-        self.vmm.exited()
-    }
-
     /// Wait until the VM ends on its own or is stopped: the `exited`
     /// detail, the VMM's exit status.
     pub async fn wait(&mut self) -> io::Result<String> {

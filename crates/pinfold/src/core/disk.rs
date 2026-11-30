@@ -328,7 +328,7 @@ fn unmark(name: &str, kind: &str) -> io::Result<()> {
     crate::core::absent_ok(fs::remove_file(marker(name, kind)?))
 }
 
-/// Once the box is admitted, its new disks hold their `from`, synced in
+/// Once the guest reports ready, its new disks hold their `from`, synced in
 /// the guest. Each is made durable before its mark goes, and the removal is
 /// durable too: a mark that came back after a crash would have the next
 /// `up` replace a disk that holds work.
