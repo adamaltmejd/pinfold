@@ -504,7 +504,7 @@ fn stat(args: &[String]) -> io::Result<i32> {
 /// The runtime's pinfold box `name`. An absent box is pinfold's own failure,
 /// which `exec` and `stat` tell apart from the command's by exit 3.
 fn found(runtime: &dyn Runtime, verb: &str, name: &str) -> io::Result<Option<BoxInfo>> {
-    let found = runtime.inspect(name)?.filter(clean::pinfold_box);
+    let found = runtime.inspect(name)?;
     if found.is_none() {
         eprintln!("pinfold box {verb}: no box named {name:?}");
     }
@@ -514,9 +514,6 @@ fn found(runtime: &dyn Runtime, verb: &str, name: &str) -> io::Result<Option<Box
 fn list(args: &[String]) -> io::Result<i32> {
     let filters = parse_labels(args)?;
     for box_ in runtime().list()? {
-        if !clean::pinfold_box(&box_) {
-            continue;
-        }
         let matches = filters.iter().all(|(key, value)| match value {
             Some(value) => box_.labels.get(key) == Some(value),
             None => box_.labels.contains_key(key),
@@ -555,12 +552,12 @@ fn prune(args: &[String]) -> io::Result<i32> {
     let boxes = match clean::boxes(runtime) {
         Ok(boxes) => boxes,
         Err(error) => {
-            clean::prune_leftover_states(runtime)?;
+            clean::prune_leftover_states()?;
             return Err(error);
         }
     };
     let removed = clean::prune_boxes(runtime, &boxes);
-    clean::prune_leftover_states(runtime)?;
+    clean::prune_leftover_states()?;
     for dead in &removed {
         println!(
             "{}",
@@ -1184,7 +1181,7 @@ impl CleanPlan {
     /// list carries none. Returns how many disks it removed.
     fn remove(self, runtime: &dyn Runtime) -> io::Result<usize> {
         clean::prune_boxes(runtime, &self.boxes);
-        clean::prune_leftover_states(runtime)?;
+        clean::prune_leftover_states()?;
         if let Err(error) = image::purge_build_cache() {
             let _ = writeln!(io::stderr(), "pinfold clean: build cache: {error}; kept");
         }

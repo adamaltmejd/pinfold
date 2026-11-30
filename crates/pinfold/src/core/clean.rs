@@ -97,22 +97,12 @@ pub struct Boxes {
     pub running: Vec<(String, Option<u64>)>,
 }
 
-/// Whether `box_` is pinfold's: it carries the owner label. Another
-/// container may carry other `dev.pinfold.` labels, since a runtime copies
-/// an image's labels onto a container a user starts from it.
-pub fn pinfold_box(box_: &BoxInfo) -> bool {
-    box_.labels.contains_key(OWNER_LABEL)
-}
-
 /// Read the runtime's box list once.
 pub fn boxes(runtime: &dyn Runtime) -> io::Result<Boxes> {
     let mut dead = Vec::new();
     let mut live_projects = BTreeSet::new();
     let mut running = Vec::new();
     for box_ in runtime.list()? {
-        if !pinfold_box(&box_) {
-            continue;
-        }
         if box_.running {
             running.push((box_.id.clone(), box_.memory_limit));
         }
@@ -177,16 +167,14 @@ pub fn remove_orphan(
 ) -> io::Result<bool> {
     let mut removed = false;
     if let Some(current) = runtime.inspect(name)? {
-        if !pinfold_box(&current)
-            || current
-                .labels
-                .get(ownership::GENERATION_LABEL)
-                .map(String::as_str)
-                != generation
+        if current
+            .labels
+            .get(ownership::GENERATION_LABEL)
+            .map(String::as_str)
+            != generation
         {
             return Ok(false);
         }
-        runtime.down(name)?;
         removed = true;
     }
     if let Some(record) = ownership::record(name)? {
@@ -247,7 +235,7 @@ pub fn leftover_socket_dirs() -> io::Result<Vec<PathBuf>> {
 }
 
 /// Retire every dead claim no VM holds, then sweep leftover sockets.
-pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
+pub fn prune_leftover_states() -> io::Result<()> {
     for result in ownership::record_results()? {
         let record = match result {
             Ok(record) => record,
@@ -271,7 +259,6 @@ pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
             if !record.images.is_empty() {
                 return crate::core::image::preparation::retire_orphan_job(&record.name, &lock);
             }
-            runtime.down(&record.name)?;
             ownership::remove_record(&record.name, &record.generation)
         })();
         if let Err(error) = result {
