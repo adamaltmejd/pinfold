@@ -13,7 +13,6 @@ use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 #[cfg(target_os = "linux")]
 #[path = "init/builder.rs"]
 mod builder;
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[path = "init/exec_wire.rs"]
 pub(crate) mod exec_wire;
 #[cfg(target_os = "linux")]
@@ -40,10 +39,6 @@ mod unpack;
 #[cfg(target_os = "linux")]
 pub use pid1::run;
 
-/// Private exec metadata is removed before restoring caller-named variables.
-#[cfg(target_os = "linux")]
-pub const EXEC_METADATA: &str = "PINFOLD_EXEC_METADATA";
-
 /// The host port PID 1 dials for its boot request.
 pub const BOOT_PORT: u32 = 1000;
 /// The exec service's port. Unprivileged: the service holds no capability.
@@ -59,9 +54,7 @@ pub const READY: u8 = b'R';
 pub const ENV_SET: u8 = b'v';
 pub const STAT: u8 = b'S';
 pub const UNMOUNT: u8 = b'U';
-/// On a macOS box, the owner's memory stream (Memory), on
-/// [`CONTROL_PORT`]: PID 1 answers it, then sends a HEARTBEAT sample each
-/// second, and reads and discards what the owner sends until it ends.
+/// A macOS box's memory stream (Memory), on [`CONTROL_PORT`].
 pub const HEARTBEAT: u8 = b'H';
 /// The formatter's one request, after BOOT: the device to format,
 /// `mkfs.ext4`'s options (count u32, strings), then input u8. With input
@@ -129,10 +122,6 @@ pub(crate) fn decode_hex(value: &[u8]) -> io::Result<Vec<u8>> {
 /// The guest path of the CA bundle a box with a routed host trusts: the
 /// image's own, with the box CA appended.
 pub const BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
-
-/// The most of an image's bundle pinfold copies; Debian's is about 220 KiB.
-#[cfg(target_os = "linux")]
-pub const MAX_BUNDLE: usize = 4 * 1024 * 1024;
 
 /// One entry of a `from` copy stream: a tag byte, the relative path as a
 /// u32 length and bytes, then the payload: nothing for a directory, a u64
