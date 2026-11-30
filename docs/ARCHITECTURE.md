@@ -291,7 +291,9 @@ records (Transport); while one does, they report it and keep the claim.
 On macOS, retiring a dead owner's claim first waits until 5 s have
 passed since the pruner first saw the owner dead, then tests its image
 locks. launchd ends the Virtualization service by then, so it has either
-taken its locks or is gone. A detached project owner uses the same
+taken its locks or is gone. On Linux a VMM killed with its owner keeps
+its locks until its guest memory is torn down, so retirement waits for
+it, up to 5 s per command. A detached project owner uses the same
 lifecycle.
 
 ### Process interface
