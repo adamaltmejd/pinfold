@@ -247,11 +247,9 @@ fn scrub(command: &mut Command) {
     }
 }
 
-/// pinfold's daily maintenance pass, which a state root's first working
-/// command runs, prunes every dead box on the host. Each [`TestEnv`] spends
-/// its root's pass under this lock, so a test holding it (from an owner's
-/// SIGKILL to its own `box prune`) keeps its leftover until then. Never
-/// create a `TestEnv` while holding it: the same thread would deadlock.
+/// `clean` and `box prune` retire every dead box on the host. A test runs
+/// them only under this lock, so a test holding it (from an owner's SIGKILL
+/// to its own `box prune`) keeps its leftover until then.
 static MAINTENANCE: Mutex<()> = Mutex::new(());
 
 pub fn hold_maintenance() -> MutexGuard<'static, ()> {
@@ -301,8 +299,7 @@ impl TestEnv {
         fs::create_dir(&env.roots.config).unwrap();
         fs::create_dir(&env.roots.state).unwrap();
         fs::create_dir_all(&env.roots.cache).unwrap();
-        // Spend this root's daily pass now (see MAINTENANCE).
-        let _hold = hold_maintenance();
+        // Spend this root's daily pass now.
         run(env.command().args(["disk", "list", "--json"]), COMMAND).ok("pinfold disk list");
         env
     }

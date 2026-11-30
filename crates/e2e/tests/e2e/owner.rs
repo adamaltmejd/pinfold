@@ -1,5 +1,5 @@
-//! Guarantee 8: if the owner dies the box loses its way out, and the
-//! leftover can be removed.
+//! Guarantee 8: if the owner dies the box loses its way out, its claim
+//! stays unclean until a prune, and the leftover can be removed.
 
 use e2e::{
     COMMAND, Client, Leftover, Project, TestEnv, box_name, default_image, hold_maintenance,
@@ -9,11 +9,13 @@ use serde_json::json;
 
 #[test]
 fn losing_the_owner_fails_closed() {
-    // Sabotage (run): skip `clean::prune_boxes` in cli.rs's `prune`, or
-    // drop `prune` from main.rs's list of commands that skip the daily
-    // pass (#377). The prune then prints no `pruned` line for the
-    // leftover. The other root seeing the owner alive before the kill is
-    // the positive control.
+    // Sabotage (run): skip `clean::prune_boxes` in cli.rs's `prune`. The
+    // prune then prints no `pruned` line for the leftover. Sabotage (run):
+    // in core/ownership.rs's `Claim::prepare`, retire an old record again
+    // instead of refusing, and drop the record check before it in
+    // core/box.rs's `up`. The restart then comes ready. The other root
+    // seeing the owner alive before the kill, and the name coming up again
+    // after the prune, are the positive controls.
     let image = default_image();
     let env = TestEnv::new("owner");
     // A second state root, created before the hold below.
@@ -58,31 +60,36 @@ fn losing_the_owner_fails_closed() {
     let hold = hold_maintenance();
     let leftover = up.kill_owner();
 
-    // Another state root sees the owner dead, and its prune removes the
-    // leftover, naming the owner pid the test killed.
+    // Another state root sees the owner dead and the box unclean.
     let listed = other.listed(leftover.run_id());
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(
         (
             &listed[0]["name"],
             &listed[0]["owner"],
-            &listed[0]["owner_alive"]
+            &listed[0]["owner_alive"],
+            &listed[0]["state"]
         ),
-        (&json!(name), &json!(leftover.owner()), &json!(false)),
+        (
+            &json!(name),
+            &json!(leftover.owner()),
+            &json!(false),
+            &json!("unclean")
+        ),
         "{}",
         listed[0]
     );
-    // A state root whose daily pass is due, as when `box prune` is a
-    // root's first command. Nothing else runs in it, so its pass never
-    // runs outside the hold.
-    let fresh = other.root().join("fresh-state");
-    let pruned = run(
-        other
-            .command()
-            .env("XDG_STATE_HOME", &fresh)
-            .args(["box", "prune"]),
-        COMMAND,
-    );
+    // A restart of the name is refused until a prune.
+    match env.start(&spec) {
+        Ok(up) => panic!("came ready over an unclean claim: {}", up.ready()),
+        Err(line) => assert_eq!(
+            (&line["event"], &line["reason"]),
+            (&json!("refused"), &json!("name-in-use")),
+            "{line}"
+        ),
+    }
+    // The prune removes the leftover, naming the owner pid the test killed.
+    let pruned = run(other.command().args(["box", "prune"]), COMMAND);
     assert_eq!(pruned.code, 0, "{pruned:?}");
     assert!(
         json_lines(&pruned.stdout).contains(&json!({

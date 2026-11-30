@@ -1,7 +1,9 @@
 //! Disks: named images that outlive boxes. Attachments are recorded under
 //! each box's claim; a writable attachment marks the disk unclean until
 //! `down` confirms it. A disk pinfold creates is marked unfilled until its
-//! box is admitted; an unfilled disk counts as absent.
+//! box is admitted; an unfilled disk counts as absent. A failed start
+//! rolls nothing back: its claim's retirement releases the disks, and the
+//! marks stay.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -17,7 +19,7 @@ use crate::core::r#box::RefusalReason;
 use crate::core::ownership::{self, Attachment, Claim};
 use crate::core::pipe::check_cancel;
 use crate::core::plan::{Disk, Plan};
-use crate::core::process::{diagnostic, with_deadline};
+use crate::core::process::diagnostic;
 use crate::core::profile::Seed;
 use crate::core::runtime::Runtime;
 use crate::dirs;
@@ -57,71 +59,11 @@ pub struct Directory {
     pub relative: PathBuf,
 }
 
-/// What [`claim`] did: the disks it created, the copies they need, and the
-/// writable disks it newly marked unclean.
+/// What [`claim`] did: the disks it created and the copies they need.
 #[derive(Default)]
 pub struct Claimed {
     pub created: Vec<Disk>,
     pub fills: Vec<Fill>,
-    pub marked: Vec<String>,
-}
-
-impl Claimed {
-    /// Undo a claim whose box `name` failed to start, under its disks'
-    /// locks. Remove the disks the claim created and the marks it added,
-    /// except on a disk another box attached since, so a disk no box
-    /// mounted keeps its old state.
-    pub fn undo(&self, runtime: &dyn Runtime, name: &str) {
-        let names: BTreeSet<&str> = self
-            .created
-            .iter()
-            .map(|disk| disk.name.as_str())
-            .chain(self.marked.iter().map(String::as_str))
-            .collect();
-        with_deadline(
-            std::time::Duration::from_secs(300),
-            |cancel| match startup_locks(&names, cancel) {
-                Ok(_locks) => self.undo_locked(runtime, name),
-                Err(error) => diagnostic(format_args!("startup cleanup: disk locks: {error}")),
-            },
-        );
-    }
-
-    /// [`Claimed::undo`], for a caller that holds its disks' locks.
-    fn undo_locked(&self, runtime: &dyn Runtime, name: &str) {
-        let attached = match complete_attachments(Some(name)) {
-            Ok(attached) => attached,
-            Err(error) => {
-                diagnostic(format_args!("startup cleanup: disk attachments: {error}"));
-                return;
-            }
-        };
-        for disk in self
-            .created
-            .iter()
-            .filter(|disk| !attached.contains_key(&disk.name))
-        {
-            let result = runtime
-                .remove_disk(&disk.name)
-                .and_then(|()| unmark(&disk.name, UNCLEAN))
-                .and_then(|()| unmark(&disk.name, UNFILLED));
-            if let Err(error) = result {
-                diagnostic(format_args!(
-                    "startup cleanup: disk {:?}: {error}",
-                    disk.name
-                ));
-            }
-        }
-        for disk in self
-            .marked
-            .iter()
-            .filter(|disk| !attached.contains_key(*disk))
-        {
-            if let Err(error) = unmark(disk, UNCLEAN) {
-                diagnostic(format_args!("startup cleanup: disk {disk:?}: {error}"));
-            }
-        }
-    }
 }
 
 /// Each named disk's lock, taken in sorted order so two `up`s never wait
@@ -151,7 +93,6 @@ pub fn claim(
     claim: &mut Claim,
     plan: &Plan,
     existing_only: bool,
-    directories: &[Directory],
     cancel: &AtomicBool,
 ) -> Result<Claimed, Result<(RefusalReason, String), io::Error>> {
     let (name, disks) = (plan.name.as_str(), plan.disks.as_slice());
@@ -206,7 +147,8 @@ pub fn claim(
                 format!("disk {:?} is attached by box {holder:?}", disk.name),
             )));
         }
-        if disk.readonly && unclean(&disk.name).map_err(Err)? {
+        let fresh = !existing.contains(&disk.name) || unfilled(&disk.name).map_err(Err)?;
+        if disk.readonly && !fresh && unclean(&disk.name).map_err(Err)? {
             return Err(Ok((
                 RefusalReason::DiskUnclean,
                 format!(
@@ -215,7 +157,7 @@ pub fn claim(
                 ),
             )));
         }
-        if existing.contains(&disk.name) && !unfilled(&disk.name).map_err(Err)? {
+        if !fresh {
             continue;
         }
         if let Some(from) = &disk.from {
@@ -239,7 +181,6 @@ pub fn claim(
         }
         claimed.created.push(disk.clone());
     }
-    let mut created = Vec::new();
     let new: BTreeSet<String> = claimed
         .created
         .iter()
@@ -275,41 +216,19 @@ pub fn claim(
                 runtime.remove_disk(&disk.name)?;
             }
             runtime.create_disk(&disk.name, disk.bytes())?;
-            created.push(disk.clone());
+            // A new disk carries no earlier start's mark.
+            unmark(&disk.name, UNCLEAN)?;
         }
         claim.attach(attachments(false))?;
         check_cancel(cancel)?;
         for disk in disks.iter().filter(|disk| !disk.readonly) {
             if !unclean(&disk.name)? {
                 mark(&disk.name, UNCLEAN)?;
-                claimed.marked.push(disk.name.clone());
             }
         }
-        // Preparation may write reused disks before ordinary startup.
-        // A failed or interrupted preparation must not roll their dirty marks back.
-        claimed.marked.retain(|name| {
-            !disks.iter().any(|disk| {
-                disk.name == *name
-                    && directories.iter().any(|directory| {
-                        directory.disk == crate::core::plan::guest_path(&disk.guest)
-                    })
-            })
-        });
         Ok(())
     })();
-    if let Err(error) = result {
-        // A formatter VM that may still write its disk keeps the claim
-        // and the disk, so recovery can probe it.
-        if crate::core::runtime::unconfirmed(&error) {
-            return Err(Err(error));
-        }
-        claimed.created = created;
-        match claim.retire() {
-            Ok(()) => claimed.undo_locked(runtime, name),
-            Err(error) => diagnostic(format_args!("startup cleanup: retirement: {error}")),
-        }
-        return Err(Err(error));
-    }
+    result.map_err(Err)?;
     Ok(claimed)
 }
 

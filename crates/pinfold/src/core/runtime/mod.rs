@@ -231,9 +231,10 @@ pub(crate) fn vm_alive(record: &ownership::Record) -> io::Result<bool> {
     Ok(false)
 }
 
-/// Wait, up to `wait`, until no VM of the claim `name` runs.
-pub(crate) fn wait_released(name: &str, wait: Duration) -> io::Result<()> {
-    let deadline = Instant::now() + wait;
+/// Wait, up to 5 s, until no VM of this process's claim `name` runs: VZ
+/// may release a stopped VM's image locks a moment after its stop.
+pub(crate) fn wait_released(name: &str) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
     while let Some(record) = ownership::record(name)?
         && running(&record)? == Some(true)
     {
@@ -258,8 +259,8 @@ pub trait Runtime: Sync {
     /// creates any state.
     fn preflight(&self) -> io::Result<()>;
 
-    /// Wait for the VM of an owner that is gone to end, before its claim
-    /// is retired.
+    /// Refuse, without waiting, while a VM of the claim `name` holds its
+    /// images: its claim is then not retired.
     fn down(&self, name: &str) -> io::Result<()>;
 
     /// Create an empty disk of `bytes`.
@@ -443,29 +444,9 @@ fn list_disk_images() -> io::Result<Vec<DiskInfo>> {
     Ok(disks)
 }
 
-/// A failure after which a VM may still run and hold its images: VZ never
-/// confirmed its stop. The caller keeps the claim and the images, so
-/// recovery can probe them (Transport).
-#[derive(Debug)]
-pub(crate) struct Unconfirmed(pub String);
-
-impl std::fmt::Display for Unconfirmed {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Unconfirmed {}
-
-pub(crate) fn unconfirmed(error: &io::Error) -> bool {
-    error
-        .get_ref()
-        .is_some_and(|inner| inner.is::<Unconfirmed>())
-}
-
 /// A new sparse image of `bytes`, mode 0600, that `format` makes ext4. The
-/// image is closed before `format` runs, and removed if it fails, unless
-/// the formatter's stop is [`Unconfirmed`].
+/// image is closed before `format` runs, and removed if it fails: a
+/// formatter VM that still holds it keeps writing an unlinked file.
 fn create_disk_image(
     name: &str,
     bytes: u64,
@@ -481,7 +462,7 @@ fn create_disk_image(
         .open(&path)?
         .set_len(bytes)
         .and_then(|()| format(&path));
-    if made.as_ref().is_err_and(|error| !unconfirmed(error)) {
+    if made.is_err() {
         let _ = std::fs::remove_file(&path);
     }
     made

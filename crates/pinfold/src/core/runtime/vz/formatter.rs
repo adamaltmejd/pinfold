@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 use nix::fcntl::FlockArg;
 
 use super::{Config, Disk, Event, Vm};
-use crate::core::runtime::{Unconfirmed, unconfirmed};
 use crate::core::{artifacts, ownership, pipe};
 use crate::init::exec_wire::{FAILED, FrameReader, write_frame};
 use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY};
@@ -34,8 +33,7 @@ const POLL: Duration = Duration::from_millis(50);
 const CONSOLE_TAIL: u64 = 64 * 1024;
 
 /// Format `image`, an empty file, as ext4 with `mkfs.ext4`'s `options`,
-/// then unpack `input`, a tree pinfold made, onto it. A failure after which
-/// the VM may still hold `image` is [`Unconfirmed`].
+/// then unpack `input`, a tree pinfold made, onto it.
 pub(crate) fn format(
     image: &Path,
     options: &[impl AsRef<str>],
@@ -71,10 +69,7 @@ pub(crate) fn format(
     })
     .and_then(|vm| {
         let formatted = run(&vm, options, input, deadline, cancel);
-        match vm.stop_clean() {
-            Err(error) if unconfirmed(&error) => return Err(error),
-            stopped => formatted.and(stopped)?,
-        }
+        formatted.and(vm.stop_clean())?;
         in_time(deadline)
     })
     .map_err(|error| {
@@ -85,11 +80,7 @@ pub(crate) fn format(
             ),
             _ => format!("formatter: {error}"),
         };
-        if unconfirmed(&error) {
-            io::Error::other(Unconfirmed(text))
-        } else {
-            io::Error::new(error.kind(), text)
-        }
+        io::Error::new(error.kind(), text)
     });
     let _ = fs::remove_file(&console);
     result

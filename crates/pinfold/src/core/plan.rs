@@ -18,8 +18,8 @@ pub struct Plan {
     pub name: String,
     /// The image to run. When absent, the profile's image is used.
     pub image: Option<String>,
-    /// The profile to apply: its image when `image` is absent, its `home/`
-    /// seeds and its `share/`.
+    /// The profile to apply: its image when `image` is absent and its
+    /// `home/` seeds.
     pub profile: Option<String>,
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
@@ -1309,8 +1309,7 @@ impl Plan {
 
     /// Refuse two mounts or disks at one lexical guest path, or one on the
     /// kernel's or a hiding path. `Box::up` calls it after `validate`, with
-    /// `extra` the paths pinfold adds itself, and again once a profile adds
-    /// its `share/`, so it checks the final list.
+    /// `extra` the paths pinfold adds itself.
     pub fn validate_guests(&self, extra: &[&Path]) -> Result<(), String> {
         let mut guests = BTreeSet::new();
         for guest in self

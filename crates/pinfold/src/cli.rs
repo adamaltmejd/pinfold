@@ -534,7 +534,13 @@ fn list(args: &[String]) -> io::Result<i32> {
                 "owner": owner,
                 "owner_alive": owner_alive,
                 "created": box_.created,
-                "state": if box_.running { "running" } else { "stopped" },
+                "state": if !owner_alive {
+                    "unclean"
+                } else if box_.running {
+                    "running"
+                } else {
+                    "stopped"
+                },
             })
         );
     }
@@ -2004,11 +2010,14 @@ pub fn build(args: &[String]) -> io::Result<i32> {
             "image-no-recipe: profile has no Containerfile; there is nothing to build",
         ));
     }
-    let build = |label, source: &str, bytes: &[u8], base: Option<String>| {
+    let build = |label, source: &str, bytes: &[u8], share, base: Option<String>| {
         image::build(Build {
             label: Some(label),
             source,
-            context: Context::Alone(bytes),
+            context: Context::Alone {
+                containerfile: bytes,
+                share,
+            },
             cache,
             labels: base
                 .map(|digest| (clean::BASE_LABEL.to_string(), digest))
@@ -2032,14 +2041,15 @@ pub fn build(args: &[String]) -> io::Result<i32> {
                 clean::PROFILE_LABEL,
                 link.name.clone(),
                 link.containerfile.clone()?,
+                link.share.as_slice(),
             ))
         })
-        .chain(project.map(|(id, bytes)| (clean::PROJECT_LABEL, id, bytes)))
+        .chain(project.map(|(id, bytes)| (clean::PROJECT_LABEL, id, bytes, &[][..])))
         .collect();
     // The project's source is its opaque id, so progress names it in words.
     let names: Vec<&str> = recipes
         .iter()
-        .map(|(label, source, _)| match *label {
+        .map(|(label, source, ..)| match *label {
             clean::PROJECT_LABEL => "the project image",
             _ => source,
         })
@@ -2055,7 +2065,7 @@ pub fn build(args: &[String]) -> io::Result<i32> {
         eprintln!("pinfold: {selected} needs {count} images, built in order: {order}");
     }
     let mut below: Option<image::Built> = None;
-    for (index, (label, source, bytes)) in recipes.iter().enumerate() {
+    for (index, (label, source, bytes, share)) in recipes.iter().enumerate() {
         let name = names[index];
         match count {
             1 if name == selected || *label == clean::PROJECT_LABEL => {
@@ -2071,7 +2081,7 @@ pub fn build(args: &[String]) -> io::Result<i32> {
                 "image-base-changed: rebuilt profile identity unavailable",
             ));
         }
-        below = Some(build(label, source, bytes, base)?);
+        below = Some(build(label, source, bytes, share, base)?);
     }
     println!("{}", below.expect("a build has a recipe").latest);
     Ok(0)

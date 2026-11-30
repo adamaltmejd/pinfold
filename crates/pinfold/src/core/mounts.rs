@@ -7,7 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::plan::{MountKind, Plan, guest_path};
-use super::profile::{Profile, Share};
+use super::profile::Profile;
 use crate::dirs;
 
 /// Reused by project admission, for the project root and each read-only
@@ -76,10 +76,6 @@ pub(crate) fn protected_paths(
                 paths.push(dir.join(file));
             }
             paths.push(dir);
-        }
-        // A copied share lives in the box's state dir, under the state root.
-        if let Some(Share::Directory(path)) = &profile.share {
-            paths.push(path.clone());
         }
     }
     paths

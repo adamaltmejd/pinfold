@@ -322,14 +322,10 @@ impl Claim {
                     Ok(_) => return Err(io::Error::other("fresh project name has existing state")),
                 }
             }
-        } else if let Some(old) = record(&self.name)? {
-            crate::core::runtime::runtime().down(&self.name)?;
-            if let Err(error) = remove_record(&self.name, &old.generation) {
-                if record(&self.name)?.is_some() {
-                    return Err(error);
-                }
-                eprintln!("pinfold: socket cleanup: {error}");
-            }
+        } else if record(&self.name)?.is_some() {
+            // A dead owner's claim stays until `clean`, `box prune` or
+            // `box down` retires it.
+            return Err(io::Error::other("the name has an unclean claim"));
         }
         if !fresh {
             absent_ok(fs::remove_dir_all(state_dir))?;
@@ -429,11 +425,6 @@ impl Claim {
             }
         }
         Ok(())
-    }
-
-    /// Proof of this claim's name lock, for orphan recovery.
-    pub(crate) fn name_lock(&self) -> &Flock<File> {
-        &self._lock
     }
 
     pub fn sockets(&self) -> &Sockets {

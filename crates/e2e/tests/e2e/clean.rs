@@ -83,7 +83,7 @@ fn cleanup_removes_only_pinfolds_garbage() {
     let fresh = env.root().join("fresh-state");
     fs::create_dir(&fresh).unwrap();
 
-    // Dead boxes are every root's to prune; hold them for this pass.
+    // Dead boxes are every root's to prune; hold them through `clean`.
     let hold = hold_maintenance();
     let listed = run(
         env.command()

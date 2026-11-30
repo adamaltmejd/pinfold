@@ -315,7 +315,7 @@ async fn locked_discovery(
         let deadline = Instant::now() + CONTROL;
         let discovery_root = root.to_path_buf();
         match control_work(signals, Some(deadline), move || {
-            Ok(discover(&discovery_root)?.0)
+            Ok(discover(&discovery_root, false)?.0)
         })
         .await
         {
@@ -328,9 +328,15 @@ async fn locked_discovery(
     }
 }
 
-/// Under launch ownership, retire dead claims before allowing a replacement.
-/// Also returns whether it removed an orphan box.
-fn discover(root: &Path) -> io::Result<(Option<Locator>, bool)> {
+/// Under launch ownership, find the live owner. A dead claim refuses a
+/// launch; `stop` (`resolve`) retires it. Also returns whether it removed
+/// an orphan box.
+fn discover(root: &Path, resolve: bool) -> io::Result<(Option<Locator>, bool)> {
+    let unclean = || {
+        io::Error::other(
+            "owner-unavailable: the project's last box ended uncleanly; `pinfold stop` or `pinfold clean` resolves it",
+        )
+    };
     let locator = read_locator(root)?;
     let claims = matching_claims(root)?;
     let mut live = Vec::new();
@@ -343,6 +349,13 @@ fn discover(root: &Path) -> io::Result<(Option<Locator>, bool)> {
         let Some(lock) = ownership::try_name_lock(&record.name)? else {
             return Err(unavailable());
         };
+        if !resolve {
+            // An owner that ended cleanly since the listing removed its record.
+            if ownership::record(&record.name)?.is_some_and(|r| r.generation == record.generation) {
+                return Err(unclean());
+            }
+            continue;
+        }
         // Strict targeted removal checks liveness and resumes durable retirement.
         removed |= clean::remove_orphan(runtime(), &record.name, Some(&record.generation), &lock)?;
     }
@@ -380,6 +393,9 @@ fn discover(root: &Path) -> io::Result<(Option<Locator>, bool)> {
                 return Err(io::ErrorKind::WouldBlock.into());
             };
             let record = ownership::record(&locator.name)?;
+            if record.is_some() && !resolve {
+                return Err(unclean());
+            }
             if record.as_ref().is_some_and(|r| {
                 locator
                     .generation
@@ -2063,7 +2079,7 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
                         }
                         let discovery_root = root.clone();
                         match control_work(&mut signals, Some(deadline), move || {
-                            discover(&discovery_root)
+                            discover(&discovery_root, true)
                         })
                         .await?
                         {

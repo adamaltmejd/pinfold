@@ -11,7 +11,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 use crate::core::clean;
 use crate::core::disk::Seeding;
 use crate::core::plan::{Disk, Env, Login, Mount, MountKind, Plan, Route, Values, valid_name};
-use crate::core::profile::{Profile, Seed, Share};
+use crate::core::profile::{Profile, Seed};
 use crate::core::runs::{self, Terminal};
 use crate::core::runtime::{self, BoxInfo, Child, Prepared, runtime};
 use crate::core::{ca, disk, login, ownership, proxy};
@@ -222,7 +222,7 @@ impl Box {
             login_destinations(plan).map_err(|error| refused(plan, RefusalReason::Spec, error))?;
         let directories = generated_directories(plan, &destinations);
 
-        // The profile's image, share and home seeds are the box's to apply;
+        // The profile's image and home seeds are the box's to apply;
         // the runtime sees the resolved plan. Resolving writes nothing; the
         // seeds wait until the name is claimed.
         let mut plan = plan.clone();
@@ -233,7 +233,7 @@ impl Box {
         });
         let layout_destinations = destinations.clone();
         let maintenance = expected_image.is_none() && !existing_only;
-        let (mut plan, profile) = startup_work(signals, &mut cancel_start, None, move || {
+        let mut plan = startup_work(signals, &mut cancel_start, None, move || {
             crate::core::mounts::prepare(&mut plan, profile.as_ref())
                 .map_err(|error| refused(&plan, RefusalReason::Spec, error.to_string()))?;
             let extra: Vec<&Path> = layout_destinations.iter().map(PathBuf::as_path).collect();
@@ -242,7 +242,7 @@ impl Box {
             if maintenance {
                 clean::maintain();
             }
-            Ok((plan, profile))
+            Ok(plan)
         })
         .await?;
 
@@ -356,6 +356,13 @@ impl Box {
             None => take_claim(&plan, signals, &mut cancel_start).await?,
         };
         if !prepared_early {
+            if ownership::record(&plan.name)?.is_some() {
+                return Err(refused(
+                    &plan,
+                    RefusalReason::NameInUse,
+                    "the box's last owner ended uncleanly; `pinfold box prune` or `pinfold clean` resolves it".to_string(),
+                ));
+            }
             claim
                 .prepare(&state_dir, false, Vec::new())
                 .map_err(|error| ownership_error(&plan, error))?;
@@ -380,7 +387,7 @@ impl Box {
         let mut control = claim.take_startup_control();
         let disk_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancel = disk_cancel.clone();
-        let (disk_plan, disk_directories) = (plan.clone(), directories.clone());
+        let disk_plan = plan.clone();
         let mut preparing_disks = tokio::task::spawn_blocking(move || {
             let result = crate::core::process::with_cancellation(worker_cancel.clone(), || {
                 disk::claim(
@@ -388,7 +395,6 @@ impl Box {
                     &mut claim,
                     &disk_plan,
                     existing_only,
-                    &disk_directories,
                     &worker_cancel,
                 )
             });
@@ -414,25 +420,16 @@ impl Box {
         let (mut claim, claimed) =
             prepared_disks.map_err(|_| io::Error::other("disk preparation worker failed"))?;
         claim.restore_startup_control(control);
-        // A formatter VM that may still run keeps the claim: dropped, it
-        // leaves its record.
-        let kept = matches!(&claimed, Err(Err(error)) if runtime::unconfirmed(error));
-        if kept {
+        if stopped.is_some() || claimed.is_err() {
+            // A formatter VM still holding an image it records keeps the claim.
             claim.starting();
+            let released = runtime::wait_released(&plan.name);
+            if let Err(error) = claim.finish(released.is_ok()).await {
+                crate::core::process::diagnostic(format_args!("startup cleanup: {error}"));
+            }
         }
         if let Some(stopped) = stopped {
-            let error = match claimed {
-                Ok(claimed) => {
-                    claim.retire()?;
-                    claimed.undo(runtime, &plan.name);
-                    stopped
-                }
-                // A formatter VZ never confirmed stopped is the failure.
-                Err(Err(error)) if kept => error.into(),
-                Err(_) => stopped,
-            };
-            claim.finish(!kept).await?;
-            return Err(error);
+            return Err(stopped);
         }
         let claimed = match claimed {
             Ok(claimed) => claimed,
@@ -458,9 +455,6 @@ impl Box {
             finishing: None,
         };
         let starting = async {
-            if let Some(share) = profile.as_ref().and_then(|profile| profile.share.as_ref()) {
-                share.materialize(&state_dir)?;
-            }
             runs::create(&run_id)?;
             let (observed, egress_log) = start(
                 &mut plan,
@@ -521,63 +515,35 @@ impl Box {
                 progress
                     .cancel
                     .store(true, std::sync::atomic::Ordering::Relaxed);
-                // A VM whose start or formatter stop VZ never confirmed may
-                // still run: the claim, state and disks stay for recovery,
-                // and a cancelled worker's such failure is the cleanup's.
-                let failed = matches!(&stop, Stop::Failed(error) if runtime::unconfirmed(error));
-                let mut unconfirmed = None;
-                if let Some(preparing) = progress.preparing.take()
-                    && let Ok(Err(Stop::Failed(error))) = preparing.await
-                    && runtime::unconfirmed(&error)
-                {
-                    unconfirmed = Some(error);
+                if let Some(preparing) = progress.preparing.take() {
+                    let _ = preparing.await;
                 }
-                if let Some(booting) = progress.booting.take() {
-                    match booting.await {
-                        Ok(Ok(child)) => progress.child = Some(child),
-                        Ok(Err(error)) if runtime::unconfirmed(&error) => unconfirmed = Some(error),
-                        _ => {}
-                    }
+                if let Some(booting) = progress.booting.take()
+                    && let Ok(Ok(child)) = booting.await
+                {
+                    progress.child = Some(child);
                 }
                 if let Some(finishing) = progress.finishing.take() {
                     let _ = finishing.await;
                 }
-                let ran = progress.child.is_some();
+                // A start leaves its writable disks unclean. Its claim is
+                // retired only once no VM of it holds an image.
                 let (removed, status) = match progress.child.take() {
                     Some(child) => {
                         let (removed, status) = child.abort(&plan.name).await;
-                        (removed, Some(status))
+                        (removed.map(drop), Some(status))
                     }
-                    None => match unconfirmed {
-                        Some(error) => (Err(error), None),
-                        None if failed => (Err(io::Error::other("unconfirmed")), None),
-                        None => (runtime.down(&plan.name).map(|()| false), None),
-                    },
+                    None => (runtime::wait_released(&plan.name), None),
                 };
                 let workers = stop_proxy(&mut progress.proxy);
-                let removed = removed
-                    .and_then(|synced| workers.map(|()| synced))
-                    .and_then(|synced| claim.retire().map(|()| synced));
-                if let Ok(synced) = removed {
-                    // Only a stop pinfold asked of a running box synced its
-                    // disks; a box that failed readiness ended, or may have,
-                    // on its own. Even then, a disk unclean before this `up`
-                    // stays so: an aborted start is no recovery.
-                    if ran && (matches!(stop, Stop::NotReady(_)) || !synced) {
-                        progress.claimed.marked.clear();
-                    }
-                    progress.claimed.undo(runtime, &plan.name);
-                }
-                let removed = removed.map(drop);
+                let removed = removed.and(workers);
                 if let Err(error) = runs::remove(&run_id) {
                     crate::core::process::diagnostic(format_args!("startup cleanup: {error}"));
                 }
                 if let Err(error) = claim.finish(removed.is_ok()).await {
                     crate::core::process::diagnostic(format_args!("startup cleanup: {error}"));
                 }
-                if !failed {
-                    removed?;
-                }
+                removed?;
                 return Err(match stop {
                     Stop::Signal => UpError::Signal,
                     Stop::Control => UpError::Control,
@@ -1068,15 +1034,8 @@ pub(crate) fn validate_project(
     let destinations = login_destinations(plan)?;
     let extra: Vec<&Path> = destinations.iter().map(PathBuf::as_path).collect();
     validate_generated(plan, &extra)?;
-    let mut resolved = plan.clone();
-    if let Some(share) = &profile.share {
-        resolved
-            .mounts
-            .push(profile_share(share, &plan.name).map_err(|error| error.to_string())?);
-    }
-    validate_generated(&resolved, &extra)?;
     if !profile.home.is_empty() {
-        home_disk(&resolved, Vec::new()).map_err(|error| error.to_string())?;
+        home_disk(plan, Vec::new()).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -1263,9 +1222,8 @@ fn issue_trust(plan: &mut Plan) -> io::Result<Option<ca::Issued>> {
     Ok(Some(issued))
 }
 
-/// Load the spec's profile and fold its image and `share/` mount into the
-/// plan without extracting files. Shared files and `$HOME` seeds wait until
-/// the name is claimed.
+/// Load the spec's profile and fold its image into the plan. `$HOME`
+/// seeds wait until the name is claimed.
 fn resolve_profile(plan: &mut Plan, supplied: Option<Profile>) -> io::Result<Option<Profile>> {
     let Some(name) = plan.profile.clone() else {
         return Ok(None);
@@ -1283,19 +1241,7 @@ fn resolve_profile(plan: &mut Plan, supplied: Option<Profile>) -> io::Result<Opt
         };
         plan.image = Some(recipe.image_ref());
     }
-    if let Some(share) = &profile.share {
-        plan.mounts.push(profile_share(share, &plan.name)?);
-    }
     Ok(Some(profile))
-}
-
-/// The read-only mount of a profile's share.
-fn profile_share(share: &Share, name: &str) -> io::Result<Mount> {
-    Ok(Mount {
-        host: share.path(name)?,
-        guest: PathBuf::from(super::profile::SHARE_GUEST),
-        kind: MountKind::Readonly,
-    })
 }
 
 /// A refusal carrying `plan`'s box name.

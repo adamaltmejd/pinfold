@@ -16,7 +16,7 @@ use crate::core::crossing::CrossingError;
 use crate::core::image::{ImageInfo, service};
 use crate::core::plan::{Disk, Egress, Env, Mount, MountKind, Plan};
 use crate::core::runtime::Runtime;
-use crate::core::{disk, image, sha256_hex};
+use crate::core::{disk, image};
 use crate::formatting::terminal_text;
 use crate::pi::context::Context;
 use crate::pi::state::{self, project_id};
@@ -327,7 +327,7 @@ pub(crate) fn outdated_images(
     };
     let mut chain = Vec::new();
     if let Some((_, bytes)) = &config.containerfile {
-        chain.push((Some(built.clone()), bytes.as_slice()));
+        chain.push((Some(built.clone()), image::recipe_hash(bytes, &[])));
     }
     for link in config.profile.links().into_iter().rev() {
         let Some(bytes) = &link.containerfile else {
@@ -340,7 +340,7 @@ pub(crate) fn outdated_images(
             // ancestor counts as outdated.
             service::resolve_image(&link.image_ref()).unwrap_or(None)
         };
-        chain.push((info, bytes.as_slice()));
+        chain.push((info, image::recipe_hash(bytes, &link.share)));
     }
     // From the root up: an image is outdated when its recipe changed, its
     // recorded base is not the current base image, or that base is outdated.
@@ -356,9 +356,7 @@ pub(crate) fn outdated_images(
             .get(clean::BASE_LABEL)
             .filter(|digest| !digest.is_empty())
             .map(String::as_str);
-        let reason = if info.labels.get(image::CONTAINERFILE_LABEL)
-            != Some(&sha256_hex(chain[index].1))
-        {
+        let reason = if info.labels.get(image::CONTAINERFILE_LABEL) != Some(&chain[index].1) {
             Some("has changed or unrecorded Containerfile inputs".to_string())
         } else if let Some((base, _)) = chain.get(index + 1) {
             let current = base.as_ref().map(|base| base.id.as_str());
@@ -434,9 +432,6 @@ pub(crate) fn check_folder_guests(config: &Config, root: &Path) -> io::Result<()
         state::guest_root(config.mount, root).to_path_buf(),
         PathBuf::from(state::HOME),
     ];
-    if config.profile.share.is_some() {
-        taken.push(PathBuf::from(crate::core::profile::SHARE_GUEST));
-    }
     for folder in &config.folders {
         if let Some(other) = taken
             .iter()

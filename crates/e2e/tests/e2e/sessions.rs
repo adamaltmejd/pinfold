@@ -8,8 +8,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use e2e::{
-    COMMAND, Client, Project, READER, TestEnv, default_image, first_on_path, hold_maintenance,
-    json_lines, op_calls, run, spawn, stand_in_op, tree,
+    COMMAND, Client, Project, READER, TestEnv, default_image, first_on_path, json_lines, op_calls,
+    run, spawn, stand_in_op, tree,
 };
 use serde_json::Value;
 
@@ -62,8 +62,7 @@ fn a_projects_sessions_share_one_box() {
     // in it or the config root. Control: a configured disk project's fetch
     // from that root passes admission and runs the pass, then fails for
     // want of a project disk; a fetch that succeeds needs a disk, and any
-    // command that makes one spends the pass first. Held, since a pass
-    // prunes host-wide.
+    // command that makes one spends the pass first.
     let fresh = env.root().join("fresh-state");
     fs::create_dir(&fresh).unwrap();
     let fetch_fresh = |project: &Project| {
@@ -87,7 +86,6 @@ fn a_projects_sessions_share_one_box() {
     )
     .unwrap();
     {
-        let _hold = hold_maintenance();
         let config = tree(env.config_home());
         let fetched = fetch_fresh(&project);
         assert_eq!(fetched.code, 128, "{fetched:?}");
