@@ -6,6 +6,8 @@ pub(crate) mod exec_transport;
 pub mod firecracker;
 pub(crate) mod sockets;
 pub(crate) mod terminal;
+#[cfg(target_os = "macos")]
+pub(crate) mod vz;
 
 use crate::core::process::CommandGuard;
 
@@ -42,8 +44,8 @@ pub struct Prepared(Option<PathBuf>);
 
 /// The slow, cancellable part of a start, run on a blocking thread before
 /// [`start`]: on Linux the VMM's install, the root and init disks and the
-/// mounts' images; on Apple the CA bundle. `image_id` is the image `up`
-/// resolved and leased.
+/// mounts' images; on Apple the `/tmp` template and the CA bundle.
+/// `image_id` is the image `up` resolved and leased.
 pub fn prepare(
     plan: &Plan,
     state_dir: &Path,
@@ -61,6 +63,8 @@ pub fn prepare(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (sockets, generated);
+        // Each start's `/tmp` is a clone of this, once boxes run on VZ.
+        vz::formatter::tmp_template(Some(cancel))?;
         let bundle = plan
             .trust
             .as_deref()
@@ -327,6 +331,90 @@ pub trait Runtime: Sync {
 
     /// The box runtime's version.
     fn version(&self) -> io::Result<String>;
+}
+
+/// The `/tmp` scratch image's size (Always applied).
+pub(crate) const TMP_BYTES: u64 = 64 << 30;
+
+/// `mkfs.ext4`'s options for a `/tmp` image, before its device. No journal:
+/// the contents go with the box, and one would allocate on every start.
+pub(crate) const TMP_MKFS_OPTIONS: [&str; 6] = ["-q", "-F", "-m", "0", "-O", "^has_journal"];
+
+/// `mkfs.ext4`'s options for a new disk, its root the user's, before its
+/// device. Inode tables and the journal initialize lazily, so the image
+/// stays sparse.
+pub(crate) fn disk_mkfs_options() -> Vec<String> {
+    let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid());
+    ["-q", "-F", "-m", "0", "-E"]
+        .map(String::from)
+        .into_iter()
+        .chain([format!(
+            "lazy_itable_init=1,lazy_journal_init=1,root_owner={uid}:{gid}"
+        )])
+        .collect()
+}
+
+/// `$XDG_STATE_HOME/pinfold/disks`.
+fn disks_dir() -> io::Result<PathBuf> {
+    Ok(crate::dirs::state_dir()?.join("disks"))
+}
+
+pub(crate) fn disk_path(name: &str) -> io::Result<PathBuf> {
+    Ok(disks_dir()?.join(format!("{name}.ext4")))
+}
+
+/// Every disk image in this state root.
+fn list_disk_images() -> io::Result<Vec<DiskInfo>> {
+    use std::os::unix::fs::MetadataExt;
+    let mut disks = Vec::new();
+    for entry in crate::dirs::entries(&disks_dir()?)? {
+        let path = entry.path();
+        let Some(name) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".ext4"))
+        else {
+            continue;
+        };
+        let metadata = entry.metadata()?;
+        disks.push(DiskInfo {
+            name: name.to_string(),
+            size: metadata.len(),
+            allocated: metadata.blocks() * 512,
+        });
+    }
+    Ok(disks)
+}
+
+/// A new sparse image of `bytes`, mode 0600, that `format` makes ext4. The
+/// image is closed before `format` runs, and removed if it fails.
+fn create_disk_image(
+    name: &str,
+    bytes: u64,
+    format: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = disk_path(name)?;
+    std::fs::create_dir_all(path.parent().expect("a disk path has a directory"))?;
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?
+        .set_len(bytes)
+        .and_then(|()| format(&path));
+    if made.is_err() {
+        let _ = std::fs::remove_file(&path);
+    }
+    made
+}
+
+fn remove_disk_image(name: &str) -> io::Result<()> {
+    crate::core::absent_ok(std::fs::remove_file(disk_path(name)?))
+}
+
+fn sync_disk_image(name: &str) -> io::Result<()> {
+    std::fs::File::open(disk_path(name)?)?.sync_all()
 }
 
 /// The box's environment in order, a later entry winning: the spec's, a

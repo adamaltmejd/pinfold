@@ -119,6 +119,7 @@ pub fn run(args: &[String]) -> ! {
         Some("rex-server") => exit_with("rex-server", Err(rex_server())),
         Some("bundle") => exit_with("bundle", bundle()),
         Some("boot") => firecracker::boot(),
+        Some("format") => firecracker::format(),
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         Some("builder") => super::builder::boot(),
         _ => {}

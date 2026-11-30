@@ -8,9 +8,8 @@ mod vsock;
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitStatus;
 
 use nix::fcntl::FlockArg;
@@ -23,7 +22,6 @@ use crate::core::plan::Plan;
 use crate::core::runtime::{
     BoxInfo, BoxStat, DiskInfo, ExecContext, MemoryStat, PidsStat, Runtime, output,
 };
-use crate::dirs;
 
 /// The host's absolute deadline for the guest's UNMOUNT answer.
 pub(crate) const UNMOUNT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -198,54 +196,17 @@ impl Runtime for Firecracker {
     }
 
     fn list_disks(&self) -> io::Result<Vec<DiskInfo>> {
-        let dir = disks_dir()?;
-        let mut disks = Vec::new();
-        for entry in dirs::entries(&dir)? {
-            let path = entry.path();
-            let Some(name) = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_suffix(".ext4"))
-            else {
-                continue;
-            };
-            let metadata = entry.metadata()?;
-            disks.push(DiskInfo {
-                name: name.to_string(),
-                size: metadata.len(),
-                allocated: metadata.blocks() * 512,
-            });
-        }
-        Ok(disks)
+        super::list_disk_images()
     }
 
-    /// A sparse ext4 image, mode 0600, its root the user's.
     fn create_disk(&self, name: &str, bytes: u64) -> io::Result<()> {
-        let path = disk_path(name)?;
-        fs::create_dir_all(path.parent().expect("a disk path has a directory"))?;
-        let file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?;
-        let made = file.set_len(bytes).and_then(|()| {
-            let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid());
-            output(&[
-                &preflight::mkfs_ext4()?.to_string_lossy(),
-                "-q",
-                "-F",
-                "-m",
-                "0",
-                "-E",
-                &format!("lazy_itable_init=1,lazy_journal_init=1,root_owner={uid}:{gid}"),
-                &path.to_string_lossy(),
-            ])
-        });
-        if let Err(error) = made {
-            let _ = fs::remove_file(&path);
-            return Err(error);
-        }
-        Ok(())
+        super::create_disk_image(name, bytes, |path| {
+            let mkfs = preflight::mkfs_ext4()?;
+            let mut argv = vec![mkfs.to_string_lossy().into_owned()];
+            argv.extend(super::disk_mkfs_options());
+            argv.push(path.to_string_lossy().into_owned());
+            output(&argv.iter().map(String::as_str).collect::<Vec<_>>()).map(drop)
+        })
     }
 
     // create_disk sets root_owner while formatting the image.
@@ -263,13 +224,13 @@ impl Runtime for Firecracker {
     }
 
     fn remove_disk(&self, name: &str) -> io::Result<()> {
-        crate::core::absent_ok(fs::remove_file(disk_path(name)?))
+        super::remove_disk_image(name)
     }
 
     /// Firecracker's default cache ignores guest flushes, but each guest
     /// write it completed is already in the image file.
     fn sync_disk(&self, name: &str) -> io::Result<()> {
-        fs::File::open(disk_path(name)?)?.sync_all()
+        super::sync_disk_image(name)
     }
 
     fn describe(&self) -> &'static str {
@@ -285,15 +246,6 @@ impl Runtime for Firecracker {
 /// runtime client would report: `exited` names 137 for a SIGKILLed VMM.
 fn exit_status(code: i32) -> ExitStatus {
     std::os::unix::process::ExitStatusExt::from_raw((code & 0xff) << 8)
-}
-
-/// `$XDG_STATE_HOME/pinfold/disks`.
-fn disks_dir() -> io::Result<PathBuf> {
-    Ok(dirs::state_dir()?.join("disks"))
-}
-
-fn disk_path(name: &str) -> io::Result<PathBuf> {
-    Ok(disks_dir()?.join(format!("{name}.ext4")))
 }
 
 /// Whether the claim's VMM runs. Each VMM holds every image it writes

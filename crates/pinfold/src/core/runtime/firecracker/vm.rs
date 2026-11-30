@@ -33,8 +33,6 @@ const GUEST_CID: u32 = 3;
 /// The VM size when the spec names none, Apple's defaults.
 const DEFAULT_VCPUS: u32 = 4;
 const DEFAULT_MIB: u64 = 1024;
-/// The `/tmp` scratch image's size (Always applied).
-const TMP_BYTES: u64 = 64 << 30;
 
 /// The VM's memory for a validated spec `memory`.
 pub fn memory_mib(memory: Option<&str>) -> u64 {
@@ -127,8 +125,7 @@ pub(crate) fn tmp_image(state_dir: &Path) -> PathBuf {
     state_dir.join("tmp.ext4")
 }
 
-/// Make a new, empty, sparse ext4 image at `disk`, mode 0600. No journal:
-/// the contents go with the box, and one would allocate on every start.
+/// Make a new, empty, sparse ext4 image at `disk`, mode 0600.
 fn scratch_image(disk: &Path) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     fs::OpenOptions::new()
@@ -137,18 +134,13 @@ fn scratch_image(disk: &Path) -> io::Result<()> {
         .truncate(true)
         .mode(0o600)
         .open(disk)?
-        .set_len(TMP_BYTES)?;
-    output(&[
-        &super::preflight::mkfs_ext4()?.to_string_lossy(),
-        "-q",
-        "-F",
-        "-m",
-        "0",
-        "-O",
-        "^has_journal",
-        &disk.to_string_lossy(),
-    ])
-    .map(drop)
+        .set_len(crate::core::runtime::TMP_BYTES)?;
+    let mkfs = super::preflight::mkfs_ext4()?;
+    let (mkfs, disk) = (mkfs.to_string_lossy(), disk.to_string_lossy());
+    let mut argv = vec![&*mkfs];
+    argv.extend(crate::core::runtime::TMP_MKFS_OPTIONS);
+    argv.push(&disk);
+    output(&argv).map(drop)
 }
 
 /// Copy the host directory `host` into a new read-only ext4 image at
@@ -237,7 +229,7 @@ impl Vm {
         let mut drives: Vec<(PathBuf, bool)> = Vec::new();
         let mut attachments = Vec::new();
         for disk in &plan.disks {
-            drives.push((super::disk_path(&disk.name)?, !disk.readonly));
+            drives.push((crate::core::runtime::disk_path(&disk.name)?, !disk.readonly));
             let fresh = !disk.readonly && disk::unfilled(&disk.name)?;
             attachments.push((
                 crate::core::plan::guest_path(&disk.guest),

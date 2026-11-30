@@ -746,8 +746,9 @@ run ...` (or `events`); it may never have existed or have been removed
   1G when the box spec omits them (a project box's spec always names
   both, from Configuration); no swap; the image's `Env` as defaults under
   the spec's `env`; an empty `/etc/resolv.conf`; a memory balloon
-  (Memory). Firecracker adds its own seccomp filters. The box owner runs
-  it as the user in the VMM jail with a parent-death signal.
+  (Memory); on macOS, an entropy device, as every VZ VM has.
+  Firecracker adds its own seccomp filters. The box owner runs it as the
+  user in the VMM jail with a parent-death signal.
 - The VM ends with its owner: on Linux by that signal, on macOS because
   Apple's service stops a VM whose client has died (Transport).
 - In the guest, PID 1 sets `no_new_privs` on itself first and
@@ -1402,7 +1403,8 @@ with no workload. It has no network device, no proxy and no egress, and
 the converter's teardown. It boots this binary's init as an initramfs.
 Its attachments are exactly the builder root read-only and one new
 empty disk, its only writable attachment, which it formats; that disk
-may be an agent disk. A host tree reaches it only as an image
+may be an agent disk. Its entropy device is a device, not an
+attachment. A host tree reaches it only as an image
 preparation input (the builder's context and selected bases, the
 converter's OCI layout), and only as a tar stream over a vsock
 connection the owner opens; no host bind or virtio-fs input attaches.

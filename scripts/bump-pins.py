@@ -264,11 +264,16 @@ def repin_firecracker(texts, cutoff):
     and the guest config pins it implies. The release must already exist: the
     guest-kernel workflow publishes it, never this script."""
     vmm = tomllib.loads(texts[VMM])
-    firecracker, kernel = vmm["asset"]
+    # Firecracker first, then the guest kernel for each os-arch: Linux's
+    # vmlinux and macOS's arm64 Image, from the same release.
+    firecracker, *kernels = vmm["asset"]
     current_firecracker, current_kernel = vmm["version"].split("+")
     pinned = re.search(r"^KERNEL=(\S+)$", texts[KERNEL], re.MULTILINE)[1]
     if pinned != current_kernel:
         raise ValueError(f"vmm.toml's kernel {current_kernel} is not KERNEL={pinned}")
+    names = sorted(kernel["url"].rsplit("/", 1)[1] for kernel in kernels)
+    if names != [f"Image-{pinned}", f"vmlinux-{pinned}"]:
+        raise ValueError(f"vmm.toml's guest kernels are {names}")
     update = github([firecracker["url"]], cutoff)
     if update is None:
         return
@@ -278,7 +283,6 @@ def repin_firecracker(texts, cutoff):
         print(f"firecracker {current}: {target} is not yet eligible")
         return
     tag = f"guest-kernel-{pinned}-firecracker-v{target}"
-    name = f"vmlinux-{pinned}"
     try:
         release = json.loads(
             fetch(
@@ -292,15 +296,19 @@ def repin_firecracker(texts, cutoff):
         print(f"firecracker {current}: {target} awaits the guest kernel release {tag}")
         return
     assets = {asset["name"]: asset for asset in release.get("assets", [])}
-    if name not in assets:
-        raise ValueError(f"{tag}: no {name}")
-    kernel_url, digest = (
-        assets[name]["browser_download_url"],
-        assets[name].get("digest"),
-    )
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest or ""):
-        raise ValueError(f"{kernel_url}: no publisher SHA-256")
-    kernel_sha = verified(kernel_url, "sha256", bytes.fromhex(digest[7:]))
+    moves = []
+    for kernel in kernels:
+        name = kernel["url"].rsplit("/", 1)[1]
+        if name not in assets:
+            raise ValueError(f"{tag}: no {name}")
+        kernel_url, digest = (
+            assets[name]["browser_download_url"],
+            assets[name].get("digest"),
+        )
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest or ""):
+            raise ValueError(f"{kernel_url}: no publisher SHA-256")
+        kernel_sha = verified(kernel_url, "sha256", bytes.fromhex(digest[7:]))
+        moves += [(kernel["url"], kernel_url), (kernel["sha256"], kernel_sha)]
     [(url, sha)] = rows
     for arch in ["x86_64", "aarch64"]:
         config = fetch(
@@ -317,8 +325,7 @@ def repin_firecracker(texts, cutoff):
     for old, new in [
         (firecracker["url"], url),
         (firecracker["sha256"], sha),
-        (kernel["url"], kernel_url),
-        (kernel["sha256"], kernel_sha),
+        *moves,
         (f'version = "{current_firecracker}+', f'version = "{target}+'),
     ]:
         texts[VMM] = replace(texts[VMM], old, new)

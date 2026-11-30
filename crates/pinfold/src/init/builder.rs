@@ -24,7 +24,6 @@ const PROXY: &str = "http://127.0.0.1:3128";
 const SOCKET: &str = "unix:///run/buildkit/buildkitd.sock";
 const LOG_BYTES: usize = 64 * 1024;
 const JSON_BYTES: u64 = 1024 * 1024;
-const CAPABILITIES: u64 = 0xa82425fb;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -80,7 +79,7 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
     if relay == (job.phase == Phase::Convert) {
         return Err(io::Error::other("invalid builder egress role"));
     }
-    capabilities()?;
+    firecracker::image_job_capabilities()?;
     if relay {
         let relay = std::net::TcpListener::bind(super::pid1::RELAY_LISTEN)?;
         super::pid1::serve_relay(relay, || {
@@ -216,15 +215,6 @@ fn last_log_bytes(mut text: String) -> String {
     let start = text.ceil_char_boundary(text.len().saturating_sub(LOG_BYTES));
     text.drain(..start);
     text
-}
-
-fn capabilities() -> io::Result<()> {
-    // This role intentionally retains mount privileges. Agent work still uses
-    // the separate entry point's empty bounding set.
-    firecracker::drop_bounding(CAPABILITIES)?;
-    firecracker::clear_ambient()?;
-    nix::sys::prctl::set_no_new_privs()?;
-    firecracker::capset(CAPABILITIES)
 }
 
 fn command(program: &str, proxy: bool) -> Command {

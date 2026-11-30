@@ -101,6 +101,23 @@ jobs:
           cp target/aarch64-apple-darwin/release/pinfold \
             "dist/pinfold-${{ needs.version.outputs.version }}-aarch64-apple-darwin"
 
+      # VZ refuses an executable without the virtualization entitlement.
+      # The release job checksums what this uploads.
+      - name: Sign
+        env:
+          BINARY: dist/pinfold-${{ needs.version.outputs.version }}-aarch64-apple-darwin
+        run: |
+          scripts/sign.sh "$BINARY"
+          codesign --verify --strict "$BINARY"
+          entitlements="$(codesign -d --entitlements - "$BINARY")"
+          case "$entitlements" in
+            *com.apple.security.virtualization*) ;;
+            *)
+              echo "$BINARY lacks the virtualization entitlement" >&2
+              exit 1
+              ;;
+          esac
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aarch64-apple-darwin
