@@ -644,7 +644,6 @@ pub(crate) fn drain<R: Read>(
 
 /// Wait for `child` until `deadline` or cancellation; on either, kill and
 /// reap it.
-#[cfg(target_os = "linux")]
 pub(crate) fn wait_child(
     mut child: Child,
     deadline: Instant,
