@@ -3,7 +3,6 @@
 //! and the box spec. Nothing here imports pinfold.
 
 use std::fs;
-use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::panic::{self, AssertUnwindSafe};
@@ -258,9 +257,8 @@ pub fn hold_maintenance() -> MutexGuard<'static, ()> {
 
 /// One test's throwaway config and state roots, removed on drop unless a
 /// box failed to end cleanly. The cache root is the suite run's own (see
-/// [`suite_cache`]) unless the test asks for its own. Every disk in its
-/// state root, whose pathname no earlier run used, is removed by name on
-/// drop, after the test's boxes, which are declared after it.
+/// [`suite_cache`]) unless the test asks for its own. Declare it
+/// before the test's boxes, which drop first.
 pub struct TestEnv {
     root: PathBuf,
     roots: Roots,
@@ -271,22 +269,15 @@ impl TestEnv {
         TestEnv::with_cache(test, Some(suite_cache()))
     }
 
-    /// A test with a cache root of its own, inside its directory. On Linux
-    /// that is its own builder and image store: its builds neither wait
-    /// for nor are cleaned with the suite's, and they start cold.
+    /// A test with a cache root of its own, inside its directory: its own
+    /// builder and image store, so its builds neither wait for nor are
+    /// cleaned with the suite's, and they start cold.
     pub fn own_cache(test: &str) -> TestEnv {
         TestEnv::with_cache(test, None)
     }
 
     fn with_cache(test: &str, cache: Option<&Path>) -> TestEnv {
-        // A random component, so the root's pathname never recurs: on macOS
-        // a state root's disks are keyed by it, and teardown removes every
-        // disk under the key.
-        let token = RandomState::new().build_hasher().finish();
-        let root = temp().join(format!(
-            "pinfold-e2e-{}-{token:016x}-{test}",
-            std::process::id()
-        ));
+        let root = temp().join(format!("pinfold-e2e-{}-{test}", std::process::id()));
         let roots = Roots {
             config: root.join("config"),
             state: root.join("state"),
@@ -409,31 +400,6 @@ impl TestEnv {
     }
 }
 
-/// Remove every disk in `roots`' state root by name.
-fn remove_disks(roots: &Roots) -> Result<(), String> {
-    let command = |args: &[&str]| {
-        let mut command = roots.command();
-        command.current_dir(&roots.state).args(["disk"]).args(args);
-        run(&mut command, COMMAND)
-    };
-    let listed = command(&["list", "--json"]);
-    if listed.code != 0 {
-        return Err(format!("disk list: {listed:?}"));
-    }
-    let mut failed = Vec::new();
-    for disk in json_lines(&listed.stdout) {
-        let name = disk["name"].as_str().unwrap_or_default();
-        let removed = command(&["rm", name, "--json"]);
-        if removed.code != 0 {
-            failed.push(format!("disk rm {name}: {removed:?}"));
-        }
-    }
-    match failed.is_empty() {
-        true => Ok(()),
-        false => Err(failed.join("; ")),
-    }
-}
-
 /// Run `work` on its own thread, so a panic or a deadline in it never
 /// panics a Drop.
 pub fn in_drop(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
@@ -447,11 +413,6 @@ pub fn in_drop(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Re
 
 impl Drop for TestEnv {
     fn drop(&mut self) {
-        let roots = self.roots.clone();
-        if let Err(error) = in_drop(move || remove_disks(&roots)) {
-            eprintln!("e2e: DISKS LEFT in {}: {error}", self.root.display());
-            self.roots.keep.store(true, Ordering::SeqCst);
-        }
         if self.roots.keep.load(Ordering::SeqCst) {
             eprintln!("e2e: kept {} for recovery", self.root.display());
         } else {
@@ -836,7 +797,7 @@ fn temp() -> PathBuf {
 }
 
 /// One cache root for the whole suite run, so the pinned VMM, kernel and
-/// (on Linux) the default image are fetched and built once. It lives with
+/// the default image are fetched and built once. It lives with
 /// the runner's temp files and is reused by later runs.
 fn suite_cache() -> &'static Path {
     static CACHE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
@@ -1079,12 +1040,8 @@ impl Below {
     /// Wait, bounded, until each process has exited: gone from /proc, or a
     /// zombie no one has reaped yet.
     pub fn wait_gone(&self) {
-        let deadline = Instant::now() + COMMAND;
         for (pid, _) in &self.0 {
-            while !exited(*pid) {
-                assert!(Instant::now() < deadline, "{pid} did not exit");
-                thread::sleep(Duration::from_millis(10));
-            }
+            wait_exited(*pid);
         }
     }
 }
