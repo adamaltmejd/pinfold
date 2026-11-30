@@ -802,15 +802,16 @@ Builder, converter and formatter VMs carry none.
   reporting's status or a fault in it is reported.
 - **macOS:** VZ's traditional balloon, which has no reporting. The box
   owner runs a controller that sets its target:
-  - It acts only under host memory pressure. It polls
-    `kern.memorystatus_vm_pressure_level` each second; the dispatch
-    memory-pressure source only wakes it.
-  - PID 1 streams MemAvailable and PSI to the owner over the box's
-    vsock, on a connection the owner opens (Transport). The owner's heartbeat
-    on it carries nothing init uses. The guest boots with `psi=1`.
+  - It acts only under host memory pressure. It reads
+    `kern.memorystatus_vm_pressure_level` at each guest sample.
+  - PID 1 streams MemAvailable, the balloon's size and memory PSI to the
+    owner each second over the box's vsock, on a connection the owner
+    opens (Transport). The owner's heartbeat on it carries nothing init
+    uses. The guest boots with `psi=1`.
   - On warn or critical, the target becomes the guest's use plus a
     margin, applied only after the memory the guest freed has been idle
-    for a few seconds.
+    for a few seconds. The guest's use is `memory` less MemAvailable
+    and the balloon.
   - It skips a guest under its own memory pressure, and sets the target
     again after any deflate.
   - On a sustained return to normal it relaxes the margin. It does not
