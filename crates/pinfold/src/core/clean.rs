@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nix::fcntl::Flock;
 
-use crate::core::image::{ImageInfo, service};
+use crate::core::image::{self, ImageInfo};
 use crate::core::runtime::sockets::Sockets;
 use crate::core::runtime::{BoxInfo, Runtime};
 use crate::core::{artifacts, ownership, runs};
@@ -351,7 +351,7 @@ pub fn path_bytes(path: &Path) -> u64 {
 /// retention's one in-use rule. A failing source is reported and the rest
 /// continue.
 pub fn keep_two_images(only: Option<(Option<&str>, &str)>) -> io::Result<()> {
-    let images = service::list_images()?;
+    let images = image::list_images()?;
     let in_use = in_use_images()?;
     let mut references = reference_counts(&images);
     let mut sources: BTreeSet<(Option<&'static str>, String)> = BTreeSet::new();
@@ -467,7 +467,7 @@ fn keep_two_images_from(
             failures.push(format!("{reference}: in use"));
             continue;
         }
-        if let Err(error) = service::remove_image(&reference) {
+        if let Err(error) = image::remove_image(&reference) {
             // Every removal carries its reference in the runtime's error;
             // join them into the one line the caller prints.
             failures.push(error.to_string());
@@ -494,7 +494,7 @@ pub struct Removed {
 /// while a listed box uses it. Return the ids untagged and whose last tag
 /// stayed. Another name's tags on a shared image stay.
 pub fn remove_images(source: &str) -> io::Result<Removed> {
-    let listing = service::list_images()?;
+    let listing = image::list_images()?;
     let in_use = in_use_images()?;
     // Every reference the store lists, so an image's last tag counts
     // another name's and another source's, not only this source's. Two
@@ -508,7 +508,7 @@ pub fn remove_images(source: &str) -> io::Result<Removed> {
             kept.insert(image.id.clone());
             continue;
         }
-        service::remove_image(&image.reference)?;
+        image::remove_image(&image.reference)?;
         *count -= 1;
         untagged.insert(image.id.clone());
     }

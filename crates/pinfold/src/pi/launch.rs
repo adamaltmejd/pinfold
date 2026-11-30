@@ -13,7 +13,7 @@ use crate::config::{Config, ProjectMount};
 use crate::core::r#box::{Box, RefusalReason, Shutdown, Signals, UpError};
 use crate::core::clean;
 use crate::core::crossing::CrossingError;
-use crate::core::image::{ImageInfo, service};
+use crate::core::image::ImageInfo;
 use crate::core::plan::{Disk, Egress, Env, Mount, MountKind, Plan};
 use crate::core::runtime::Runtime;
 use crate::core::{disk, image};
@@ -248,7 +248,7 @@ impl std::fmt::Display for MissingManagedImage {
 impl std::error::Error for MissingManagedImage {}
 
 pub(crate) fn image_warnings(config: &Config, image: &str) -> io::Result<Vec<String>> {
-    outdated_images(config, image, service::resolve_image(image)?.as_ref())
+    outdated_images(config, image, image::resolve_image(image)?.as_ref())
         .map(|found| found.warnings())
 }
 
@@ -338,7 +338,7 @@ pub(crate) fn outdated_images(
         } else {
             // A freshness hint never refuses a launch: an unreadable
             // ancestor counts as outdated.
-            service::resolve_image(&link.image_ref()).unwrap_or(None)
+            image::resolve_image(&link.image_ref()).unwrap_or(None)
         };
         chain.push((info, image::recipe_hash(bytes, &link.share)));
     }

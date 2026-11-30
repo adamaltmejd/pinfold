@@ -12,10 +12,11 @@ use crate::core::clean;
 use crate::core::plan;
 use crate::core::profile;
 pub(crate) mod preparation;
-pub(crate) mod service;
 
 use crate::dirs;
-pub use service::{BuildRequest, ImageInfo};
+pub use preparation::{
+    build_cache_bytes, list_images, purge_build_cache, remove_image, resolve_image,
+};
 
 /// The recipe a managed image was built from ([`recipe_hash`]).
 pub const CONTAINERFILE_LABEL: &str = "dev.pinfold.containerfile-sha256";
@@ -129,7 +130,7 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
     let build_arg = matches!(&build.context, Context::Alone { .. })
         .then(|| ("PINFOLD_AGENT_RESOLVE".to_string(), id.clone()));
     let request = |context: &Path, containerfile: &Path| {
-        service::build(BuildRequest {
+        preparation::build(BuildRequest {
             context: context.to_path_buf(),
             containerfile: containerfile.to_path_buf(),
             tags: vec![latest.clone(), reference.clone()],
@@ -168,7 +169,7 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
         eprintln!("pinfold: maintenance: {error}");
     }
     // A runtime that cannot answer does not fail a build that succeeded.
-    let id = service::resolve_image(&reference)
+    let id = resolve_image(&reference)
         .ok()
         .flatten()
         .map(|image| image.id);
@@ -249,4 +250,35 @@ pub(crate) fn check_build_allow(hosts: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// One image the runtime knows about.
+#[derive(Debug, Clone)]
+pub struct ImageInfo {
+    /// The image's content digest; references to one image share it.
+    pub id: String,
+    /// A reference that names the image, for removal.
+    pub reference: String,
+    /// The labels recorded on the image.
+    pub labels: BTreeMap<String, String>,
+}
+
+/// One image build: a context, a Containerfile, the names to tag the result
+/// with, and the labels to record on it.
+pub struct BuildRequest {
+    /// The build context.
+    pub context: PathBuf,
+    /// The Containerfile, inside the context or not.
+    pub containerfile: PathBuf,
+    /// The image names to tag the built image with.
+    pub tags: Vec<String>,
+    /// Labels to put on the image, for Maintenance to find it by.
+    pub labels: BTreeMap<String, String>,
+    /// Whether the runtime may reuse its layer cache. Without it every step
+    /// reruns.
+    pub cache: bool,
+    /// Additional explicit build-egress hosts; independent of agent egress.
+    pub allow: Vec<String>,
+    /// One managed-build argument; absent for caller builds.
+    pub build_arg: Option<(String, String)>,
 }
