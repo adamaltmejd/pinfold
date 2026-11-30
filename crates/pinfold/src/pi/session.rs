@@ -33,7 +33,7 @@ use crate::pi::{launch, rex, state};
 
 const CONTROL: Duration = Duration::from_secs(10);
 
-fn ended_line(reason: &str, generation: &str) -> String {
+pub(crate) fn ended_line(reason: &str, generation: &str) -> String {
     format!(
         "{} ({generation}); pinfold box inspect {generation}",
         terminal_text(reason)
@@ -2419,7 +2419,6 @@ pub(crate) async fn borrow(root: &Path, signals: &mut Signals) -> io::Result<Cro
             }
             None
         };
-        launch::require_repo(root)?;
         return Ok(CrossingLease {
             _maintenance: maintenance,
             launch: Some(launch),
