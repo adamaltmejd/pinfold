@@ -129,9 +129,9 @@ fn run(
         if let Some((kind, payload)) = reader.read(&mut boot)? {
             return match kind {
                 CLEAN if payload.is_empty() => Ok(()),
-                FAILED => Err(io::Error::other(
-                    String::from_utf8_lossy(&payload).into_owned(),
-                )),
+                FAILED => Err(io::Error::other(crate::formatting::terminal_text(
+                    &String::from_utf8_lossy(&payload),
+                ))),
                 _ => Err(io::Error::other(format!(
                     "the guest answered with frame {kind}"
                 ))),

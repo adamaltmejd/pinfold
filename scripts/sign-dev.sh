@@ -1,6 +1,8 @@
 #!/bin/sh
 # Ad-hoc sign a macOS pinfold build with the virtualization entitlement, in
-# place. Releases are signed by the release workflow instead.
+# place. Cargo relinks its output on every build, even one that compiles
+# nothing, so sign after each build. Releases are signed by the release
+# workflow instead.
 set -eu
 
 entitlements="$(dirname "$0")/../crates/pinfold/pinfold.entitlements"
