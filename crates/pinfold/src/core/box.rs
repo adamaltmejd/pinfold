@@ -361,6 +361,21 @@ impl Box {
                 .prepare(&state_dir, false, Vec::new())
                 .map_err(|error| ownership_error(&plan, error))?;
         }
+        let run_id = claim.generation().to_string();
+        plan.labels
+            .insert(ownership::GENERATION_LABEL.to_string(), run_id.clone());
+        // The inventory is this record. Its labels are the box's and under
+        // them the image's. It is published before any disk is made, so a
+        // failed write leaves nothing to roll back.
+        let mut labels = identity.labels.clone();
+        labels.extend(plan.labels.clone());
+        claim.describe(ownership::Described {
+            labels,
+            image_id: identity.id.clone(),
+            image_ref: image.clone(),
+            created: crate::core::rfc3339(crate::core::now() as i64),
+            memory: plan.memory.clone(),
+        })?;
         // Disk refusals come after the name claim; returning drops the
         // claim, which removes its record and state.
         let mut control = claim.take_startup_control();
@@ -425,26 +440,6 @@ impl Box {
             Err(Ok((reason, detail))) => return Err(refused(&plan, reason, detail)),
             Err(Err(error)) => return Err(error.into()),
         };
-        let run_id = claim.generation().to_string();
-        plan.labels
-            .insert(ownership::GENERATION_LABEL.to_string(), run_id.clone());
-        // The inventory is this record. Its labels are the box's and under
-        // them the image's.
-        let mut labels = identity.labels.clone();
-        labels.extend(plan.labels.clone());
-        let described = claim.describe(ownership::Described {
-            labels,
-            image_id: identity.id.clone(),
-            image_ref: image.clone(),
-            created: crate::core::rfc3339(crate::core::now() as i64),
-            memory: plan.memory.clone(),
-        });
-        if let Err(error) = described {
-            claim.retire()?;
-            claimed.undo(runtime, &plan.name);
-            claim.finish(true).await?;
-            return Err(error.into());
-        }
 
         // Dropping a start part-way tears nothing down, so a signal ends it
         // here and `child` says what to remove.

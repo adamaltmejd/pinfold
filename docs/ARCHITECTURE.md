@@ -1409,8 +1409,8 @@ attachment. A host tree reaches it only as an image
 preparation input (the builder's context and selected bases, the
 converter's OCI layout), and only as a tar stream over a vsock
 connection the owner opens; no host bind or virtio-fs input attaches.
-For such an input init formats the disk, mounts it and unpacks the
-stream onto it, then syncs and unmounts it before its terminal frame. With no workload, its output is
+Init formats the disk, mounts it, removes the empty `lost+found`, unpacks
+such an input's stream onto it, then syncs and unmounts it before its terminal frame. With no workload, its output is
 exempt from the ban on reading a guest-writable disk, and from nothing
 else: the host never mounts it. On both platforms only the host writes
 the builder's selected-bases backing; on macOS it copies the formatter's
