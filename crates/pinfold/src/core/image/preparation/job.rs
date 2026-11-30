@@ -240,27 +240,38 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let cancel = Arc::new(AtomicBool::new(false));
-    let name = super::cache_name()?;
-    let mut claim = tokio::select! {
+    let (name, cache) = super::cache()?;
+    let claim = tokio::select! {
         result = Claim::take(&name) => result?,
         _ = interrupt.recv() => return Err(io::ErrorKind::Interrupted.into()),
         _ = terminate.recv() => return Err(io::ErrorKind::Interrupted.into()),
     }
     .ok_or_else(|| io::Error::other("builder-in-use: another build owns the cache"))?;
-    let state = super::cache_dir()?.join("job");
-    vmm::wait_orphan(&name)?;
-    claim.retire_previous()?;
-    vmm::claimed(&claim)?;
+    let state = cache.join("job");
+    // Recover a dead owner's claim as prune does, then this version's tree.
     let restoring = {
-        let state = state.clone();
-        tokio::task::spawn_blocking(move || writable_snapshot(&state))
+        let (name, state, cancel) = (name.clone(), state.clone(), cancel.clone());
+        tokio::task::spawn_blocking(move || {
+            let restored = crate::core::process::with_cancellation(cancel, || {
+                super::retire_orphan_job(&name, claim.name_lock())?;
+                writable_snapshot(&state)
+            });
+            (claim, restored)
+        })
     };
     tokio::pin!(restoring);
-    tokio::select! {
-        result = &mut restoring => result.map_err(io::Error::other)??,
-        _ = interrupt.recv() => { let _ = restoring.await; return Err(io::ErrorKind::Interrupted.into()); },
-        _ = terminate.recv() => { let _ = restoring.await; return Err(io::ErrorKind::Interrupted.into()); },
-    }
+    let restored = tokio::select! {
+        result = &mut restoring => Some(result.map_err(io::Error::other)?),
+        _ = interrupt.recv() => None,
+        _ = terminate.recv() => None,
+    };
+    let Some((mut claim, restored)) = restored else {
+        cancel.store(true, Ordering::Release);
+        let _ = restoring.await;
+        return Err(io::ErrorKind::Interrupted.into());
+    };
+    restored?;
+    vmm::claimed(&claim)?;
     claim.prepare(&state, false, job_images(&state))?;
     // Only a confirmed cleanup removes the record: a VM may hold its images.
     claim.starting();
@@ -292,7 +303,7 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
     // before deleting state.
     let cleanup = async {
         stopped_proxy?;
-        vmm::wait_orphan(&name)?;
+        vmm::wait_stopped(&name)?;
         claim.retire_previous()?;
         let writable = tokio::task::spawn_blocking(move || {
             writable_snapshot(&state)?;
@@ -478,7 +489,7 @@ async fn run_transaction(
 fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Result<Prepared> {
     check_cancel(cancel)?;
     let boot = vmm::Boot::prepare(state, cancel)?;
-    let cache = super::cache_dir()?;
+    let cache = state.parent().expect("the job is in the cache");
     let cache_disk = cache.join(CACHE_DISK);
     let dirty = cache.join("unclean");
     if dirty.exists() {
@@ -1141,12 +1152,6 @@ impl Write for JobReader {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
-}
-
-/// An input disk's size in KiB and its inode count, for `tree`.
-pub(super) fn input_geometry(tree: &Path, cancel: &AtomicBool) -> io::Result<(u64, u64)> {
-    let (kib, entries) = crate::core::runtime::tree_size(tree, Some(cancel))?;
-    Ok((kib + kib / 10 + entries / 4 + 16384, entries + 1024))
 }
 
 fn populate(

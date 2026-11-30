@@ -17,12 +17,14 @@ use nix::fcntl::FlockArg;
 use tokio::sync::oneshot;
 
 use super::catalog;
-use super::job::input_geometry;
 use crate::core::artifacts;
 use crate::core::ownership::{self, Claim};
 use crate::core::pipe::check_cancel;
 use crate::core::proxy;
-use crate::core::runtime::vz::{self, Config, Disk, Event, formatter};
+use crate::core::runtime::{
+    self,
+    vz::{self, Config, Disk, Event, formatter},
+};
 
 /// The files that shape a converted root here, beside the shared ones.
 pub(super) const SOURCES: &[&[u8]] = &[
@@ -39,7 +41,8 @@ const COMMAND_LINE: &str = "console=hvc0 reboot=k panic=1 -- init builder";
 const MKFS: [&str; 4] = ["-q", "-F", "-m", "0"];
 /// How often the watcher looks for a stop request.
 const POLL: Duration = Duration::from_millis(50);
-/// How long an orphan's VM may hold its images after its owner died.
+/// How long a dead owner's VM may take to lock its images or end
+/// (Lifecycle), and the longest a stopped job's VM may hold them.
 const ORPHAN_WAIT: Duration = Duration::from_secs(5);
 
 /// VZ's checks are in its start.
@@ -47,13 +50,34 @@ pub(super) fn preflight() -> io::Result<()> {
     Ok(())
 }
 
-/// Wait until no VM holds an image the claim `name` records. VZ's service
-/// ends with its client, but holds an exclusive `flock` on each until it has.
+/// Check that no VM holds an image the dead owner's claim `name` records,
+/// once 5 s have passed since the caller took its name lock. VZ's service
+/// ends with its client, but holds an exclusive `flock` on each until it
+/// has; by then it has taken its locks or is gone.
 pub(super) fn wait_orphan(name: &str) -> io::Result<()> {
+    if ownership::record(name)?.is_none() {
+        return Ok(());
+    }
+    let settled = Instant::now() + ORPHAN_WAIT;
+    while Instant::now() < settled {
+        if crate::core::process::is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        thread::sleep(POLL);
+    }
+    images_released(name, Instant::now())
+}
+
+/// Wait for this owner's stopped VMs to release the images its claim
+/// `name` records.
+pub(super) fn wait_stopped(name: &str) -> io::Result<()> {
+    images_released(name, Instant::now() + ORPHAN_WAIT)
+}
+
+fn images_released(name: &str, deadline: Instant) -> io::Result<()> {
     let Some(record) = ownership::record(name)? else {
         return Ok(());
     };
-    let deadline = Instant::now() + ORPHAN_WAIT;
     for image in &record.images {
         loop {
             let file = match File::open(image) {
@@ -90,13 +114,12 @@ impl Boot {
 }
 
 /// The build phase's proxy endpoint: VZ's listener for port 3128 hands
-/// each connection to the proxy through it. Past the proxy's connection
-/// cap of waiting connections, VZ's listener refuses more.
-pub(super) struct Proxy(mpsc::SyncSender<UnixStream>);
+/// each connection to the proxy through it.
+pub(super) struct Proxy(proxy::Handoff);
 
 pub(super) fn proxy(_generation: &str) -> io::Result<(proxy::Incoming, Proxy)> {
-    let (sender, receiver) = mpsc::sync_channel(proxy::MAX_CONNECTIONS);
-    Ok((proxy::Incoming::Handed(receiver), Proxy(sender)))
+    let (incoming, handoff) = proxy::handoff();
+    Ok((incoming, Proxy(handoff)))
 }
 
 pub(super) fn claimed(_claim: &Claim) -> io::Result<()> {
@@ -248,9 +271,8 @@ pub(super) fn empty_disk(path: &Path, bytes: u64, cancel: &AtomicBool) -> io::Re
 }
 
 pub(super) fn input_disk(input: &Path, disk: &Path, cancel: &AtomicBool) -> io::Result<()> {
-    let (kib, inodes) = input_geometry(input, cancel)?;
+    let (options, kib) = runtime::input_image(input, Some(cancel))?;
     catalog::new_file(disk)?.set_len(kib << 10)?;
-    let inodes = inodes.to_string();
-    let options = [&MKFS[..], &["-O", "^has_journal", "-N", &inodes]].concat();
+    let options = [MKFS.map(String::from).to_vec(), options].concat();
     formatter::format(disk, &options, Some(input), Some(cancel))
 }

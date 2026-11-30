@@ -15,7 +15,7 @@ use std::io;
 use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,7 @@ use objc2_virtualization::{
     VZVirtualMachineConfiguration, VZVirtualMachineDelegate, VZVirtualMachineState,
 };
 
+use crate::core::proxy::Handoff;
 use crate::init::{BOOT_PORT, PROXY_PORT};
 
 /// VZ's limit on a VM's virtio devices, of every kind together. Its
@@ -44,8 +45,6 @@ const VIRTIO_DEVICES: usize = 27;
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// The longest a requested stop may take to reach VZ's stopped state.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
-/// The longest VZ may take to answer a connection to a guest port.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// One disk image, attached in VZ's cached caching mode
 /// (apple/container#614) and full synchronization mode, so a guest flush
@@ -69,7 +68,7 @@ pub(crate) struct Config<'a> {
     pub console: &'a Path,
     /// Where guest connections to host port 3128 go; without it the port
     /// has no listener and resets them. A full channel refuses one.
-    pub proxy: Option<&'a SyncSender<UnixStream>>,
+    pub proxy: Option<&'a Handoff>,
 }
 
 /// What VZ reports to the owner.
@@ -134,7 +133,7 @@ define_class!(
 define_class!(
     #[unsafe(super(NSObject))]
     #[name = "PinfoldVzProxyListener"]
-    #[ivars = SyncSender<UnixStream>]
+    #[ivars = Handoff]
     struct ProxyListener;
 
     unsafe impl NSObjectProtocol for ProxyListener {}
@@ -147,9 +146,7 @@ define_class!(
             connection: &VZVirtioSocketConnection,
             _device: &VZVirtioSocketDevice,
         ) -> bool {
-            // Never blocks VZ's queue: a full or closed channel drops the
-            // duplicate and refuses the connection.
-            adopt(connection).is_some_and(|stream| self.ivars().try_send(stream).is_ok())
+            adopt(connection).is_some_and(|stream| self.ivars().hand(stream))
         }
     }
 );
@@ -194,8 +191,8 @@ impl BootListener {
 }
 
 impl ProxyListener {
-    fn new(sender: SyncSender<UnixStream>) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(sender);
+    fn new(handoff: Handoff) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(handoff);
         // SAFETY: NSObject's init on a fresh allocation.
         unsafe { msg_send![super(this), init] }
     }
@@ -262,8 +259,13 @@ impl Vm {
         &self.events
     }
 
-    /// Connect to the guest's listener on `port`.
-    pub(crate) fn connect(&self, port: u32) -> io::Result<UnixStream> {
+    /// Connect to the guest's listener on `port`, while `check`, the
+    /// caller's deadline and cancellation, passes.
+    pub(crate) fn connect(
+        &self,
+        port: u32,
+        check: impl Fn() -> io::Result<()>,
+    ) -> io::Result<UnixStream> {
         let (sender, connected) = mpsc::channel();
         let machine = Arc::clone(&self.machine);
         self.queue.exec_async(move || {
@@ -285,12 +287,20 @@ impl Vm {
             // SAFETY: on the VM's queue.
             unsafe { device.connectToPort_completionHandler(port, &block) };
         });
-        match connected.recv_timeout(CONNECT_TIMEOUT) {
-            Ok(result) => result
-                .map_err(|error| io::Error::other(format!("VZ connect to port {port}: {error}"))),
-            Err(_) => Err(io::Error::other(format!(
-                "VZ connect to port {port} timed out"
-            ))),
+        loop {
+            match connected.recv_timeout(Duration::from_millis(50)) {
+                Ok(result) => {
+                    return result.map_err(|error| {
+                        io::Error::other(format!("VZ connect to port {port}: {error}"))
+                    });
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => check()?,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::other(format!(
+                        "VZ connect to port {port}: no answer"
+                    )));
+                }
+            }
         }
     }
 
@@ -466,8 +476,8 @@ fn build(
         let listener = VZVirtioSocketListener::new();
         listener.setDelegate(Some(ProtocolObject::from_ref(&*boot_listener)));
         device.setSocketListener_forPort(&listener, BOOT_PORT);
-        let proxy = config.proxy.map(|sender| {
-            let proxy = ProxyListener::new(sender.clone());
+        let proxy = config.proxy.map(|handoff| {
+            let proxy = ProxyListener::new(handoff.clone());
             let listener = VZVirtioSocketListener::new();
             listener.setDelegate(Some(ProtocolObject::from_ref(&*proxy)));
             device.setSocketListener_forPort(&listener, PROXY_PORT);

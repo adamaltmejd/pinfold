@@ -445,12 +445,33 @@ fn guest_vars(plan: &Plan, values: &Values) -> Vec<(String, OsString)> {
     vars
 }
 
-/// A tree's KiB in 4 KiB blocks, and its entries.
-pub(crate) fn tree_size(dir: &Path, cancel: Option<&AtomicBool>) -> io::Result<(u64, u64)> {
+/// `mkfs.ext4` options and a size in KiB for a read-only image of `dir`:
+/// 4 KiB blocks, as `tree_size` counts them, an inode per entry, and 10%
+/// and 16 MiB more for the rest of the metadata.
+pub(crate) fn input_image(
+    dir: &Path,
+    cancel: Option<&AtomicBool>,
+) -> io::Result<(Vec<String>, u64)> {
+    let (kib, entries) = tree_size(dir, cancel)?;
+    let options = ["-O", "^has_journal", "-b", "4096", "-N"]
+        .map(String::from)
+        .into_iter()
+        .chain([(entries + 1024).to_string()])
+        .collect();
+    // A 256-byte inode per entry.
+    Ok((options, kib + kib / 10 + entries / 4 + 16384))
+}
+
+/// A tree's KiB in 4 KiB blocks, its directories' entries included, and
+/// its entries.
+fn tree_size(dir: &Path, cancel: Option<&AtomicBool>) -> io::Result<(u64, u64)> {
     cancel.map_or(Ok(()), crate::core::pipe::check_cancel)?;
-    let (mut kib, mut entries) = (4, 1);
+    // `.` and `..`, and each entry's record. Twice the records: a hashed
+    // directory's leaf blocks may be half full.
+    let (mut kib, mut entries, mut records) = (0, 1, 24);
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
+        records += (8 + entry.file_name().len() as u64).next_multiple_of(4);
         let metadata = entry.metadata()?;
         if metadata.is_dir() {
             let (inner_kib, inner_entries) = tree_size(&entry.path(), cancel)?;
@@ -462,5 +483,5 @@ pub(crate) fn tree_size(dir: &Path, cancel: Option<&AtomicBool>) -> io::Result<(
         }
         cancel.map_or(Ok(()), crate::core::pipe::check_cancel)?;
     }
-    Ok((kib, entries))
+    Ok((kib + (2 * records).div_ceil(4096) * 4, entries))
 }

@@ -13,7 +13,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use super::catalog;
-use super::job::{InputBudget, JOB_TIME, copy_file, input_geometry};
+use super::job::{InputBudget, JOB_TIME, copy_file};
 use crate::core::artifacts;
 use crate::core::ownership::{self, Claim};
 use crate::core::pipe::check_cancel;
@@ -37,6 +37,10 @@ pub(super) fn preflight() -> io::Result<()> {
 
 /// Retiring the claim waits for its VMM (`Firecracker::down`).
 pub(super) fn wait_orphan(_name: &str) -> io::Result<()> {
+    Ok(())
+}
+
+pub(super) fn wait_stopped(_name: &str) -> io::Result<()> {
     Ok(())
 }
 
@@ -191,11 +195,10 @@ fn mkfs() -> io::Result<Command> {
 }
 
 pub(super) fn input_disk(input: &Path, disk: &Path, cancel: &AtomicBool) -> io::Result<()> {
-    let (kib, inodes) = input_geometry(input, cancel)?;
+    let (options, kib) = crate::core::runtime::input_image(input, Some(cancel))?;
     let mut command = mkfs()?;
     command
-        .args(["-O", "^has_journal", "-N"])
-        .arg(inodes.to_string())
+        .args(options)
         .arg("-d")
         .arg(input)
         .arg(disk)
@@ -223,7 +226,7 @@ fn run_process(mut command: Command, cancel: &AtomicBool) -> io::Result<()> {
 fn socket_prefix() -> io::Result<String> {
     Ok(format!(
         "b-{}-",
-        super::cache_name()?.trim_start_matches("builder-")
+        super::cache()?.0.trim_start_matches("builder:")
     ))
 }
 

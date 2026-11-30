@@ -276,9 +276,14 @@ pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
             }
         };
         let result = (|| {
-            let Some(_lock) = ownership::try_name_lock(&record.name)? else {
+            let Some(lock) = ownership::try_name_lock(&record.name)? else {
                 return Ok(());
             };
+            // A build job's claim, from any cache root, is recovered as the
+            // build cache's is.
+            if !record.images.is_empty() {
+                return crate::core::image::preparation::retire_orphan_job(&record.name, &lock);
+            }
             #[cfg(target_os = "linux")]
             {
                 // Linux inventory depends on every record. Check this claim
@@ -291,19 +296,8 @@ pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
                 runtime.down(&record.name)?;
                 ownership::remove_record(&record.name, &record.generation)
             }
-            // A build job's claim, whichever cache root it is in, is no
-            // Apple box: its VMs are VZ's.
             #[cfg(not(target_os = "linux"))]
-            if !record.images.is_empty() {
-                if ownership::record(&record.name)?
-                    .is_none_or(|current| current.generation != record.generation)
-                {
-                    return Ok(());
-                }
-                return crate::core::image::preparation::retire_orphan_job(&record.name, &_lock);
-            }
-            #[cfg(not(target_os = "linux"))]
-            remove_orphan(runtime, &record.name, Some(&record.generation), &_lock).map(|_| ())
+            remove_orphan(runtime, &record.name, Some(&record.generation), &lock).map(|_| ())
         })();
         if let Err(error) = result {
             eprintln!("pinfold: prune {:?}: {error}", record.name);

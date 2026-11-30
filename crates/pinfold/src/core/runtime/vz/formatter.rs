@@ -161,7 +161,7 @@ fn run(
                 && payload.is_empty()
                 && let Some(tree) = input.take()
             {
-                let connection = vm.connect(CONTROL_PORT)?;
+                let connection = vm.connect(CONTROL_PORT, || check(deadline, cancel))?;
                 connection.set_nonblocking(true)?;
                 let mut writer = io::BufWriter::new(Input {
                     stream: connection,

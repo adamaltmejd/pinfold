@@ -58,7 +58,7 @@ const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// bytes in either direction, before the proxy closes it.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
-pub(crate) const MAX_CONNECTIONS: usize = 64;
+const MAX_CONNECTIONS: usize = 64;
 
 static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
 
@@ -157,17 +157,70 @@ impl Connection {
 /// one stream per connection.
 pub enum Incoming {
     Listener(UnixListener),
+    /// From a [`Handoff`]: its connections, and how many it refused.
     #[cfg(target_os = "macos")]
-    Handed(mpsc::Receiver<UnixStream>),
+    Handed(mpsc::Receiver<UnixStream>, Arc<AtomicUsize>),
+}
+
+/// How VZ's listener hands each connection to the proxy, never blocking
+/// VZ's queue. Past the connection cap of waiting connections it refuses
+/// one itself, with the proxy's 503 written nonblocking, and the proxy
+/// logs the refusal.
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+pub struct Handoff {
+    sender: mpsc::SyncSender<UnixStream>,
+    refused: Arc<AtomicUsize>,
+}
+
+#[cfg(target_os = "macos")]
+pub fn handoff() -> (Incoming, Handoff) {
+    let (sender, receiver) = mpsc::sync_channel(MAX_CONNECTIONS);
+    let refused = Arc::new(AtomicUsize::new(0));
+    (
+        Incoming::Handed(receiver, refused.clone()),
+        Handoff { sender, refused },
+    )
+}
+
+#[cfg(target_os = "macos")]
+impl Handoff {
+    /// Whether VZ should accept `client`: false once the proxy has ended.
+    pub fn hand(&self, client: UnixStream) -> bool {
+        match self.sender.try_send(client) {
+            Ok(()) => true,
+            Err(mpsc::TrySendError::Full(client)) => {
+                // A new connection's empty buffer takes the short response.
+                if client.set_nonblocking(true).is_ok() {
+                    let _ = (&client).write(refusal(None, 503, "connection cap").as_bytes());
+                }
+                self.refused.fetch_add(1, Ordering::AcqRel);
+                true
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => false,
+        }
+    }
 }
 
 impl Incoming {
+    /// Log the refusals a [`Handoff`] made since the last call.
+    fn log_refused(&self, log: &AuditLog) {
+        let refused = match self {
+            Self::Listener(_) => 0,
+            #[cfg(target_os = "macos")]
+            Self::Handed(_, refused) => refused.swap(0, Ordering::AcqRel),
+        };
+        for _ in 0..refused {
+            let _ = record(log, "", "refused", "connection cap", None);
+        }
+    }
+
     /// The next connection, or `None` after 100 ms without one.
     fn next(&self) -> io::Result<Option<UnixStream>> {
         let listener = match self {
             Self::Listener(listener) => listener,
             #[cfg(target_os = "macos")]
-            Self::Handed(handed) => {
+            Self::Handed(handed, _) => {
                 return match handed.recv_timeout(Duration::from_millis(100)) {
                     Ok(client) => Ok(Some(client)),
                     Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
@@ -211,7 +264,7 @@ pub fn start(
     match &listener {
         Incoming::Listener(listener) => listener.set_nonblocking(true)?,
         #[cfg(target_os = "macos")]
-        Incoming::Handed(_) => {}
+        Incoming::Handed(..) => {}
     }
     let (failure, failed) = oneshot::channel();
     let log = Arc::new(AuditLog {
@@ -399,6 +452,7 @@ fn serve(
                     .join()
                     .map_err(|_| io::Error::other("proxy request worker panicked"))?;
             }
+            listener.log_refused(&log);
             let Some(mut client) = listener.next()? else {
                 continue;
             };
@@ -442,6 +496,7 @@ fn serve(
         }
         Ok(())
     })();
+    listener.log_refused(&log);
     drop(listener);
     control.stop();
     let mut joined = Ok(());
@@ -1574,6 +1629,15 @@ fn refuse_with(
     if record(log, host, "refused", reason, fields).is_err() {
         return;
     }
+    let response = refusal(method, code, reason);
+    if client.write_all(response.as_bytes()).is_ok() {
+        client.finish();
+    }
+}
+
+/// The response for a refusal of `reason`; `method` is the parsed
+/// request's, if any.
+fn refusal(method: Option<&str>, code: u16, reason: &str) -> String {
     let error = match reason {
         "not allowlisted"
         | "route"
@@ -1606,15 +1670,12 @@ fn refuse_with(
             (framing, body)
         }
     };
-    let response = format!(
+    format!(
         "HTTP/1.1 {code} {}\r\n\
          Proxy-Status: pinfold; error={error}; details=\"{reason}\"\r\n\
          {framing}Connection: close\r\n\r\n{body}",
         phrase(code),
-    );
-    if client.write_all(response.as_bytes()).is_ok() {
-        client.finish();
-    }
+    )
 }
 
 /// The box's side of one exchange: its socket, or TLS the proxy ends on it.

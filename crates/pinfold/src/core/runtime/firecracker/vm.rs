@@ -145,25 +145,19 @@ fn scratch_image(disk: &Path) -> io::Result<()> {
 /// Copy the host directory `host` into a new read-only ext4 image at
 /// `disk`, sized to the tree.
 pub(crate) fn mount_image(host: &Path, disk: &Path) -> io::Result<()> {
-    let (kib, entries) = super::super::tree_size(host, None)?;
+    let (options, kib) = super::super::input_image(host, None)?;
     let _ = fs::remove_file(disk);
-    // 10% and 16 MiB for metadata, an inode per entry, as the root disk.
-    output(&[
-        &super::preflight::mkfs_ext4()?.to_string_lossy(),
-        "-q",
-        "-F",
-        "-m",
-        "0",
-        "-O",
-        "^has_journal",
-        "-N",
-        &(entries + 1024).to_string(),
-        "-d",
-        &host.to_string_lossy(),
-        &disk.to_string_lossy(),
-        &format!("{}k", kib + kib / 10 + entries / 4 + 16384),
-    ])
-    .map(drop)
+    let mkfs = super::preflight::mkfs_ext4()?;
+    let (mkfs, host, disk) = (
+        mkfs.to_string_lossy(),
+        host.to_string_lossy(),
+        disk.to_string_lossy(),
+    );
+    let size = format!("{kib}k");
+    let mut argv = vec![&*mkfs, "-q", "-F", "-m", "0"];
+    argv.extend(options.iter().map(String::as_str));
+    argv.extend(["-d", &host, &disk, &size]);
+    output(&argv).map(drop)
 }
 
 /// A box's VM, owned by its `box up`.

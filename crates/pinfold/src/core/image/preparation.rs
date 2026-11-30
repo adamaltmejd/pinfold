@@ -17,7 +17,7 @@ use vz as vmm;
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use nix::fcntl::Flock;
 
@@ -32,37 +32,39 @@ pub(crate) use job::work_images;
 pub(crate) use crate::image_limits::{OCI_BYTES, ROOT_BYTES};
 pub(crate) const LOCAL_BASE_BYTES: u64 = 1 << 30;
 
-pub fn cache_name() -> io::Result<String> {
+/// The builder cache's claim name and directory, from one resolution of
+/// the cache root, so the paths a claim records are the ones its name
+/// covers. The name is no box name (`plan::valid_name`), so no box verb
+/// reaches the claim, and no box holds it.
+fn cache() -> io::Result<(String, PathBuf)> {
     let root = dirs::resolve_host_path(&dirs::cache_dir()?)?;
-    Ok(format!(
-        "builder-{}",
+    let name = format!(
+        "builder:{}",
         &sha256_hex(root.as_os_str().as_encoded_bytes())[..32]
+    );
+    Ok((
+        name,
+        root.join("builder").join(artifacts::builder_identity()),
     ))
-}
-
-pub fn cache_dir() -> io::Result<std::path::PathBuf> {
-    Ok(dirs::cache_dir()?
-        .join("builder")
-        .join(artifacts::builder_identity()))
 }
 
 pub fn purge_build_cache() -> io::Result<()> {
     // Immutable output uses the catalog lock and image leases. A live
     // builder prevents only removal of its separate writable cache.
     catalog::collect_unreferenced()?;
-    let name = cache_name()?;
+    let (name, cache) = cache()?;
     let Some(idle) = ownership::try_name_lock(&name)? else {
         return Ok(());
     };
     retire_orphan_job(&name, &idle)?;
-    let cache = cache_dir()?;
     job::writable_snapshot(&cache.join("job"))?;
     crate::core::absent_ok(fs::remove_dir_all(cache))
 }
 
 /// Retire a dead build owner's claim, under its name lock, once no VM
-/// holds an image the claim records; its state may be another builder
-/// version's or another cache root's.
+/// holds an image the claim records, restoring permissions on its
+/// recorded state first; that state may be another builder version's or
+/// another cache root's.
 pub(crate) fn retire_orphan_job(name: &str, lock: &Flock<File>) -> io::Result<()> {
     vmm::wait_orphan(name)?;
     if let Some(record) = ownership::retire_orphan(name, lock)? {
@@ -72,7 +74,7 @@ pub(crate) fn retire_orphan_job(name: &str, lock: &Flock<File>) -> io::Result<()
     Ok(())
 }
 pub fn build_cache_bytes() -> io::Result<u64> {
-    allocated_bytes(&cache_dir()?)
+    allocated_bytes(&cache()?.1)
 }
 
 fn allocated_bytes(path: &Path) -> io::Result<u64> {

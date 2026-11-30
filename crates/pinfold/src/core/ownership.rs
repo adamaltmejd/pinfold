@@ -421,6 +421,11 @@ impl Claim {
         Ok(())
     }
 
+    /// Proof of this claim's name lock, for orphan recovery.
+    pub(crate) fn name_lock(&self) -> &Flock<File> {
+        &self._lock
+    }
+
     pub fn sockets(&self) -> &Sockets {
         self.sockets.as_ref().expect("prepared sockets")
     }
