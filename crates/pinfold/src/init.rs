@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[path = "init/builder.rs"]
 mod builder;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -33,6 +33,9 @@ mod session;
 #[cfg(target_os = "linux")]
 #[path = "init/session_io.rs"]
 mod session_io;
+#[cfg(target_os = "linux")]
+#[path = "init/unpack.rs"]
+mod unpack;
 
 #[cfg(target_os = "linux")]
 pub use pid1::run;
@@ -42,11 +45,19 @@ pub const EXEC_METADATA: &str = "PINFOLD_EXEC_METADATA";
 
 /// The host port PID 1 dials for its boot request.
 pub const BOOT_PORT: u32 = 1000;
+/// PID 1's own port: a box's unmount at `down`, the formatter's input.
+pub const CONTROL_PORT: u32 = 1025;
+/// The host port of a box's or a build's proxy.
+pub const PROXY_PORT: u32 = 3128;
 pub const BOOT: u8 = b'B';
 pub const CLEAN: u8 = b'C';
-/// The formatter's one request, after BOOT: the device to format, then
-/// `mkfs.ext4`'s options (count u32, strings). Answered CLEAN once the
-/// device is synced, or FAILED (text).
+pub const READY: u8 = b'R';
+/// The formatter's one request, after BOOT: the device to format,
+/// `mkfs.ext4`'s options (count u32, strings), then input u8. With input
+/// the guest mounts the new filesystem, answers READY, accepts one
+/// connection the owner opens to [`CONTROL_PORT`], unpacks the tar stream
+/// on it (`init/unpack.rs`), and syncs and unmounts the filesystem.
+/// Answered CLEAN once the device is synced, or FAILED (text).
 pub const FORMAT: u8 = b'M';
 
 #[derive(Default)]

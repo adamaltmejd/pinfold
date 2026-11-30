@@ -17,8 +17,7 @@ use super::jail;
 use super::vsock;
 use crate::core::artifacts;
 use crate::core::disk::{self, Directory, Fill, Seeding};
-use crate::core::image::linux;
-use crate::core::pipe::check_cancel;
+use crate::core::image::preparation;
 use crate::core::plan::{Plan, Values};
 use crate::core::runtime::output;
 use crate::core::runtime::sockets::Sockets;
@@ -72,7 +71,7 @@ pub fn prepare(
     sockets.validate()?;
     let vmm = artifacts::vmm(Some(cancel))?;
     cancelled(Some(cancel))?;
-    let (root_disk, image_env) = linux::catalog::root(image_id)?;
+    let (root_disk, image_env) = preparation::catalog::root(image_id)?;
     cancelled(Some(cancel))?;
     let init_disk = state_dir.join("init.ext4");
     write_init_disk(&init_disk)?;
@@ -146,45 +145,19 @@ fn scratch_image(disk: &Path) -> io::Result<()> {
 /// Copy the host directory `host` into a new read-only ext4 image at
 /// `disk`, sized to the tree.
 pub(crate) fn mount_image(host: &Path, disk: &Path) -> io::Result<()> {
-    let (kib, entries) = tree_size(host, None)?;
+    let (options, kib) = super::super::input_image(host, None)?;
     let _ = fs::remove_file(disk);
-    // 10% and 16 MiB for metadata, an inode per entry, as the root disk.
-    output(&[
-        &super::preflight::mkfs_ext4()?.to_string_lossy(),
-        "-q",
-        "-F",
-        "-m",
-        "0",
-        "-O",
-        "^has_journal",
-        "-N",
-        &(entries + 1024).to_string(),
-        "-d",
-        &host.to_string_lossy(),
-        &disk.to_string_lossy(),
-        &format!("{}k", kib + kib / 10 + entries / 4 + 16384),
-    ])
-    .map(drop)
-}
-
-/// A tree's KiB in 4 KiB blocks, and its entries.
-pub(crate) fn tree_size(dir: &Path, cancel: Option<&AtomicBool>) -> io::Result<(u64, u64)> {
-    cancel.map_or(Ok(()), check_cancel)?;
-    let (mut kib, mut entries) = (4, 1);
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let metadata = entry.metadata()?;
-        if metadata.is_dir() {
-            let (inner_kib, inner_entries) = tree_size(&entry.path(), cancel)?;
-            kib += inner_kib;
-            entries += inner_entries;
-        } else {
-            kib += metadata.len().div_ceil(4096) * 4;
-            entries += 1;
-        }
-        cancel.map_or(Ok(()), check_cancel)?;
-    }
-    Ok((kib, entries))
+    let mkfs = super::preflight::mkfs_ext4()?;
+    let (mkfs, host, disk) = (
+        mkfs.to_string_lossy(),
+        host.to_string_lossy(),
+        disk.to_string_lossy(),
+    );
+    let size = format!("{kib}k");
+    let mut argv = vec![&*mkfs, "-q", "-F", "-m", "0"];
+    argv.extend(options.iter().map(String::as_str));
+    argv.extend(["-d", &host, &disk, &size]);
+    output(&argv).map(drop)
 }
 
 /// A box's VM, owned by its `box up`.

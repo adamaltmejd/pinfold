@@ -1,30 +1,20 @@
-//! Image operations, selected independently of box execution. Each target
-//! provides the same native functions:
+//! Image operations, independent of box execution:
 //!
 //! - `list_images`: every image, with the labels recorded on it.
 //! - `resolve_image`: resolve a local image reference or content identity.
-//!   Never pulls. `None` when the runtime has no such image.
-//! - `remove_image`: remove one image by reference, and any layers no image
-//!   references.
-//! - `purge_build_cache`: remove unused build cache without interrupting
-//!   builds: Apple's unused BuildKit records or Linux's exclusively claimed
-//!   idle builder cache. Apple then stops the builder when no build is
-//!   running.
-//! - `build_cache_bytes`: allocated build-cache storage, including its
-//!   backing filesystem.
+//!   Never pulls. `None` when the catalog has no such image.
+//! - `remove_image`: remove one image by reference, and any objects no
+//!   image references.
+//! - `purge_build_cache`: remove the exclusively claimed idle builder
+//!   cache without interrupting builds.
+//! - `build_cache_bytes`: allocated build-cache storage.
 //! - `build`: build an image from [`BuildRequest`]. The inner `Err` is the
-//!   build's output, stdout and stderr in order, when the build ran and
-//!   failed.
+//!   build's output when the build ran and failed.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-#[cfg(target_os = "linux")]
-pub use super::linux::{
-    build, build_cache_bytes, list_images, purge_build_cache, remove_image, resolve_image,
-};
-#[cfg(not(target_os = "linux"))]
-pub use crate::core::runtime::apple::{
+pub use super::preparation::{
     build, build_cache_bytes, list_images, purge_build_cache, remove_image, resolve_image,
 };
 
@@ -54,8 +44,6 @@ pub struct BuildRequest {
     /// reruns.
     pub cache: bool,
     /// Additional explicit build-egress hosts; independent of agent egress.
-    /// Only Linux builds read it: `check_build_allow` refuses it on macOS.
-    #[cfg_attr(not(target_os = "linux"), expect(dead_code))]
     pub allow: Vec<String>,
     /// One managed-build argument; absent for caller builds.
     pub build_arg: Option<(String, String)>,

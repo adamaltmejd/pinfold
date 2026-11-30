@@ -276,23 +276,30 @@ pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
             }
         };
         let result = (|| {
-            let Some(_lock) = ownership::try_name_lock(&record.name)? else {
+            let Some(lock) = ownership::try_name_lock(&record.name)? else {
                 return Ok(());
             };
+            // A claim replaced since inventory is never pruned by it. Linux
+            // inventory depends on every record, so check this claim directly
+            // there; elsewhere `remove_orphan` checks a box's.
+            if (cfg!(target_os = "linux") || !record.images.is_empty())
+                && ownership::record(&record.name)?
+                    .is_none_or(|current| current.generation != record.generation)
+            {
+                return Ok(());
+            }
+            // A build job's claim, from any cache root, is recovered as the
+            // build cache's is.
+            if !record.images.is_empty() {
+                return crate::core::image::preparation::retire_orphan_job(&record.name, &lock);
+            }
             #[cfg(target_os = "linux")]
             {
-                // Linux inventory depends on every record. Check this claim
-                // directly so an unrelated corrupt record cannot block it.
-                if ownership::record(&record.name)?
-                    .is_none_or(|current| current.generation != record.generation)
-                {
-                    return Ok(());
-                }
                 runtime.down(&record.name)?;
                 ownership::remove_record(&record.name, &record.generation)
             }
             #[cfg(not(target_os = "linux"))]
-            remove_orphan(runtime, &record.name, Some(&record.generation), &_lock).map(|_| ())
+            remove_orphan(runtime, &record.name, Some(&record.generation), &lock).map(|_| ())
         })();
         if let Err(error) = result {
             eprintln!("pinfold: prune {:?}: {error}", record.name);
@@ -417,9 +424,8 @@ fn in_use_images(runtime: &dyn Runtime) -> io::Result<BTreeSet<String>> {
             ids.insert(described.image_id);
         }
     }
-    #[cfg(target_os = "linux")]
-    for image in crate::core::image::linux::catalog::list()? {
-        if crate::core::image::linux::catalog::leased(&image.id)? {
+    for image in crate::core::image::preparation::catalog::list()? {
+        if crate::core::image::preparation::catalog::leased(&image.id)? {
             ids.insert(image.id);
         }
     }

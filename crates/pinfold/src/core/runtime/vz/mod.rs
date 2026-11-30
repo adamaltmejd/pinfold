@@ -9,6 +9,7 @@
 
 pub(crate) mod formatter;
 pub(crate) mod initramfs;
+pub(crate) mod tar;
 
 use std::io;
 use std::os::fd::FromRawFd;
@@ -33,7 +34,8 @@ use objc2_virtualization::{
     VZVirtualMachineConfiguration, VZVirtualMachineDelegate, VZVirtualMachineState,
 };
 
-use crate::init::BOOT_PORT;
+use crate::core::proxy::Handoff;
+use crate::init::{BOOT_PORT, PROXY_PORT};
 
 /// VZ's limit on a VM's virtio devices, of every kind together. Its
 /// validation misses it: a VM past it fails only at start, with an internal
@@ -64,6 +66,9 @@ pub(crate) struct Config<'a> {
     pub disks: &'a [Disk<'a>],
     /// Where VZ writes the guest's console.
     pub console: &'a Path,
+    /// Where guest connections to host port 3128 go; without it the port
+    /// has no listener and resets them. A full channel refuses one.
+    pub proxy: Option<&'a Handoff>,
 }
 
 /// What VZ reports to the owner.
@@ -90,8 +95,10 @@ pub(crate) struct Vm {
 
 struct Machine {
     vm: Retained<VZVirtualMachine>,
+    device: Retained<VZVirtioSocketDevice>,
     _listener: Retained<VZVirtioSocketListener>,
     _boot: Retained<BootListener>,
+    _proxy: Option<(Retained<VZVirtioSocketListener>, Retained<ProxyListener>)>,
     _delegate: Retained<Delegate>,
 }
 
@@ -118,21 +125,41 @@ define_class!(
             connection: &VZVirtioSocketConnection,
             _device: &VZVirtioSocketDevice,
         ) -> bool {
-            // The connection closes its own descriptor when VZ releases it.
-            // SAFETY: the descriptor is the connection's open socket.
-            let fd = unsafe {
-                nix::libc::fcntl(connection.fileDescriptor(), nix::libc::F_DUPFD_CLOEXEC, 0)
-            };
-            let accepted = fd >= 0;
-            if accepted {
-                // SAFETY: `fd` is a new descriptor this process owns.
-                let stream = unsafe { UnixStream::from_raw_fd(fd) };
-                let _ = self.ivars().send(Event::Boot(stream));
-            }
-            accepted
+            adopt(connection).is_some_and(|stream| self.ivars().send(Event::Boot(stream)).is_ok())
         }
     }
 );
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[name = "PinfoldVzProxyListener"]
+    #[ivars = Handoff]
+    struct ProxyListener;
+
+    unsafe impl NSObjectProtocol for ProxyListener {}
+
+    unsafe impl VZVirtioSocketListenerDelegate for ProxyListener {
+        #[unsafe(method(listener:shouldAcceptNewConnection:fromSocketDevice:))]
+        fn should_accept(
+            &self,
+            _listener: &VZVirtioSocketListener,
+            connection: &VZVirtioSocketConnection,
+            _device: &VZVirtioSocketDevice,
+        ) -> bool {
+            adopt(connection).is_some_and(|stream| self.ivars().hand(stream))
+        }
+    }
+);
+
+/// A stream on `connection`'s socket. The connection closes its own
+/// descriptor when VZ releases it, so this takes a duplicate.
+fn adopt(connection: &VZVirtioSocketConnection) -> Option<UnixStream> {
+    // SAFETY: the descriptor is the connection's open socket.
+    let fd =
+        unsafe { nix::libc::fcntl(connection.fileDescriptor(), nix::libc::F_DUPFD_CLOEXEC, 0) };
+    // SAFETY: `fd` is a new descriptor this process owns.
+    (fd >= 0).then(|| unsafe { UnixStream::from_raw_fd(fd) })
+}
 
 define_class!(
     #[unsafe(super(NSObject))]
@@ -158,6 +185,14 @@ define_class!(
 impl BootListener {
     fn new(sender: Sender<Event>) -> Retained<Self> {
         let this = Self::alloc().set_ivars(sender);
+        // SAFETY: NSObject's init on a fresh allocation.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+impl ProxyListener {
+    fn new(handoff: Handoff) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(handoff);
         // SAFETY: NSObject's init on a fresh allocation.
         unsafe { msg_send![super(this), init] }
     }
@@ -222,6 +257,51 @@ impl Vm {
 
     pub(crate) fn events(&self) -> &Receiver<Event> {
         &self.events
+    }
+
+    /// Connect to the guest's listener on `port`, while `check`, the
+    /// caller's deadline and cancellation, passes.
+    pub(crate) fn connect(
+        &self,
+        port: u32,
+        check: impl Fn() -> io::Result<()>,
+    ) -> io::Result<UnixStream> {
+        let (sender, connected) = mpsc::channel();
+        let machine = Arc::clone(&self.machine);
+        self.queue.exec_async(move || {
+            let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
+            let device = &guard.0.as_ref().expect("the VM is built").device;
+            let block = RcBlock::new(
+                move |connection: *mut VZVirtioSocketConnection, error: *mut NSError| {
+                    // SAFETY: VZ passes a valid connection or a valid error.
+                    let result = match unsafe { (connection.as_ref(), error.as_ref()) } {
+                        (Some(connection), _) => {
+                            adopt(connection).ok_or_else(|| "dup failed".to_owned())
+                        }
+                        (None, Some(error)) => Err(described(error)),
+                        (None, None) => Err("no connection".to_owned()),
+                    };
+                    let _ = sender.send(result);
+                },
+            );
+            // SAFETY: on the VM's queue.
+            unsafe { device.connectToPort_completionHandler(port, &block) };
+        });
+        loop {
+            match connected.recv_timeout(Duration::from_millis(50)) {
+                Ok(result) => {
+                    return result.map_err(|error| {
+                        io::Error::other(format!("VZ connect to port {port}: {error}"))
+                    });
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => check()?,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::other(format!(
+                        "VZ connect to port {port}: no answer"
+                    )));
+                }
+            }
+        }
     }
 
     /// Stop the VM through VZ and wait for its stopped state. A VM
@@ -396,6 +476,13 @@ fn build(
         let listener = VZVirtioSocketListener::new();
         listener.setDelegate(Some(ProtocolObject::from_ref(&*boot_listener)));
         device.setSocketListener_forPort(&listener, BOOT_PORT);
+        let proxy = config.proxy.map(|handoff| {
+            let proxy = ProxyListener::new(handoff.clone());
+            let listener = VZVirtioSocketListener::new();
+            listener.setDelegate(Some(ProtocolObject::from_ref(&*proxy)));
+            device.setSocketListener_forPort(&listener, PROXY_PORT);
+            (listener, proxy)
+        });
 
         let block = RcBlock::new(move |error: *mut NSError| {
             // SAFETY: VZ passes a valid error or null.
@@ -408,8 +495,10 @@ fn build(
         vm.startWithCompletionHandler(&block);
         into.lock().unwrap_or_else(|error| error.into_inner()).0 = Some(Machine {
             vm,
+            device,
             _listener: listener,
             _boot: boot_listener,
+            _proxy: proxy,
             _delegate: delegate,
         });
     }

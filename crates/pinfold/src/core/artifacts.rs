@@ -78,7 +78,6 @@ static BUILDER: LazyLock<Builder> = LazyLock::new(|| {
         .expect("builder.toml pins this host's os-arch")
 });
 
-#[cfg(target_os = "linux")]
 pub fn builder_identity() -> &'static str {
     &BUILDER.archive_sha256
 }

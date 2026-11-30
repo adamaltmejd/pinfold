@@ -122,6 +122,11 @@ pub struct Record {
     /// owner is dead and the runtime lists the box stopped or not at all,
     /// and `prune` removes the record.
     pub disks: Vec<Attachment>,
+    /// A build job's images, which its VMs may write: the formatter's
+    /// targets included. Empty for a box. Absent from records other
+    /// pinfold versions wrote.
+    #[serde(default)]
+    pub images: Vec<PathBuf>,
     /// The box as `list` reports it, once `up` knows it. Linux's inventory.
     pub described: Option<Described>,
 }
@@ -223,11 +228,13 @@ fn mark_retiring(record: &mut Record) -> io::Result<()> {
 }
 
 /// Authorize orphan mutations while the caller holds this name's lock.
-#[cfg(target_os = "linux")]
+/// On macOS only a build job uses it, whose VMs the caller saw end
+/// (`preparation::retire_orphan_job`).
 pub fn retire_orphan(name: &str, _lock: &Flock<File>) -> io::Result<Option<Record>> {
     let Some(mut record) = record(name)? else {
         return Ok(None);
     };
+    #[cfg(target_os = "linux")]
     crate::core::runtime::runtime().down(name)?;
     mark_retiring(&mut record)?;
     Ok(Some(record))
@@ -289,8 +296,13 @@ impl Claim {
     }
 
     /// With `fresh`: a random project name never authorizes replacing prior
-    /// evidence.
-    pub(crate) fn prepare(&mut self, state_dir: &Path, fresh: bool) -> io::Result<()> {
+    /// evidence. `images` is a build job's (`Record::images`).
+    pub(crate) fn prepare(
+        &mut self,
+        state_dir: &Path,
+        fresh: bool,
+        images: Vec<PathBuf>,
+    ) -> io::Result<()> {
         let endpoint = socket(&self.name)?;
         // The caller refused a recorded name while holding this claim.
         if fresh {
@@ -322,6 +334,7 @@ impl Claim {
             retiring: false,
             state_dir: state_dir.to_path_buf(),
             disks: Vec::new(),
+            images,
             described: None,
         });
         if fresh {
@@ -386,7 +399,7 @@ impl Claim {
     }
 
     /// Builder recovery must authorize mutations before restoring old state.
-    #[cfg(target_os = "linux")]
+    /// On macOS the caller saw the job's VMs end (`vz::wait_orphan`).
     pub fn retire_previous(&mut self) -> io::Result<()> {
         let old = record(&self.name)?;
         if self.record.as_ref().is_some_and(|held| {
@@ -396,6 +409,7 @@ impl Claim {
             return Err(io::Error::other("the retiring claim no longer matches"));
         }
         if let Some(mut old) = old {
+            #[cfg(target_os = "linux")]
             crate::core::runtime::runtime().down(&self.name)?;
             mark_retiring(&mut old)?;
             if let Some(held) = self.record.as_mut()
@@ -405,6 +419,11 @@ impl Claim {
             }
         }
         Ok(())
+    }
+
+    /// Proof of this claim's name lock, for orphan recovery.
+    pub(crate) fn name_lock(&self) -> &Flock<File> {
+        &self._lock
     }
 
     pub fn sockets(&self) -> &Sockets {

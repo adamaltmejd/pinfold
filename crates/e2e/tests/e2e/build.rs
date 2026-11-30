@@ -36,7 +36,7 @@ EOF
 
 #[test]
 fn linux_image_work_stays_in_its_own_vm() {
-    // Sabotage (run): in core/image/linux/job.rs's `run_transaction`, push
+    // Sabotage (run): in core/image/preparation/job.rs's `run_transaction`, push
     // `example.com` onto the build's `hosts`. The first build's example.com
     // then answers 200, not the proxy's 403.
     // The direct connection from the host, api.github.com through the

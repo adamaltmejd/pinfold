@@ -269,7 +269,7 @@ impl Box {
                 ));
             }
             claim
-                .prepare(&state_dir, true)
+                .prepare(&state_dir, true, Vec::new())
                 .map_err(|error| ownership_error(&plan, error))?;
             Some(claim)
         } else {
@@ -326,7 +326,7 @@ impl Box {
             &mut cancel_start,
             early_claim.as_mut(),
             move || {
-                crate::core::image::linux::catalog::resolve_leased(&selected)?
+                crate::core::image::preparation::catalog::resolve_leased(&selected)?
                     .map_err(|detail| refused(&image_plan, RefusalReason::ImageMissing, detail))
             },
         )
@@ -406,7 +406,7 @@ impl Box {
         }
         if !prepared_early {
             claim
-                .prepare(&state_dir, false)
+                .prepare(&state_dir, false, Vec::new())
                 .map_err(|error| ownership_error(&plan, error))?;
         }
         // Disk refusals come after the name claim; returning drops the
@@ -957,7 +957,7 @@ async fn start(
             let socket = progress.sockets.proxy()?;
             let log = runs::egress_log(&plan.labels[ownership::GENERATION_LABEL])?;
             progress.proxy = Some(proxy::start(
-                progress.sockets.bind_proxy()?,
+                proxy::Incoming::Listener(progress.sockets.bind_proxy()?),
                 egress,
                 values,
                 codex,
