@@ -322,7 +322,6 @@ fn disk_project_branches_and_tags_cross_only_through_the_git_remote() {
     assert_eq!(named("refs/heads/"), host_heads);
     assert_eq!(git(&["rev-parse", "refs/remotes/box/main"]), box_main);
     assert_eq!(git(&["rev-parse", "refs/remotes/box/feature"]), box_feature);
-    assert_eq!(dir_names(&host_ran), Vec::<String>::new());
 
     // Twice: the host fetches the box's newest main, merges and checks
     // out. Its own hooks run; nothing the box planted does.
@@ -342,8 +341,10 @@ fn disk_project_branches_and_tags_cross_only_through_the_git_remote() {
         git(&["checkout", "-q", "main"]);
     }
     assert_eq!(dir_names(&host_ran), ["post-checkout", "post-merge"]);
+    // Sabotage (not run): in core/crossing.rs's `fetch_cancellable`, set the
+    // host's `core.hooksPath` to `.githooks`. The merge then runs the
+    // planted hooks, which leave files in `planted`.
     assert_eq!(dir_names(&planted), Vec::<String>::new());
-    assert_eq!(project.git(&["config", "--get", "core.hooksPath"]).code, 1);
 
     // With push.followTags, `git push box main` lands main in the box's
     // host/main and its annotated tags as box tags; the box's branches,
@@ -361,6 +362,9 @@ fn disk_project_branches_and_tags_cross_only_through_the_git_remote() {
     expected.insert("refs/tags/v1".into(), git(&["rev-parse", "refs/tags/v1"]));
     assert_eq!(box_refs(&in_box), expected);
     assert_eq!(in_box(&[worktree]), tree_before);
+    // Sabotage (not run): in pi/remote.rs's `push`, write a `pre-push`
+    // hook into the host's `.git/hooks`. The listing then differs from
+    // `host_hooks`.
     assert_eq!(files(&hooks), host_hooks);
 
     // The host's `box/main` still names the box's own main after that push

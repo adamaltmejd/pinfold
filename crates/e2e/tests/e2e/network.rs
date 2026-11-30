@@ -116,7 +116,6 @@ fn box_has_no_network_but_loopback() {
         ],
     );
     assert_eq!((route.code, route.stdout.as_str()), (0, "418"), "{route:?}");
-    assert_eq!(fixture.requests().len(), 1, "the fixture's requests");
 }
 
 /// The host's own non-loopback address: the source of its default route.

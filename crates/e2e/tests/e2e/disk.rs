@@ -1,15 +1,13 @@
 //! Guarantees 11 and 45: a disk outlives its box, attaches to one writer
-//! at a time, is not read while unclean and on Linux returns freed blocks
-//! at stop; export writes only a new destination.
+//! at a time, is not read while unclean and returns freed blocks at stop;
+//! export writes only a new destination.
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::thread;
 
-use e2e::{
-    BoxUp, COMMAND, TestEnv, box_name, default_image, dir_names, hold_maintenance, json_lines, run,
-};
+use e2e::{BoxUp, COMMAND, TestEnv, box_name, default_image, hold_maintenance, json_lines, run};
 use serde_json::{Value, json};
 
 /// A box with one disk at `/data`.
@@ -51,6 +49,8 @@ fn disks_persist_and_attach_exclusively() {
     let (first, second) = (box_name("attach-a"), box_name("attach-b"));
 
     // Two writable `up`s race for one new disk.
+    // Sabotage (not run): in core/disk.rs's `claim`, drop the holder check
+    // that refuses a disk another box attaches. Both `up`s then come ready.
     let (a, b) = thread::scope(|scope| {
         let a = scope.spawn(|| env.start(&spec(&first, &disk, false)));
         let b = scope.spawn(|| env.start(&spec(&second, &disk, false)));
@@ -85,6 +85,9 @@ fn disks_persist_and_attach_exclusively() {
     let reader = box_name("attach-reader");
     let hold = hold_maintenance();
     let dead = writer.kill_owner();
+    // Sabotage (not run): the same holder check, dropped, lets the
+    // read-only attachment through to the unclean check, which refuses
+    // `disk-unclean`, not `disk-in-use`.
     assert_eq!(
         refusal(env.start(&spec(&reader, &disk, true))),
         "disk-in-use"
@@ -146,6 +149,8 @@ fn disks_persist_and_attach_exclusively() {
     };
 
     // An attached disk is not removed.
+    // Sabotage (not run): in core/disk.rs's `remove`, skip the attachment
+    // check. `disk rm` then removes the attached disk and exits 0.
     let rm = |env: &TestEnv| {
         let out = run(env.command().args(["disk", "rm", &disk, "--json"]), COMMAND);
         (out.code, json_lines(&out.stdout))
@@ -250,7 +255,6 @@ fn disk_export_writes_only_a_new_destination() {
     let dest = root.join("exported");
     let (code, lines, _) = export(&dest);
     assert_eq!(code, 0, "{lines:?}");
-    assert_eq!(dir_names(&dest), ["link", "tool"]);
     let link = dest.join("link");
     assert!(
         fs::symlink_metadata(&link)

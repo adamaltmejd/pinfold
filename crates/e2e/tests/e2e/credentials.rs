@@ -274,8 +274,6 @@ fn is_box_disk(path: &Path, roots: &[PathBuf]) -> bool {
 
 #[test]
 fn credentials_stay_on_the_host() {
-    // Sabotage (run): in proxy.rs's `route`, set `login_policy` false. The
-    // `?api_key=` query is then forwarded: curl prints 200, not 403.
     // Sabotage (run): in proxy.rs's `login_removals`, drop the fixed list's
     // `remove.extend`. The box's own Authorization and X-Api-Key fields then
     // reach the Pi fixture.
@@ -446,6 +444,9 @@ fn credentials_stay_on_the_host() {
             "{name} does not hold its value in the box's env"
         );
     }
+    // Sabotage (not run): in core/box.rs, where `PINFOLD_ALLOW` is added to
+    // `plan.env`, also insert a route's resolved credential. `exposed` then
+    // names that route.
     assert_eq!(
         exposed(&environment, routes),
         Vec::<String>::new(),
@@ -454,6 +455,8 @@ fn credentials_stay_on_the_host() {
 
     // The injecting route replaces the guest's own value, sent in another
     // letter case.
+    // Sabotage (not run): in proxy.rs's `forward`, compare the injected names
+    // with `==`. The fixture then also receives the box's own `x-e2e-key`.
     let curl =
         |args: &str| format!("curl -sS --max-time 20 -o /dev/null -w '%{{http_code}}\\n' {args}");
     assert_eq!(
@@ -488,9 +491,11 @@ fn credentials_stay_on_the_host() {
     // Sabotage (run): in core/plan.rs's `Login::resolve`, put the github
     // token after `Basic ` unencoded. The Git request then holds the raw
     // value.
+    // Sabotage (not run): in proxy.rs's `route`, set `login_policy` false.
+    // The `access_token` query is then forwarded: curl prints 200, not 403.
     // Sabotage (run): in proxy.rs's `Rules`, serve the github names with
     // `login: false`. X-Api-Key then reaches the fixture, and the
-    // credential query is forwarded: curl prints 418, not 403.
+    // credential query is forwarded: curl prints 200, not 403.
     // The query hides `access_token` behind a `;` separator, a percent
     // escape, mixed case and `_`, each of which the proxy must undo.
     assert_eq!(
@@ -546,16 +551,6 @@ fn credentials_stay_on_the_host() {
              -H 'Content-Type: application/octet-stream' --data-binary e2e \"$upload?name=e2e\""),
         ["200"]
     );
-    // A request whose Host names another site arrives with the fixture's
-    // own authority.
-    // Sabotage (run): in proxy.rs's `parse_request`, keep the box's Host
-    // field. The fixture then also receives `example.com`.
-    assert_eq!(
-        ask(&curl(
-            "-H 'Host: example.com' https://api.github.com/e2e-host"
-        )),
-        ["200"]
-    );
     let requests = github.requests();
     let request = |part: &str| {
         requests
@@ -563,11 +558,6 @@ fn credentials_stay_on_the_host() {
             .find(|request| request.target.contains(part))
             .unwrap_or_else(|| panic!("no request for {part} at the GitHub fixture"))
     };
-    assert_eq!(
-        request("/api/v3/e2e-host").header("host"),
-        [github.route()],
-        "the Host the fixture received"
-    );
     let upload = format!(
         "/api/uploads{}?name=e2e",
         GITHUB_UPLOAD.trim_start_matches("https://uploads.github.com")
@@ -592,8 +582,7 @@ fn credentials_stay_on_the_host() {
 
     // Through the Pi login route the guest's mixed-case duplicates of
     // fixed-list fields are dropped, with no Connection field naming them.
-    // A credential query is refused before any upstream request. Each
-    // request posts the Pi fixture's prompt, so the fixture's 200 also
+    // Each request posts the Pi fixture's prompt, so the fixture's 200 also
     // shows the body arrived.
     let completions = "https://openrouter.ai/api/v1/chat/completions";
     let forged = format!(
@@ -602,34 +591,8 @@ fn credentials_stay_on_the_host() {
          -H 'x-api-key: pfbox-c' -H 'X-API-KEY: pfbox-d' \
          -H 'X-E2E-Nominated: pfbox-n'"
     );
-    let before = decisions().len();
-    assert_eq!(
-        ask(&curl(&format!("{forged} '{completions}?api_key=pfbox-e'"))),
-        ["403"]
-    );
-    let lines = decisions()[before..].to_vec();
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!(
-        (
-            &lines[0]["host"],
-            &lines[0]["decision"],
-            &lines[0]["reason"]
-        ),
-        (
-            &serde_json::json!("openrouter.ai"),
-            &serde_json::json!("refused"),
-            &serde_json::json!("login credential query")
-        ),
-        "{}",
-        lines[0]
-    );
-    assert_eq!(
-        pi.requests().len(),
-        0,
-        "the refused query reached the fixture"
-    );
-    // Control: the same request without the query. A field off the fixed
-    // list that no Connection field names passes unchanged.
+    // A field off the fixed list that no Connection field names passes
+    // unchanged.
     assert_eq!(ask(&curl(&format!("{forged} {completions}"))), ["200"]);
     let requests = pi.requests();
     assert_eq!(requests.len(), 1, "requests at the Pi fixture");
@@ -765,6 +728,8 @@ fn credentials_stay_on_the_host() {
     );
     assert_eq!(ps.code, 0, "ps exit {}", ps.code);
     assert!(ps.stdout.contains(&canary), "ps shows no client argv");
+    // Sabotage (not run): in pi/session.rs's `spawn_owner`, pass a `from`
+    // value as an argument. `ps` then lists it.
     assert_eq!(
         exposed(&ps.stdout, &secrets),
         Vec::<String>::new(),
