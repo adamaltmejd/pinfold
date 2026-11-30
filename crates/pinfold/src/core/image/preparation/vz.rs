@@ -47,13 +47,16 @@ pub(super) fn preflight() -> io::Result<()> {
     Ok(())
 }
 
-/// Wait until no VM holds the job's writable images. VZ's service ends
-/// with its client, but holds an exclusive `flock` on each until it has.
-pub(super) fn wait_orphan(state: &Path) -> io::Result<()> {
+/// Wait until no VM holds an image the claim `name` records. VZ's service
+/// ends with its client, but holds an exclusive `flock` on each until it has.
+pub(super) fn wait_orphan(name: &str) -> io::Result<()> {
+    let Some(record) = ownership::record(name)? else {
+        return Ok(());
+    };
     let deadline = Instant::now() + ORPHAN_WAIT;
-    for image in super::work_images(state) {
+    for image in &record.images {
         loop {
-            let file = match File::open(&image) {
+            let file = match File::open(image) {
                 Ok(file) => file,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => break,
                 Err(error) => return Err(error),
@@ -87,11 +90,12 @@ impl Boot {
 }
 
 /// The build phase's proxy endpoint: VZ's listener for port 3128 hands
-/// each connection to the proxy through it.
-pub(super) struct Proxy(mpsc::Sender<UnixStream>);
+/// each connection to the proxy through it. Past the proxy's connection
+/// cap of waiting connections, VZ's listener refuses more.
+pub(super) struct Proxy(mpsc::SyncSender<UnixStream>);
 
 pub(super) fn proxy(_generation: &str) -> io::Result<(proxy::Incoming, Proxy)> {
-    let (sender, receiver) = mpsc::channel();
+    let (sender, receiver) = mpsc::sync_channel(proxy::MAX_CONNECTIONS);
     Ok((proxy::Incoming::Handed(receiver), Proxy(sender)))
 }
 
@@ -224,10 +228,17 @@ fn watch(
             Err(RecvTimeoutError::Disconnected) => break Some("VZ's events ended".to_owned()),
         }
     };
-    if let Some(detail) = failure {
-        let _ = failed.send(io::Error::other(format!("builder VM: {detail}")));
-    }
-    vm.stop()
+    let stopped = vm.stop();
+    let Some(detail) = failure else {
+        return stopped;
+    };
+    let detail = format!("builder VM: {detail}");
+    let _ = failed.send(io::Error::other(detail.clone()));
+    // The join reports the failure too, whichever the job saw first.
+    Err(match stopped {
+        Ok(()) => io::Error::other(detail),
+        Err(error) => io::Error::other(format!("{detail}; stopping it: {error}")),
+    })
 }
 
 pub(super) fn empty_disk(path: &Path, bytes: u64, cancel: &AtomicBool) -> io::Result<()> {

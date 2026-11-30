@@ -269,7 +269,7 @@ impl Box {
                 ));
             }
             claim
-                .prepare(&state_dir, true)
+                .prepare(&state_dir, true, Vec::new())
                 .map_err(|error| ownership_error(&plan, error))?;
             Some(claim)
         } else {
@@ -406,7 +406,7 @@ impl Box {
         }
         if !prepared_early {
             claim
-                .prepare(&state_dir, false)
+                .prepare(&state_dir, false, Vec::new())
                 .map_err(|error| ownership_error(&plan, error))?;
         }
         // Disk refusals come after the name claim; returning drops the

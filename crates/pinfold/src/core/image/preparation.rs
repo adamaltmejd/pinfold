@@ -14,16 +14,19 @@ use firecracker as vmm;
 #[cfg(target_os = "macos")]
 use vz as vmm;
 
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+
+use nix::fcntl::Flock;
 
 use crate::core::{artifacts, ownership, sha256_hex};
 use crate::dirs;
 
 pub use catalog::{list as list_images, remove as remove_image, resolve as resolve_image};
 pub use job::build;
+#[cfg(target_os = "linux")]
 pub(crate) use job::work_images;
 
 pub(crate) use crate::image_limits::{OCI_BYTES, ROOT_BYTES};
@@ -51,13 +54,20 @@ pub fn purge_build_cache() -> io::Result<()> {
     let Some(idle) = ownership::try_name_lock(&name)? else {
         return Ok(());
     };
+    retire_orphan_job(&name, &idle)?;
     let cache = cache_dir()?;
-    vmm::wait_orphan(&cache.join("job"))?;
-    let retired = ownership::retire_orphan(&name, &idle)?;
     job::writable_snapshot(&cache.join("job"))?;
-    crate::core::absent_ok(fs::remove_dir_all(cache))?;
-    if let Some(record) = retired {
-        ownership::remove_record(&name, &record.generation)?;
+    crate::core::absent_ok(fs::remove_dir_all(cache))
+}
+
+/// Retire a dead build owner's claim, under its name lock, once no VM
+/// holds an image the claim records; its state may be another builder
+/// version's or another cache root's.
+pub(crate) fn retire_orphan_job(name: &str, lock: &Flock<File>) -> io::Result<()> {
+    vmm::wait_orphan(name)?;
+    if let Some(record) = ownership::retire_orphan(name, lock)? {
+        job::writable_snapshot(&record.state_dir)?;
+        ownership::remove_record(name, &record.generation)?;
     }
     Ok(())
 }

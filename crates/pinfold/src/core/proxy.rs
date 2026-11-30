@@ -58,7 +58,7 @@ const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// bytes in either direction, before the proxy closes it.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
-const MAX_CONNECTIONS: usize = 64;
+pub(crate) const MAX_CONNECTIONS: usize = 64;
 
 static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
 

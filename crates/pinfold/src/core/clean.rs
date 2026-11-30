@@ -291,11 +291,16 @@ pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
                 runtime.down(&record.name)?;
                 ownership::remove_record(&record.name, &record.generation)
             }
-            // A builder's claim is no Apple box: the next build or `clean`
-            // retires it (`preparation::wait_orphan`).
+            // A build job's claim, whichever cache root it is in, is no
+            // Apple box: its VMs are VZ's.
             #[cfg(not(target_os = "linux"))]
-            if record.name == crate::core::image::preparation::cache_name()? {
-                return Ok(());
+            if !record.images.is_empty() {
+                if ownership::record(&record.name)?
+                    .is_none_or(|current| current.generation != record.generation)
+                {
+                    return Ok(());
+                }
+                return crate::core::image::preparation::retire_orphan_job(&record.name, &_lock);
             }
             #[cfg(not(target_os = "linux"))]
             remove_orphan(runtime, &record.name, Some(&record.generation), &_lock).map(|_| ())

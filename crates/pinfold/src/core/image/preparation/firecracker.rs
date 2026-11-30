@@ -36,7 +36,7 @@ pub(super) fn preflight() -> io::Result<()> {
 }
 
 /// Retiring the claim waits for its VMM (`Firecracker::down`).
-pub(super) fn wait_orphan(_state: &Path) -> io::Result<()> {
+pub(super) fn wait_orphan(_name: &str) -> io::Result<()> {
     Ok(())
 }
 

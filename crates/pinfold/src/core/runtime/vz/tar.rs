@@ -8,41 +8,28 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 const BLOCK: usize = 512;
 
 /// Write `tree`'s entries, then the archive's end.
-pub(crate) fn write(
-    out: &mut impl Write,
-    tree: &Path,
-    cancel: Option<&AtomicBool>,
-) -> io::Result<()> {
-    entries(out, tree, Path::new(""), cancel)?;
+pub(crate) fn write(out: &mut impl Write, tree: &Path) -> io::Result<()> {
+    entries(out, tree, Path::new(""))?;
     out.write_all(&[0; 2 * BLOCK])
 }
 
-fn entries(
-    out: &mut impl Write,
-    directory: &Path,
-    relative: &Path,
-    cancel: Option<&AtomicBool>,
-) -> io::Result<()> {
+fn entries(out: &mut impl Write, directory: &Path, relative: &Path) -> io::Result<()> {
     let mut names = fs::read_dir(directory)?
         .map(|entry| entry.map(|entry| entry.file_name()))
         .collect::<io::Result<Vec<_>>>()?;
     names.sort();
     for name in names {
-        if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
         let path = directory.join(&name);
         let relative = relative.join(&name);
         let metadata = fs::symlink_metadata(&path)?;
         let mode = metadata.permissions().mode() & 0o7777;
         if metadata.is_dir() {
             header(out, &relative, b'5', mode, 0, b"")?;
-            entries(out, &path, &relative, cancel)?;
+            entries(out, &path, &relative)?;
         } else if metadata.is_file() {
             let file = File::options()
                 .read(true)

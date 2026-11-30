@@ -36,6 +36,9 @@ const CACHE_BYTES: u64 = 8 << 30;
 const CACHE_DISK: &str = "cache.ext4";
 /// The conversion's work disk, in the job's state directory.
 const CONVERTER_DISK: &str = "converter.ext4";
+/// A job's input disk and selected-bases staging, in its phase directory.
+const INPUT_DISK: &str = "input.ext4";
+const STAGING_DISK: &str = "selected.staging.ext4";
 const WORK_BYTES: u64 = 7 << 30;
 pub(super) const JOB_TIME: Duration = Duration::from_secs(300);
 const INPUT_BYTES: u64 = 512 << 20;
@@ -207,10 +210,22 @@ impl InputBudget {
 }
 
 /// The images a build job's VMM may write, from the job's state directory:
-/// its claim's liveness (`runtime::firecracker::vmm_alive`, `vz::wait_orphan`).
+/// its claim's liveness on Linux (`runtime::firecracker::vmm_alive`).
 pub(crate) fn work_images(state: &Path) -> [PathBuf; 2] {
     let cache = state.parent().unwrap_or(state);
     [cache.join(CACHE_DISK), state.join(CONVERTER_DISK)]
+}
+
+/// Every image a job's VMs may write, the macOS formatter's targets
+/// included. The claim records them before any VM starts (`vz::wait_orphan`).
+fn job_images(state: &Path) -> Vec<PathBuf> {
+    let mut images = work_images(state).to_vec();
+    images.extend([
+        state.join("build").join(INPUT_DISK),
+        state.join("build").join(STAGING_DISK),
+        state.join("convert").join(INPUT_DISK),
+    ]);
+    images
 }
 
 pub fn build(request: BuildRequest) -> io::Result<Result<(), String>> {
@@ -233,7 +248,7 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
     }
     .ok_or_else(|| io::Error::other("builder-in-use: another build owns the cache"))?;
     let state = super::cache_dir()?.join("job");
-    vmm::wait_orphan(&state)?;
+    vmm::wait_orphan(&name)?;
     claim.retire_previous()?;
     vmm::claimed(&claim)?;
     let restoring = {
@@ -246,7 +261,7 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
         _ = interrupt.recv() => { let _ = restoring.await; return Err(io::ErrorKind::Interrupted.into()); },
         _ = terminate.recv() => { let _ = restoring.await; return Err(io::ErrorKind::Interrupted.into()); },
     }
-    claim.prepare(&state, false)?;
+    claim.prepare(&state, false, job_images(&state))?;
     let mut proxy = None;
     let result = {
         let work = run_transaction(
@@ -275,7 +290,7 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
     // before deleting state.
     let cleanup = async {
         stopped_proxy?;
-        vmm::wait_orphan(&state)?;
+        vmm::wait_orphan(&name)?;
         claim.retire_previous()?;
         let writable = tokio::task::spawn_blocking(move || {
             writable_snapshot(&state)?;
@@ -816,7 +831,7 @@ async fn run_job(
 ) -> io::Result<Received> {
     check_cancel(cancel)?;
     catalog::directory(state)?;
-    let disk = state.join("input.ext4");
+    let disk = state.join(INPUT_DISK);
     let selected_disk = state.join("selected.ext4");
     let formatting = {
         let input = input.to_path_buf();
@@ -864,7 +879,7 @@ async fn run_job(
         let expected = expected.clone();
         let destination = output_path.to_path_buf();
         let selected = state.join("selected");
-        let staging = state.join("selected.staging.ext4");
+        let staging = state.join(STAGING_DISK);
         let inputs = prepared.inputs.clone();
         let input_bytes = prepared.input_bytes;
         let cache = prepared.cache;
@@ -966,8 +981,11 @@ async fn run_job(
             },
         }
     }.await;
-    vm.stop().await?;
+    // The job's own error says more than the VM's; the VM's still fails an
+    // otherwise complete job.
+    let stopped = vm.stop().await;
     let received = received?;
+    stopped?;
     if phase.egress() && matches!(&received, Received::Oci(_) | Received::Failed(_)) {
         clean_cache(prepared, cancel, claim, audit).await?;
     }

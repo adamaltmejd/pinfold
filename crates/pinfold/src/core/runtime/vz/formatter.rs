@@ -7,6 +7,7 @@
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 use nix::fcntl::FlockArg;
 
 use super::{Config, Disk, Event, Vm};
-use crate::core::{artifacts, ownership};
+use crate::core::{artifacts, ownership, pipe};
 use crate::init::exec_wire::{FAILED, FrameReader, write_frame};
 use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY};
 
@@ -160,14 +161,25 @@ fn run(
                 && payload.is_empty()
                 && let Some(tree) = input.take()
             {
-                let mut connection = vm.connect(CONTROL_PORT)?;
-                connection
-                    .set_write_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
-                let mut writer = io::BufWriter::new(&mut connection);
-                super::tar::write(&mut writer, tree, cancel)?;
-                writer.flush()?;
-                drop(writer);
-                _connection = Some(connection);
+                let connection = vm.connect(CONTROL_PORT)?;
+                connection.set_nonblocking(true)?;
+                let mut writer = io::BufWriter::new(Input {
+                    stream: connection,
+                    deadline,
+                    cancel,
+                });
+                if let Err(error) =
+                    super::tar::write(&mut writer, tree).and_then(|()| writer.flush())
+                {
+                    check(deadline, cancel)?;
+                    return Err(error);
+                }
+                _connection = Some(
+                    writer
+                        .into_inner()
+                        .map_err(|error| error.into_error())?
+                        .stream,
+                );
                 continue;
             }
             return match kind {
@@ -188,6 +200,40 @@ fn run(
             }
         }
         check(deadline, cancel)?;
+    }
+}
+
+/// The input connection. Each write waits for room until the deadline and
+/// fails on cancellation, so a slow guest cannot hold a large file's
+/// transfer past the deadline.
+struct Input<'a> {
+    stream: UnixStream,
+    deadline: Instant,
+    cancel: Option<&'a AtomicBool>,
+}
+
+impl Write for Input<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        pipe::write_all(
+            &mut self.stream,
+            bytes,
+            self.deadline,
+            self.cancel,
+            "build-input",
+        )
+        .map_err(|error| {
+            // Callers of `write` retry Interrupted; cancellation must end them.
+            if error.kind() == io::ErrorKind::Interrupted {
+                io::Error::new(io::ErrorKind::ConnectionAborted, error)
+            } else {
+                error
+            }
+        })?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 

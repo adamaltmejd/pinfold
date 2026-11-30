@@ -15,7 +15,7 @@ use std::io;
 use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -68,8 +68,8 @@ pub(crate) struct Config<'a> {
     /// Where VZ writes the guest's console.
     pub console: &'a Path,
     /// Where guest connections to host port 3128 go; without it the port
-    /// has no listener and resets them.
-    pub proxy: Option<&'a Sender<UnixStream>>,
+    /// has no listener and resets them. A full channel refuses one.
+    pub proxy: Option<&'a SyncSender<UnixStream>>,
 }
 
 /// What VZ reports to the owner.
@@ -134,7 +134,7 @@ define_class!(
 define_class!(
     #[unsafe(super(NSObject))]
     #[name = "PinfoldVzProxyListener"]
-    #[ivars = Sender<UnixStream>]
+    #[ivars = SyncSender<UnixStream>]
     struct ProxyListener;
 
     unsafe impl NSObjectProtocol for ProxyListener {}
@@ -147,7 +147,9 @@ define_class!(
             connection: &VZVirtioSocketConnection,
             _device: &VZVirtioSocketDevice,
         ) -> bool {
-            adopt(connection).is_some_and(|stream| self.ivars().send(stream).is_ok())
+            // Never blocks VZ's queue: a full or closed channel drops the
+            // duplicate and refuses the connection.
+            adopt(connection).is_some_and(|stream| self.ivars().try_send(stream).is_ok())
         }
     }
 );
@@ -192,7 +194,7 @@ impl BootListener {
 }
 
 impl ProxyListener {
-    fn new(sender: Sender<UnixStream>) -> Retained<Self> {
+    fn new(sender: SyncSender<UnixStream>) -> Retained<Self> {
         let this = Self::alloc().set_ivars(sender);
         // SAFETY: NSObject's init on a fresh allocation.
         unsafe { msg_send![super(this), init] }

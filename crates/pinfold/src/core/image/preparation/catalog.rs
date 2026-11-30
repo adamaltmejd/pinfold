@@ -409,7 +409,12 @@ struct Rootfs {
 fn native(platform: &Platform) -> bool {
     platform.os == "linux"
         && platform.architecture == ARCHITECTURE
-        && platform.variant.as_deref().is_none_or(str::is_empty)
+        // `v8` is arm64's baseline, the same platform spelled out.
+        && match platform.variant.as_deref() {
+            None | Some("") => true,
+            Some("v8") => ARCHITECTURE == "arm64",
+            Some(_) => false,
+        }
 }
 
 fn descriptor(
