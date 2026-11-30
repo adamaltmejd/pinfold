@@ -82,7 +82,18 @@ pub struct Server {
 }
 
 /// The times of a [`Handoff`]'s refusals the proxy has not logged yet.
-type Refusals = Arc<Mutex<Vec<u64>>>;
+type Refusals = Arc<Mutex<Pending>>;
+
+/// At most this many refusals wait to be logged; past it the next one
+/// fails the audit, as a full log does.
+#[cfg(target_os = "macos")]
+const MAX_PENDING_REFUSALS: usize = 4096;
+
+#[derive(Default)]
+pub(crate) struct Pending {
+    times: Vec<u64>,
+    overflowed: bool,
+}
 
 impl Server {
     /// Log a [`Handoff`]'s pending refusals now, then fail if the audit log
@@ -211,10 +222,12 @@ impl Handoff {
                     let _ = (&client).write(refusal(None, 503, "connection cap").as_bytes());
                 }
                 // Held only to push; the drain records after releasing it.
-                self.refused
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(now());
+                let mut pending = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+                if pending.times.len() < MAX_PENDING_REFUSALS {
+                    pending.times.push(now());
+                } else {
+                    pending.overflowed = true;
+                }
                 true
             }
             Err(mpsc::TrySendError::Disconnected(_)) => false,
@@ -224,11 +237,14 @@ impl Handoff {
 
 /// Log the refusals a [`Handoff`] made since the last call. A concurrent
 /// call waits until the refusals another has taken are recorded.
-fn log_refused(refused: &Mutex<Vec<u64>>, log: &AuditLog) {
+fn log_refused(refused: &Mutex<Pending>, log: &AuditLog) {
     let _draining = log.draining.lock().unwrap_or_else(PoisonError::into_inner);
-    let times = std::mem::take(&mut *refused.lock().unwrap_or_else(PoisonError::into_inner));
-    for time in times {
+    let pending = std::mem::take(&mut *refused.lock().unwrap_or_else(PoisonError::into_inner));
+    for time in pending.times {
         let _ = record_at(log, time, "", "refused", "connection cap", None);
+    }
+    if pending.overflowed {
+        log.fail();
     }
 }
 
@@ -1856,6 +1872,18 @@ impl AuditLog {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
+    }
+
+    /// Latch a failure no append reported, notifying the owner.
+    fn fail(&self) {
+        if let Some(failure) = self
+            .failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            let _ = failure.send(());
+        }
     }
 
     fn failed(&self) -> bool {
