@@ -1420,7 +1420,10 @@ payloads together are at most 1 GiB. Caller context keeps its separate 512 MiB
 bound. Snapshot accounting includes filesystem allocation and directory
 overhead. The converter receives only the host's validated read-only OCI
 layout, has no egress, and flattens with pinned BuildKit and the guest's tar and
-mkfs.ext4. It runs no inherited image trigger and leaves the original OCI
+mkfs.ext4. Both job VMs use the build claim's generation socket
+directory (Lifecycle step 3); on Linux the proxy's socket name is removed
+from it before the converter starts, so nothing in the converter's jail can
+reach the proxy. The converter runs no inherited image trigger and leaves the original OCI
 configuration unchanged. Ownership, modes, links, whiteouts, capabilities and
 ACL metadata must survive. The host receives the raw root as opaque bounded
 hashed bytes and reuses only a completed representation whose manifest,

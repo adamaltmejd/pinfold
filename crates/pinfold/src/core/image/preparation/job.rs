@@ -248,7 +248,6 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
             "builder-in-use: an earlier build ended uncleanly; `pinfold box prune` or `pinfold clean` resolves it",
         ));
     }
-    vmm::claimed(&claim)?;
     claim.prepare(&state, false, job_images(&state))?;
     // Only a confirmed cleanup removes the record: a VM may hold its images.
     claim.starting();
@@ -289,9 +288,8 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
         .await
         .map_err(io::Error::other)
         .and_then(|result| result);
-        let sockets = vmm::released(&claim);
-        let cleanup = claim.finish(writable.is_ok() && sockets.is_ok()).await;
-        writable.and(sockets).and(cleanup)
+        let cleanup = claim.finish(writable.is_ok()).await;
+        writable.and(cleanup)
     }
     .await;
     if let Err(error) = cleanup {
@@ -350,7 +348,7 @@ async fn run_transaction(
         }),
     )?;
     let egress_log = runs::egress_log(&generation)?;
-    let (incoming, port) = vmm::proxy(&generation)?;
+    let (incoming, port) = vmm::proxy(claim.sockets())?;
     let server = proxy::start(
         incoming,
         &Egress {
@@ -866,7 +864,7 @@ async fn run_job(
     let mut vm = vmm::Vm::start(
         &prepared.boot,
         state,
-        claim.generation(),
+        claim.sockets(),
         phase.egress().then_some(port),
         &drives,
     )?;

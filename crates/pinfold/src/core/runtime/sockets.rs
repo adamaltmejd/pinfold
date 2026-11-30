@@ -101,7 +101,7 @@ fn check(file: &File, directory: bool) -> io::Result<()> {
 
 /// Open every component without following a link. Ancestors may be public;
 /// the final directory must be private and owned by this user.
-pub(crate) fn checked_directory(path: &Path) -> io::Result<File> {
+fn checked_directory(path: &Path) -> io::Result<File> {
     if !path.is_absolute() {
         return Err(failure("socket directory is not absolute"));
     }
@@ -280,6 +280,14 @@ impl Sockets {
     pub fn bind_boot(&self) -> io::Result<std::os::unix::net::UnixListener> {
         self.validate()?;
         bind_at(&self.vsock, OsStr::new("v.sock_1000"))
+    }
+
+    /// Unlink `leaf` in the `v` directory, so the next VMM in this
+    /// generation can bind it, or so nothing can reach it.
+    #[cfg(target_os = "linux")]
+    pub fn remove_vsock(&self, leaf: &str) -> io::Result<()> {
+        self.validate()?;
+        unlink_at(&self.vsock, OsStr::new(leaf), UnlinkatFlags::NoRemoveDir)
     }
 
     #[cfg(target_os = "linux")]
@@ -580,13 +588,6 @@ fn parent_leaf(path: &Path) -> io::Result<(File, &OsStr)> {
         .file_name()
         .ok_or_else(|| failure("socket has no name"))?;
     Ok((directory, leaf))
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn bind(path: &Path) -> io::Result<std::os::unix::net::UnixListener> {
-    check_length(path)?;
-    let (directory, leaf) = parent_leaf(path)?;
-    bind_at(&directory, leaf)
 }
 
 pub(crate) fn bind_at(

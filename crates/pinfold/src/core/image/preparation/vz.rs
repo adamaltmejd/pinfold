@@ -16,11 +16,11 @@ use tokio::sync::oneshot;
 
 use super::catalog;
 use crate::core::artifacts;
-use crate::core::ownership::Claim;
 use crate::core::pipe::check_cancel;
 use crate::core::proxy;
 use crate::core::runtime::{
     self,
+    sockets::Sockets,
     vz::{self, Config, Disk, Event, formatter},
 };
 
@@ -60,17 +60,9 @@ impl Boot {
 /// each connection to the proxy through it.
 pub(super) struct Proxy(proxy::Handoff);
 
-pub(super) fn proxy(_generation: &str) -> io::Result<(proxy::Incoming, Proxy)> {
+pub(super) fn proxy(_sockets: &Sockets) -> io::Result<(proxy::Incoming, Proxy)> {
     let (incoming, handoff) = proxy::handoff();
     Ok((incoming, Proxy(handoff)))
-}
-
-pub(super) fn claimed(_claim: &Claim) -> io::Result<()> {
-    Ok(())
-}
-
-pub(super) fn released(_claim: &Claim) -> io::Result<()> {
-    Ok(())
 }
 
 pub(super) struct Vm {
@@ -84,7 +76,7 @@ impl Vm {
     pub(super) fn start(
         boot: &Boot,
         state: &Path,
-        _generation: &str,
+        _sockets: &Sockets,
         proxy: Option<&Proxy>,
         drives: &[(PathBuf, bool)],
     ) -> io::Result<Self> {
