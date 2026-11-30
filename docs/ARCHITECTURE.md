@@ -617,8 +617,8 @@ The box spec `up` reads from stdin:
   kernel's filesystems hold the box's controls. So is one at or below
   `/tmp`, or at `/`, `/etc` or `/etc/resolv.conf`, which would hide or
   fill Always applied's `/tmp` or empty `/etc/resolv.conf`.
-- A mount or disk path holding `,` or an ASCII control character is
-  refused as `spec`, naming the path.
+- A mount or disk path holding an ASCII control character is refused as
+  `spec`, naming the path.
 
 #### Other validation
 
