@@ -346,12 +346,16 @@ fn discover(root: &Path, resolve: bool) -> io::Result<(Option<Locator>, bool)> {
             live.push(record);
             continue;
         }
-        if !resolve {
-            return Err(unclean());
-        }
         let Some(lock) = ownership::try_name_lock(&record.name)? else {
             return Err(unavailable());
         };
+        if !resolve {
+            // An owner that ended cleanly since the listing removed its record.
+            if ownership::record(&record.name)?.is_some_and(|r| r.generation == record.generation) {
+                return Err(unclean());
+            }
+            continue;
+        }
         // Strict targeted removal checks liveness and resumes durable retirement.
         removed |= clean::remove_orphan(runtime(), &record.name, Some(&record.generation), &lock)?;
     }

@@ -421,7 +421,7 @@ impl Box {
             prepared_disks.map_err(|_| io::Error::other("disk preparation worker failed"))?;
         claim.restore_startup_control(control);
         if stopped.is_some() || claimed.is_err() {
-            // A formatter VM that still holds a disk keeps the claim.
+            // A formatter VM still holding an image it records keeps the claim.
             claim.starting();
             let released = runtime::wait_released(&plan.name);
             if let Err(error) = claim.finish(released.is_ok()).await {
@@ -518,10 +518,15 @@ impl Box {
                 if let Some(preparing) = progress.preparing.take() {
                     let _ = preparing.await;
                 }
-                if let Some(booting) = progress.booting.take()
-                    && let Ok(Ok(child)) = booting.await
-                {
-                    progress.child = Some(child);
+                // VZ may not have confirmed a failed start: that VM may still
+                // run. Firecracker's VMM is the owner's child, reaped on failure.
+                let mut start_failed = false;
+                if let Some(booting) = progress.booting.take() {
+                    match booting.await {
+                        Ok(Ok(child)) => progress.child = Some(child),
+                        Ok(Err(_)) => start_failed = cfg!(target_os = "macos"),
+                        Err(_) => {}
+                    }
                 }
                 if let Some(finishing) = progress.finishing.take() {
                     let _ = finishing.await;
@@ -533,6 +538,7 @@ impl Box {
                         let (removed, status) = child.abort(&plan.name).await;
                         (removed.map(drop), Some(status))
                     }
+                    None if start_failed => (Err(io::Error::other("the VM's start failed")), None),
                     None => (runtime::wait_released(&plan.name), None),
                 };
                 let workers = stop_proxy(&mut progress.proxy);
@@ -543,7 +549,9 @@ impl Box {
                 if let Err(error) = claim.finish(removed.is_ok()).await {
                     crate::core::process::diagnostic(format_args!("startup cleanup: {error}"));
                 }
-                removed?;
+                if !start_failed {
+                    removed?;
+                }
                 return Err(match stop {
                     Stop::Signal => UpError::Signal,
                     Stop::Control => UpError::Control,

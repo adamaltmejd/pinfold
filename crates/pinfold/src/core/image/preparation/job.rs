@@ -253,7 +253,7 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
     // A dead build's claim stays until `clean` or `box prune` retires it.
     if ownership::record(&name)?.is_some() {
         return Err(io::Error::other(
-            "builder-in-use: an earlier build ended uncleanly; `pinfold clean` resolves it",
+            "builder-in-use: an earlier build ended uncleanly; `pinfold box prune` or `pinfold clean` resolves it",
         ));
     }
     let restoring = {

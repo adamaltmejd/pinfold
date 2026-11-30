@@ -279,8 +279,8 @@ the owner dies, its VM ends with it and the box has no way out (fails
 closed).
 
 An abnormal end leaves its claim in place, and pinfold recovers nothing
-on its own: an owner's death, a VM stop or start the VMM never confirms,
-a failed start or teardown whose VM may still hold an image. The claim
+on its own: an owner's death, a VM stop the VMM never confirms, a failed
+VZ start, a failed start or teardown whose VM may still hold an image. The claim
 keeps its disks attached and their unclean marks, `box list` shows the
 box `unclean` once its owner is gone, and a start of its name, a
 project launch or a build on that cache is refused until the claim is
@@ -410,14 +410,15 @@ Early refusals create no box, box state, disk, seeds or extracted profile
 resources. `disk-in-use`, `disk-unclean` and `limit` are decided after
 the claim; they release it and leave no state. Failed-start cleanup
 retires the claim and removes its state once no VM of it holds an image
-(Transport); otherwise the claim, state and disks remain unclean
-(Lifecycle). It rolls back no disk or seed, and fetched artifacts may
+(Transport); otherwise, and after a failed VZ start, the claim, state and
+disks remain unclean (Lifecycle). It rolls back no disk or seed, and fetched artifacts may
 already exist.
 Stable coordination lock files may remain. `up` resolves `image` in the
 local image catalog (Image preparation); `image-missing` means it could
 not.
 
-When `up` fails after it began creating, it removes what it made, prints one
+When `up` fails after it began creating, it ends as failed-start cleanup
+above does, prints one
 `failed` line instead of `ready` or `down`, and exits 1:
 
 ```json

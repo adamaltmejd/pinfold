@@ -62,8 +62,7 @@ fn a_projects_sessions_share_one_box() {
     // in it or the config root. Control: a configured disk project's fetch
     // from that root passes admission and runs the pass, then fails for
     // want of a project disk; a fetch that succeeds needs a disk, and any
-    // command that makes one spends the pass first. Held, since a pass
-    // prunes host-wide.
+    // command that makes one spends the pass first.
     let fresh = env.root().join("fresh-state");
     fs::create_dir(&fresh).unwrap();
     let fetch_fresh = |project: &Project| {
