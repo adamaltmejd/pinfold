@@ -451,8 +451,29 @@ fn list_disk_images() -> io::Result<Vec<DiskInfo>> {
     Ok(disks)
 }
 
+/// A failure after which a VM may still run and hold its images: VZ never
+/// confirmed its stop. The caller keeps the claim and the images, so
+/// recovery can probe them (Transport).
+#[derive(Debug)]
+pub(crate) struct Unconfirmed(pub String);
+
+impl std::fmt::Display for Unconfirmed {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unconfirmed {}
+
+pub(crate) fn unconfirmed(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<Unconfirmed>())
+}
+
 /// A new sparse image of `bytes`, mode 0600, that `format` makes ext4. The
-/// image is closed before `format` runs, and removed if it fails.
+/// image is closed before `format` runs, and removed if it fails, unless
+/// the formatter's stop is [`Unconfirmed`].
 fn create_disk_image(
     name: &str,
     bytes: u64,
@@ -468,7 +489,7 @@ fn create_disk_image(
         .open(&path)?
         .set_len(bytes)
         .and_then(|()| format(&path));
-    if made.is_err() {
+    if made.as_ref().is_err_and(|error| !unconfirmed(error)) {
         let _ = std::fs::remove_file(&path);
     }
     made

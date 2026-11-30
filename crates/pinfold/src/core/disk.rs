@@ -81,43 +81,46 @@ impl Claimed {
         with_deadline(
             std::time::Duration::from_secs(300),
             |cancel| match startup_locks(&names, cancel) {
-                Ok(_locks) => {
-                    let attached = match complete_attachments(Some(name)) {
-                        Ok(attached) => attached,
-                        Err(error) => {
-                            diagnostic(format_args!("startup cleanup: disk attachments: {error}"));
-                            return;
-                        }
-                    };
-                    for disk in self
-                        .created
-                        .iter()
-                        .filter(|disk| !attached.contains_key(&disk.name))
-                    {
-                        let result = runtime
-                            .remove_disk(&disk.name)
-                            .and_then(|()| unmark(&disk.name, UNCLEAN))
-                            .and_then(|()| unmark(&disk.name, UNFILLED));
-                        if let Err(error) = result {
-                            diagnostic(format_args!(
-                                "startup cleanup: disk {:?}: {error}",
-                                disk.name
-                            ));
-                        }
-                    }
-                    for disk in self
-                        .marked
-                        .iter()
-                        .filter(|disk| !attached.contains_key(*disk))
-                    {
-                        if let Err(error) = unmark(disk, UNCLEAN) {
-                            diagnostic(format_args!("startup cleanup: disk {disk:?}: {error}"));
-                        }
-                    }
-                }
+                Ok(_locks) => self.undo_locked(runtime, name),
                 Err(error) => diagnostic(format_args!("startup cleanup: disk locks: {error}")),
             },
         );
+    }
+
+    /// [`Claimed::undo`], for a caller that holds its disks' locks.
+    fn undo_locked(&self, runtime: &dyn Runtime, name: &str) {
+        let attached = match complete_attachments(Some(name)) {
+            Ok(attached) => attached,
+            Err(error) => {
+                diagnostic(format_args!("startup cleanup: disk attachments: {error}"));
+                return;
+            }
+        };
+        for disk in self
+            .created
+            .iter()
+            .filter(|disk| !attached.contains_key(&disk.name))
+        {
+            let result = runtime
+                .remove_disk(&disk.name)
+                .and_then(|()| unmark(&disk.name, UNCLEAN))
+                .and_then(|()| unmark(&disk.name, UNFILLED));
+            if let Err(error) = result {
+                diagnostic(format_args!(
+                    "startup cleanup: disk {:?}: {error}",
+                    disk.name
+                ));
+            }
+        }
+        for disk in self
+            .marked
+            .iter()
+            .filter(|disk| !attached.contains_key(*disk))
+        {
+            if let Err(error) = unmark(disk, UNCLEAN) {
+                diagnostic(format_args!("startup cleanup: disk {disk:?}: {error}"));
+            }
+        }
     }
 }
 
@@ -237,18 +240,25 @@ pub fn claim(
         claimed.created.push(disk.clone());
     }
     let mut created = Vec::new();
+    let new: BTreeSet<String> = claimed
+        .created
+        .iter()
+        .map(|disk| disk.name.clone())
+        .collect();
+    let attachments = |formatting: bool| {
+        disks
+            .iter()
+            .map(|disk| Attachment {
+                name: disk.name.clone(),
+                readonly: disk.readonly && !(formatting && new.contains(&disk.name)),
+            })
+            .collect()
+    };
     let result = (|| {
-        // The claim records every disk before any is made, so its liveness
-        // covers a formatter VM writing one (Disks).
-        claim.attach(
-            disks
-                .iter()
-                .map(|disk| Attachment {
-                    name: disk.name.clone(),
-                    readonly: disk.readonly,
-                })
-                .collect(),
-        )?;
+        // The claim records every disk before any is made, and a new one
+        // as written, so its liveness covers a formatter VM writing one
+        // (Disks).
+        claim.attach(attachments(true))?;
         for disk in &claimed.created {
             check_cancel(cancel)?;
             if existing.contains(&disk.name)
@@ -267,6 +277,7 @@ pub fn claim(
             runtime.create_disk(&disk.name, disk.bytes())?;
             created.push(disk.clone());
         }
+        claim.attach(attachments(false))?;
         check_cancel(cancel)?;
         for disk in disks.iter().filter(|disk| !disk.readonly) {
             if !unclean(&disk.name)? {
@@ -287,9 +298,14 @@ pub fn claim(
         Ok(())
     })();
     if let Err(error) = result {
+        // A formatter VM that may still write its disk keeps the claim
+        // and the disk, so recovery can probe it.
+        if crate::core::runtime::unconfirmed(&error) {
+            return Err(Err(error));
+        }
         claimed.created = created;
         match claim.retire() {
-            Ok(()) => claimed.undo(runtime, name),
+            Ok(()) => claimed.undo_locked(runtime, name),
             Err(error) => diagnostic(format_args!("startup cleanup: retirement: {error}")),
         }
         return Err(Err(error));

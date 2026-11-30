@@ -37,6 +37,7 @@ use objc2_virtualization::{
 };
 
 use crate::core::proxy::Handoff;
+use crate::core::runtime::Unconfirmed;
 use crate::init::{BOOT_PORT, PROXY_PORT};
 
 /// VZ's limit on a VM's virtio devices, of every kind together. Its
@@ -292,7 +293,7 @@ impl Vm {
                     return Err(io::Error::other(format!("VZ start: {detail}")));
                 }
                 Ok(_) => {}
-                Err(_) => return Err(io::Error::other("VZ start timed out")),
+                Err(_) => return Err(io::Error::other(Unconfirmed("VZ start timed out".into()))),
             }
         }
     }
@@ -341,7 +342,8 @@ impl Vm {
     /// Stop the VM through VZ and wait for its stopped state. A VM
     /// already stopped, and VZ's error state, fail it. A confirmed stop
     /// returns what came first of a guest restart or an unrequested stop
-    /// not yet taken from [`Vm::events`].
+    /// not yet taken from [`Vm::events`]. A failure after which the VM may
+    /// still run is [`Unconfirmed`].
     pub(crate) fn stop(self) -> io::Result<Option<String>> {
         let (machine, sender) = (Arc::clone(&self.connector.machine), self.sender.clone());
         self.connector.queue.exec_async(move || {
@@ -388,7 +390,7 @@ impl Vm {
             match self.events.recv_timeout(remaining) {
                 Ok(Event::StopDone(result)) => break result,
                 Ok(event) => note(event),
-                Err(_) => return Err(io::Error::other("VZ stop timed out")),
+                Err(_) => return Err(io::Error::other(Unconfirmed("VZ stop timed out".into()))),
             }
         };
         let state = self.state();
@@ -397,12 +399,14 @@ impl Vm {
         while let Ok(event) = self.events.try_recv() {
             note(event);
         }
-        done.map_err(|error| io::Error::other(format!("VZ stop: {error}")))?;
+        let failed = match (done, state) {
+            (Ok(()), State::Stopped) => return Ok(unexpected),
+            (Err(error), _) => format!("VZ stop: {error}"),
+            (Ok(()), other) => format!("VZ reports the VM in state {other:?} after its stop"),
+        };
         match state {
-            State::Stopped => Ok(unexpected),
-            other => Err(io::Error::other(format!(
-                "VZ reports the VM in state {other:?} after its stop"
-            ))),
+            State::Stopped | State::Error => Err(io::Error::other(failed)),
+            _ => Err(io::Error::other(Unconfirmed(failed))),
         }
     }
 }
@@ -419,7 +423,11 @@ impl Connector {
         let machine = Arc::clone(&self.machine);
         self.queue.exec_async(move || {
             let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
-            let device = &guard.0.as_ref().expect("the VM is built").device;
+            // A broker client may outlive the VM.
+            let Some(device) = guard.0.as_ref().map(|machine| &machine.device) else {
+                let _ = sender.send(Err("the VM is gone".to_owned()));
+                return;
+            };
             let held = Arc::clone(&machine);
             let block = RcBlock::new(
                 move |connection: *mut VZVirtioSocketConnection, error: *mut NSError| {
@@ -473,12 +481,15 @@ impl Connector {
         });
     }
 
-    /// Run `work` on the VM's queue with its objects, and wait for it.
+    /// Run `work` on the VM's queue with its objects, unless they are
+    /// released, and wait for it.
     fn on_queue(&self, work: impl FnOnce(&Machine) + Send) {
         let machine = &self.machine;
         self.queue.exec_sync(|| {
             let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
-            work(guard.0.as_ref().expect("the VM is built"));
+            if let Some(machine) = guard.0.as_ref() {
+                work(machine);
+            }
         });
     }
 }

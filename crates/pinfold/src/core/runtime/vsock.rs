@@ -121,7 +121,8 @@ fn unanswered(port: u32) -> io::Error {
 }
 
 /// The generation's vsock socket: Firecracker's own, or on macOS the box
-/// owner's, which hands over a connection it opened through VZ.
+/// owner's broker, which relays a connection it opened through VZ. Both
+/// answer a CONNECT with a line starting `OK `.
 impl Dial for Sockets {
     fn dial(
         &self,
@@ -139,89 +140,21 @@ impl Dial for Sockets {
             cancel,
             operation,
         )?;
-        #[cfg(target_os = "macos")]
-        return received(&connection, port, deadline, cancel, operation);
-        #[cfg(target_os = "linux")]
-        {
-            // One byte at a time: what follows the line is the guest's.
-            let mut line = Vec::new();
-            let mut byte = [0];
-            while line.len() < 64 {
-                match crate::core::pipe::read(
-                    &mut connection,
-                    &mut byte,
-                    deadline,
-                    cancel,
-                    operation,
-                )? {
-                    0 => break,
-                    _ if byte[0] == b'\n' => break,
-                    _ => line.push(byte[0]),
-                }
-            }
-            if !line.starts_with(b"OK ") {
-                return Err(unanswered(port));
-            }
-            Ok(connection)
-        }
-    }
-}
-
-/// The owner's answer to a CONNECT: `OK` and a newline, carrying the
-/// connection (`vz::Box`'s broker).
-#[cfg(target_os = "macos")]
-fn received(
-    owner: &UnixStream,
-    port: u32,
-    deadline: Instant,
-    cancel: Option<&AtomicBool>,
-    operation: &str,
-) -> io::Result<UnixStream> {
-    use nix::sys::socket::{ControlMessageOwned, MsgFlags, recvmsg};
-    use std::os::fd::{AsFd, AsRawFd, FromRawFd};
-    let (mut line, mut connection) = (Vec::new(), None);
-    while !line.ends_with(b"\n") && line.len() < 64 {
-        crate::core::pipe::wait_ready(
-            Some(owner.as_fd()),
-            nix::poll::PollFlags::POLLIN,
-            deadline,
-            cancel,
-            operation,
-        )?;
-        let mut bytes = [0; 64];
-        let mut space = nix::cmsg_space!(std::os::fd::RawFd);
-        let mut iov = [io::IoSliceMut::new(&mut bytes)];
-        let message = match recvmsg::<()>(
-            owner.as_raw_fd(),
-            &mut iov,
-            Some(&mut space),
-            MsgFlags::MSG_DONTWAIT,
-        ) {
-            Ok(message) => message,
-            Err(nix::errno::Errno::EAGAIN | nix::errno::Errno::EINTR) => continue,
-            Err(error) => return Err(error.into()),
-        };
-        for control in message.cmsgs()? {
-            if let ControlMessageOwned::ScmRights(fds) = control {
-                for fd in fds {
-                    // SAFETY: the kernel gave this process the descriptor.
-                    let stream = unsafe { UnixStream::from_raw_fd(fd) };
-                    connection.get_or_insert(stream);
-                }
+        // One byte at a time: what follows the line is the guest's.
+        let mut line = Vec::new();
+        let mut byte = [0];
+        while line.len() < 64 {
+            match crate::core::pipe::read(&mut connection, &mut byte, deadline, cancel, operation)?
+            {
+                0 => break,
+                _ if byte[0] == b'\n' => break,
+                _ => line.push(byte[0]),
             }
         }
-        let count = message.bytes;
-        if count == 0 {
-            break;
+        if !line.starts_with(b"OK ") {
+            return Err(unanswered(port));
         }
-        line.extend_from_slice(&bytes[..count]);
-    }
-    match connection {
-        Some(connection) if line == b"OK\n" => {
-            connection.set_nonblocking(true)?;
-            Ok(connection)
-        }
-        _ => Err(unanswered(port)),
+        Ok(connection)
     }
 }
 

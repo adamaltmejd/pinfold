@@ -34,12 +34,12 @@
 //!   The guest sends STDOUT, STDERR and EXIT (i32); output may follow EXIT for
 //!   up to one second. STAT is answered STAT with the
 //!   work cgroup's memory current and peak, pids current and max, and OOM
-//!   kills, each a present u8 and a u64. HEARTBEAT, a macOS box's memory
-//!   stream, is answered HEARTBEAT; the guest then reads and discards the
-//!   owner's heartbeats until the connection ends.
+//!   kills, each a present u8 and a u64.
 //! - Control (host dials guest [`CONTROL_PORT`], PID 1): UNMOUNT kills the
 //!   work cgroup, syncs and trims each writable attachment and unmounts
-//!   every attachment, answered CLEAN or FAILED (text).
+//!   every attachment, answered CLEAN or FAILED (text). HEARTBEAT, a macOS
+//!   box's memory stream, is answered HEARTBEAT; PID 1 then reads and
+//!   discards the owner's heartbeats until the connection ends.
 
 use super::exec_wire::{ENV, EXEC, FAILED, STDERR, read_frame, write_frame};
 
@@ -828,8 +828,8 @@ pub(crate) fn pidfd_open(pid: i32) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
-/// PID 1 after boot: answer UNMOUNT, and end the VM if the exec service
-/// ends before one.
+/// PID 1 after boot: answer UNMOUNT, hold the memory stream, and end the
+/// VM if the exec service ends before an unmount.
 fn serve_control(
     request: &Request,
     control: &OwnedFd,
@@ -837,30 +837,60 @@ fn serve_control(
     mut trims: Vec<OwnedFd>,
 ) -> ! {
     let mut unmounted = None;
+    let mut heartbeat: Option<UnixStream> = None;
     loop {
-        let mut fds = vec![PollFd::new(control.as_fd(), PollFlags::POLLIN)];
-        if unmounted.is_none() {
-            fds.push(PollFd::new(service.as_fd(), PollFlags::POLLIN));
-        }
-        match nix::poll::poll(&mut fds, PollTimeout::NONE) {
-            Ok(_) => {}
-            Err(nix::errno::Errno::EINTR) => continue,
-            Err(error) => die(&format!("poll: {error}")),
-        }
-        if fds
-            .get(1)
-            .and_then(PollFd::revents)
-            .is_some_and(|events| !events.is_empty())
-        {
+        let (accept, beat, service_ended) = {
+            let mut fds = vec![PollFd::new(control.as_fd(), PollFlags::POLLIN)];
+            if let Some(stream) = &heartbeat {
+                fds.push(PollFd::new(stream.as_fd(), PollFlags::POLLIN));
+            }
+            if unmounted.is_none() {
+                fds.push(PollFd::new(service.as_fd(), PollFlags::POLLIN));
+            }
+            match nix::poll::poll(&mut fds, PollTimeout::NONE) {
+                Ok(_) => {}
+                Err(nix::errno::Errno::EINTR) => continue,
+                Err(error) => die(&format!("poll: {error}")),
+            }
+            let ready = |index: usize| {
+                fds.get(index)
+                    .and_then(PollFd::revents)
+                    .is_some_and(|events| !events.is_empty())
+            };
+            let beat = heartbeat.is_some() && ready(1);
+            let service_ended = unmounted.is_none() && ready(1 + usize::from(heartbeat.is_some()));
+            (ready(0), beat, service_ended)
+        };
+        if service_ended {
             die("the exec service ended")
         }
-        if !fds[0].any().unwrap_or(false) {
+        if beat
+            && let Some(stream) = heartbeat.as_mut()
+            && match stream.read(&mut [0; 512]) {
+                Ok(read) => read == 0,
+                Err(error) => !matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ),
+            }
+        {
+            heartbeat = None;
+        }
+        if !accept {
             continue;
         }
         let Some(mut connection) = accept_host(control) else {
             continue;
         };
         let reply = match read_frame(&mut connection) {
+            Ok((HEARTBEAT, _)) => {
+                if write_frame(&mut connection, HEARTBEAT, &[]).is_ok()
+                    && connection.set_nonblocking(true).is_ok()
+                {
+                    heartbeat = Some(connection);
+                }
+                continue;
+            }
             Ok((UNMOUNT, _)) => unmounted
                 .get_or_insert_with(|| {
                     unmount(request, std::mem::take(&mut trims)).map_err(|error| error.to_string())
@@ -1069,10 +1099,6 @@ fn request(mut connection: UnixStream, env: &Env) -> io::Result<()> {
             write_frame(&mut connection, ENV_SET, &[])
         }
         STAT => write_frame(&mut connection, STAT, &stat()),
-        HEARTBEAT => {
-            write_frame(&mut connection, HEARTBEAT, &[])?;
-            io::copy(&mut connection, &mut io::sink()).map(drop)
-        }
         EXEC => {
             let vars = env
                 .set

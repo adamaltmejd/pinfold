@@ -2,12 +2,13 @@
 //! root, driven by its `box up` (Transport). A watcher thread owns the VM:
 //! it hands over the boot connection, writes the memory stream, and
 //! classifies an end the owner did not ask for. A broker on the
-//! generation's vsock socket hands other processes exec connections.
+//! generation's vsock socket relays other processes' exec connections.
 
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsString};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd};
+use std::net::Shutdown;
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -29,7 +30,7 @@ use crate::core::runtime::vsock::{self, Dial};
 use crate::core::runtime::{Runtime, create_disk_image, disk_mkfs_options, running, tmp_image};
 use crate::core::{artifacts, pipe};
 use crate::init::exec_wire::{read_frame, write_frame};
-use crate::init::{EXEC_PORT, HEARTBEAT};
+use crate::init::{CONTROL_PORT, EXEC_PORT, HEARTBEAT};
 
 /// `psi=1`: the guest reports pressure for the memory controller (Memory).
 const COMMAND_LINE: &str = "console=hvc0 reboot=k panic=1 psi=1 -- init boot";
@@ -40,7 +41,8 @@ const SETTLE: Duration = Duration::from_secs(10);
 /// How long a dead owner's VM may take to lock its images or end:
 /// launchd ends an orphaned Virtualization service by then.
 const ORPHAN_WAIT: Duration = Duration::from_secs(5);
-/// A broker client's deadline for its request and the guest's connection.
+/// A broker client's deadline for its request and the guest's connection;
+/// also the memory stream's for its handshake.
 const BROKER_DEADLINE: Duration = Duration::from_secs(10);
 
 /// VZ, driven by pinfold itself.
@@ -290,10 +292,6 @@ impl Dial for Guest {
 enum Request {
     /// The memory stream, once ready.
     Heartbeat(UnixStream),
-    /// Teardown began: an end is the owner's now. Answered once the
-    /// watcher stops watching, so the unmount that ends the memory stream
-    /// is never read as a restart.
-    Quiet(oneshot::Sender<()>),
     /// Stop the VM, unless it already ended, and answer once VZ reports it
     /// stopped.
     Stop(oneshot::Sender<io::Result<()>>),
@@ -369,7 +367,7 @@ impl Box {
             let (stop, connector) = (stop.clone(), connector.clone());
             thread::Builder::new()
                 .name("box-broker".into())
-                .spawn(move || serve_broker(listener, &connector, &stop))?
+                .spawn(move || serve_broker(listener, &connector, stop))?
         };
         Ok(Box {
             connector,
@@ -383,8 +381,8 @@ impl Box {
     }
 
     /// Answer the guest's boot: BOOT, the fills' streams, then READY or
-    /// FAILED; then the box's environment and the memory stream over the
-    /// exec port. The boot listener closes at ready.
+    /// FAILED; then the box's environment over the exec port and the
+    /// memory stream over PID 1's. The boot listener closes at ready.
     pub async fn ready(&mut self) -> Result<(), String> {
         let (booted, boot) = self.booted.take().ok_or("the box already booted")?;
         let stream = tokio::select! {
@@ -453,16 +451,13 @@ impl Box {
         (clean, self.wait().await)
     }
 
-    /// Unmount the box's disks through PID 1, then stop the VM through VZ.
-    /// True when the guest synced and unmounted them. An error leaves the
-    /// VM's state unconfirmed, so the caller keeps the claim.
+    /// Unmount the box's disks through PID 1, end the broker's relays,
+    /// then stop the VM through VZ. True when the guest synced and
+    /// unmounted them. An error leaves the VM's state unconfirmed, so the
+    /// caller keeps the claim. The watcher classifies an end until the
+    /// stop: the memory stream outlives the unmount.
     pub async fn down(&mut self, _name: &str) -> io::Result<bool> {
         let worker = self.cancel_boot().await;
-        let (quiet, quieted) = oneshot::channel();
-        if self.requests.send(Request::Quiet(quiet)).is_ok() {
-            // An error is a watcher that ended, which `ended` shows.
-            let _ = quieted.await;
-        }
         let clean = if self.ended.borrow().is_some() {
             false
         } else {
@@ -472,6 +467,10 @@ impl Box {
                 Ok(Ok(()))
             )
         };
+        if let Some((stop, broker)) = self.broker.take() {
+            stop.store(true, Ordering::Release);
+            let _ = tokio::task::spawn_blocking(move || broker.join()).await;
+        }
         let (answer, answered) = oneshot::channel();
         let stopped = match self.requests.send(Request::Stop(answer)) {
             Ok(()) => answered
@@ -479,19 +478,16 @@ impl Box {
                 .unwrap_or_else(|_| Err(io::Error::other("the box's watcher ended"))),
             Err(_) => Err(io::Error::other("the box's watcher ended")),
         };
-        if let Some((stop, broker)) = self.broker.take() {
-            stop.store(true, Ordering::Release);
-            let _ = tokio::task::spawn_blocking(move || broker.join()).await;
-        }
         stopped.and(worker).map(|()| clean)
     }
 }
 
-/// Open the memory stream: a HEARTBEAT request the exec service answers,
-/// then reads and discards what follows (Memory).
+/// Open the memory stream: a HEARTBEAT request PID 1 answers, then reads
+/// and discards what follows (Memory). PID 1 outlives the unmount, so only
+/// a guest restart or a VM end ends the stream.
 fn memory_stream(guest: &Guest, cancel: &AtomicBool) -> io::Result<UnixStream> {
     let deadline = Instant::now() + BROKER_DEADLINE;
-    let mut stream = guest.dial(EXEC_PORT, deadline, Some(cancel), "memory stream")?;
+    let mut stream = guest.dial(CONTROL_PORT, deadline, Some(cancel), "memory stream")?;
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(BROKER_DEADLINE))?;
     write_frame(&mut stream, HEARTBEAT, &[])?;
@@ -532,7 +528,7 @@ fn watch_vm(
 ) {
     let mut vm = Some(vm);
     let mut booted = Some(booted);
-    let (mut heartbeat, mut quiet) = (None::<UnixStream>, false);
+    let mut heartbeat = None::<UnixStream>;
     // The stop's outcome when the watcher stopped the VM itself.
     let mut stopped: Option<io::Result<()>> = None;
     let end = |detail: &str| {
@@ -550,10 +546,6 @@ fn watch_vm(
         };
         match request {
             Some(Request::Heartbeat(stream)) => heartbeat = Some(stream),
-            Some(Request::Quiet(answer)) => {
-                quiet = true;
-                let _ = answer.send(());
-            }
             Some(Request::Stop(answer)) => {
                 let result = match (vm.take(), stopped.take()) {
                     (Some(vm), _) => vm.stop().map(drop),
@@ -570,11 +562,7 @@ fn watch_vm(
             thread::sleep(HEARTBEAT_INTERVAL);
             continue;
         };
-        let event = running.events().recv_timeout(HEARTBEAT_INTERVAL);
-        if quiet {
-            continue;
-        }
-        let ending = match event {
+        let ending = match running.events().recv_timeout(HEARTBEAT_INTERVAL) {
             Ok(Event::Boot(stream)) => match booted.take() {
                 Some(booted) => {
                     let _ = booted.send(stream);
@@ -630,42 +618,63 @@ fn settle(vm: &Vm) -> State {
     }
 }
 
-/// Answer each `CONNECT port` on the generation's vsock socket with a
-/// connection to the guest's exec service, passed with `OK`, until `stop`.
-fn serve_broker(listener: UnixListener, connector: &Connector, stop: &AtomicBool) {
-    if listener.set_nonblocking(true).is_err() {
-        return;
-    }
-    while !stop.load(Ordering::Acquire) {
-        let ready = pipe::wait_ready(
-            Some(listener.as_fd()),
-            nix::poll::PollFlags::POLLIN,
-            Instant::now() + HEARTBEAT_INTERVAL,
-            None,
-            "box broker",
-        );
-        if ready.is_err() {
-            continue;
-        }
-        if let Ok((client, _)) = listener.accept() {
-            let connector = connector.clone();
-            let _ = thread::Builder::new()
+/// Relay each `CONNECT 1024` on the generation's vsock socket to a new
+/// connection to the guest's exec service, until `stop`; then end the
+/// relays still open and wait for them, so none outlives the VM.
+fn serve_broker(listener: UnixListener, connector: &Connector, stop: Arc<AtomicBool>) {
+    let mut clients: Vec<(UnixStream, thread::JoinHandle<()>)> = Vec::new();
+    if listener.set_nonblocking(true).is_ok() {
+        while !stop.load(Ordering::Acquire) {
+            clients.retain(|(_, worker)| !worker.is_finished());
+            let ready = pipe::wait_ready(
+                Some(listener.as_fd()),
+                nix::poll::PollFlags::POLLIN,
+                Instant::now() + HEARTBEAT_INTERVAL,
+                None,
+                "box broker",
+            );
+            if ready.is_err() {
+                continue;
+            }
+            // macOS has no accept4: close-on-exec is set after the accept.
+            let accepted = {
+                let _guard = crate::core::process::fork_guard();
+                listener.accept()
+            };
+            let Ok((client, _)) = accepted else {
+                continue;
+            };
+            let Ok(ending) = client.try_clone() else {
+                continue;
+            };
+            let (connector, stop) = (connector.clone(), stop.clone());
+            if let Ok(worker) = thread::Builder::new()
                 .name("box-broker-client".into())
                 .spawn(move || {
-                    let _ = broker_client(client, &connector);
-                });
+                    let _ = broker_client(client, &connector, &stop);
+                })
+            {
+                clients.push((ending, worker));
+            }
         }
+    }
+    for (client, worker) in clients {
+        let _ = client.shutdown(Shutdown::Both);
+        let _ = worker.join();
     }
 }
 
-fn broker_client(mut client: UnixStream, connector: &Connector) -> io::Result<()> {
-    use nix::sys::socket::{ControlMessage, MsgFlags, sendmsg};
+fn broker_client(
+    mut client: UnixStream,
+    connector: &Connector,
+    stop: &AtomicBool,
+) -> io::Result<()> {
     let deadline = Instant::now() + BROKER_DEADLINE;
     client.set_nonblocking(true)?;
     let mut line = Vec::new();
     let mut byte = [0];
     while line.len() < 64 {
-        match pipe::read(&mut client, &mut byte, deadline, None, "box broker")? {
+        match pipe::read(&mut client, &mut byte, deadline, Some(stop), "box broker")? {
             0 => break,
             _ if byte[0] == b'\n' => break,
             _ => line.push(byte[0]),
@@ -675,21 +684,39 @@ fn broker_client(mut client: UnixStream, connector: &Connector) -> io::Result<()
     if line != format!("CONNECT {EXEC_PORT}").as_bytes() {
         return Err(io::Error::other("the broker serves only exec"));
     }
-    let guest = Guest(connector.clone()).dial(EXEC_PORT, deadline, None, "box broker")?;
-    let fds = [guest.as_raw_fd()];
-    pipe::wait_ready(
-        Some(client.as_fd()),
-        nix::poll::PollFlags::POLLOUT,
+    let guest = Guest(connector.clone()).dial(EXEC_PORT, deadline, Some(stop), "box broker")?;
+    // Firecracker's answer, so both clients read it alike.
+    pipe::write_all(
+        &mut client,
+        format!("OK {EXEC_PORT}\n").as_bytes(),
         deadline,
-        None,
+        Some(stop),
         "box broker",
     )?;
-    sendmsg::<()>(
-        client.as_raw_fd(),
-        &[io::IoSlice::new(b"OK\n")],
-        &[ControlMessage::ScmRights(&fds)],
-        MsgFlags::empty(),
-        None,
-    )?;
+    client.set_nonblocking(false)?;
+    guest.set_nonblocking(false)?;
+    relay(&client, &guest);
     Ok(())
+}
+
+/// Copy each way until either side ends, then close both. A client that
+/// departs, killed or not, reaches the guest as a hangup on the exec
+/// connection (Process supervision); the host never half-closes one
+/// (Transport). The owner holds the VZ connection, so only this shutdown
+/// ends it before the guest does.
+fn relay(client: &UnixStream, guest: &UnixStream) {
+    let close = || {
+        let _ = client.shutdown(Shutdown::Both);
+        let _ = guest.shutdown(Shutdown::Both);
+    };
+    thread::scope(|scope| {
+        let up = thread::Builder::new().spawn_scoped(scope, || {
+            let _ = io::copy(&mut &*client, &mut &*guest);
+            close();
+        });
+        if up.is_ok() {
+            let _ = io::copy(&mut &*guest, &mut &*client);
+        }
+        close();
+    });
 }

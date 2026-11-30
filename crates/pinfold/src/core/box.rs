@@ -401,11 +401,13 @@ impl Box {
             prepared_disks.map_err(|_| io::Error::other("disk preparation worker failed"))?;
         claim.restore_startup_control(control);
         if let Some(stopped) = stopped {
+            // A formatter VM that may still run keeps the claim.
+            let kept = matches!(&claimed, Err(Err(error)) if runtime::unconfirmed(error));
             if let Ok(claimed) = claimed {
                 claim.retire()?;
                 claimed.undo(runtime, &plan.name);
             }
-            claim.finish(true).await?;
+            claim.finish(!kept).await?;
             return Err(stopped);
         }
         let claimed = match claimed {
