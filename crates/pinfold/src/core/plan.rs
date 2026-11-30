@@ -1368,8 +1368,8 @@ impl Plan {
     }
 }
 
-/// The disks and mounts one Linux box attaches: Firecracker's legacy
-/// interrupts less the init and root drives, vsock and the balloon.
+/// The disks and mounts one Linux box attaches: what Firecracker's legacy
+/// interrupts leave after its own devices, the balloon included.
 const MAX_ATTACHMENTS: usize = 13;
 
 /// Refuse the first entry under `dir` the user cannot read: a directory
