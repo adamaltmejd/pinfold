@@ -9,10 +9,13 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
+use std::thread;
 use std::time::{Duration, Instant};
 
+use nix::fcntl::FlockArg;
+
 use super::{Config, Disk, Event, Vm};
-use crate::core::artifacts;
+use crate::core::{artifacts, ownership};
 use crate::init::exec_wire::{FAILED, FrameReader, write_frame};
 use crate::init::{BOOT, CLEAN, FORMAT};
 
@@ -58,7 +61,8 @@ pub(crate) fn format(
     .and_then(|vm| {
         let formatted = run(&vm, options, deadline, cancel);
         let stopped = vm.stop();
-        formatted.and(stopped)
+        formatted.and(stopped)?;
+        in_time(deadline)
     })
     .map_err(|error| match console_tail(&console) {
         Some(tail) if !tail.trim().is_empty() => io::Error::new(
@@ -75,9 +79,24 @@ pub(crate) fn format(
 }
 
 /// The `/tmp` template in the state root, which each start clones. It is
-/// formatted once, on first use.
+/// formatted once, on first use, under the state root's template lock, and
+/// published by rename.
 pub(crate) fn tmp_template(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
     let template = crate::dirs::state_dir()?.join("tmp-template.ext4");
+    if template.is_file() {
+        return Ok(template);
+    }
+    let key = format!("tmp-template:{}", crate::dirs::state_root_key()?);
+    let _lock = loop {
+        let lock = ownership::open_lock(&key)?;
+        match ownership::try_flock(lock, FlockArg::LockExclusiveNonblock)? {
+            Some(lock) => break lock,
+            None => {
+                cancelled(cancel)?;
+                thread::sleep(POLL);
+            }
+        }
+    };
     if template.is_file() {
         return Ok(template);
     }
@@ -159,11 +178,20 @@ fn next(vm: &Vm, deadline: Instant, cancel: Option<&AtomicBool>) -> io::Result<O
 }
 
 fn check(deadline: Instant, cancel: Option<&AtomicBool>) -> io::Result<()> {
+    cancelled(cancel)?;
+    in_time(deadline)
+}
+
+fn cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
     if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire))
         || crate::core::process::is_cancelled()
     {
         return Err(io::ErrorKind::Interrupted.into());
     }
+    Ok(())
+}
+
+fn in_time(deadline: Instant) -> io::Result<()> {
     if Instant::now() >= deadline {
         return Err(io::Error::new(
             io::ErrorKind::TimedOut,

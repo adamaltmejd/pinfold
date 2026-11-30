@@ -61,13 +61,24 @@ pub fn pinfold() -> &'static Path {
             })
             .and_then(|message| message["executable"].as_str().map(PathBuf::from))
             .expect("cargo build reported the pinfold executable");
-        // VZ needs the entitlement, and Cargo links unsigned.
-        if cfg!(target_os = "macos") {
-            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/sign.sh");
-            let output = run(Command::new(script).arg(&binary), COMMAND);
-            assert_eq!(output.code, 0, "sign.sh: {}", output.stderr);
+        if cfg!(target_os = "linux") {
+            return binary;
         }
-        binary
+        // VZ needs the entitlement, and Cargo links unsigned. Any later
+        // build relinks its own output, even one that compiles nothing, so
+        // the suite runs a signed copy it owns. The copy is signed under a
+        // fresh name and renamed into place: a concurrent run may be
+        // executing the old one.
+        let dir = binary.with_file_name("e2e");
+        fs::create_dir_all(&dir).unwrap();
+        let staging = dir.join(format!("pinfold.{}", std::process::id()));
+        fs::copy(&binary, &staging).unwrap();
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/sign.sh");
+        let output = run(Command::new(script).arg(&staging), COMMAND);
+        assert_eq!(output.code, 0, "sign.sh: {}", output.stderr);
+        let signed = dir.join("pinfold");
+        fs::rename(&staging, &signed).unwrap();
+        signed
     })
 }
 
