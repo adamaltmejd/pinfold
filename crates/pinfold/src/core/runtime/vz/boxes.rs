@@ -740,15 +740,7 @@ fn broker_client(
 ) -> io::Result<()> {
     let deadline = Instant::now() + BROKER_DEADLINE;
     client.set_nonblocking(true)?;
-    let mut line = Vec::new();
-    let mut byte = [0];
-    while line.len() < 64 {
-        match pipe::read(&mut client, &mut byte, deadline, Some(stop), "box broker")? {
-            0 => break,
-            _ if byte[0] == b'\n' => break,
-            _ => line.push(byte[0]),
-        }
-    }
+    let line = pipe::read_line(&mut client, deadline, Some(stop), "box broker")?;
     // Only exec: unmount and the boot are the owner's.
     if line != format!("CONNECT {EXEC_PORT}").as_bytes() {
         return Err(io::Error::other("the broker serves only exec"));

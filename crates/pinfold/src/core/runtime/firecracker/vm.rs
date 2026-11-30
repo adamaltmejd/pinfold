@@ -11,12 +11,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::core::process::Listener as UnixListener;
 
 use super::super::boot::{self, Boot, Drives, memory_mib};
-use super::super::exec_transport::cancelled;
 use super::super::vsock;
 use super::jail;
 use crate::core::artifacts;
 use crate::core::disk::{Directory, Fill, Seeding};
 use crate::core::image::preparation;
+use crate::core::pipe::check_cancel;
 use crate::core::plan::{Plan, Values};
 use crate::core::proxy;
 use crate::core::runtime::sockets::Sockets;
@@ -64,16 +64,16 @@ pub fn prepare(
 ) -> io::Result<Prepared> {
     sockets.validate()?;
     let vmm = artifacts::vmm(Some(cancel))?;
-    cancelled(Some(cancel))?;
+    check_cancel(cancel)?;
     let (root_disk, image_env) = preparation::catalog::root(image_id)?;
-    cancelled(Some(cancel))?;
+    check_cancel(cancel)?;
     let init_disk = state_dir.join("init.ext4");
     write_init_disk(&init_disk)?;
     let tmp = tmp_image(state_dir);
     scratch_image(&tmp)?;
     let mut mounts = Vec::new();
     for (index, mount) in plan.mounts.iter().enumerate() {
-        cancelled(Some(cancel))?;
+        check_cancel(cancel)?;
         let disk = state_dir.join(format!("mount{index}.ext4"));
         mount_image(&mount.host, &disk)?;
         mounts.push(disk);

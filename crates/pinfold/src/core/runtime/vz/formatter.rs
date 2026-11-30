@@ -9,7 +9,6 @@ use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
@@ -181,10 +180,13 @@ fn run(
             {
                 let connection = vm.connect(CONTROL_PORT, || check(deadline, cancel))?;
                 connection.set_nonblocking(true)?;
-                let mut writer = io::BufWriter::new(Input {
+                // Each write waits for room until the deadline, so a slow
+                // guest cannot hold a large file's transfer past it.
+                let mut writer = io::BufWriter::new(pipe::Bounded {
                     stream: connection,
                     deadline,
                     cancel,
+                    operation: "build-input",
                 });
                 if let Err(error) =
                     super::tar::write(&mut writer, tree).and_then(|()| writer.flush())
@@ -218,40 +220,6 @@ fn run(
             }
         }
         check(deadline, cancel)?;
-    }
-}
-
-/// The input connection. Each write waits for room until the deadline and
-/// fails on cancellation, so a slow guest cannot hold a large file's
-/// transfer past the deadline.
-struct Input<'a> {
-    stream: UnixStream,
-    deadline: Instant,
-    cancel: Option<&'a AtomicBool>,
-}
-
-impl Write for Input<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        pipe::write_all(
-            &mut self.stream,
-            bytes,
-            self.deadline,
-            self.cancel,
-            "build-input",
-        )
-        .map_err(|error| {
-            // Callers of `write` retry Interrupted; cancellation must end them.
-            if error.kind() == io::ErrorKind::Interrupted {
-                io::Error::new(io::ErrorKind::ConnectionAborted, error)
-            } else {
-                error
-            }
-        })?;
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 

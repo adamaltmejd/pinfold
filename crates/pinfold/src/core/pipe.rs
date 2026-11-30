@@ -103,6 +103,76 @@ pub(crate) fn write_all(
     Ok(())
 }
 
+/// Read a line of at most 64 bytes, without its newline, one byte at a
+/// time: what follows it is the next reader's.
+pub(crate) fn read_line(
+    source: &mut (impl Read + AsFd),
+    deadline: Instant,
+    cancel: Option<&AtomicBool>,
+    operation: &str,
+) -> io::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    let mut byte = [0];
+    while line.len() < 64 {
+        match read(source, &mut byte, deadline, cancel, operation)? {
+            0 => break,
+            _ if byte[0] == b'\n' => break,
+            _ => line.push(byte[0]),
+        }
+    }
+    Ok(line)
+}
+
+/// A nonblocking stream whose reads and writes wait for it until
+/// `deadline`, and fail on cancellation.
+pub(crate) struct Bounded<'a, T> {
+    pub stream: T,
+    pub deadline: Instant,
+    pub cancel: Option<&'a AtomicBool>,
+    pub operation: &'a str,
+}
+
+/// Not Interrupted: callers of `read` and `write` retry it, and
+/// cancellation must end them.
+fn aborted(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::Interrupted {
+        io::Error::new(io::ErrorKind::ConnectionAborted, error)
+    } else {
+        error
+    }
+}
+
+impl<T: Read + AsFd> Read for Bounded<'_, T> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        read(
+            &mut self.stream,
+            bytes,
+            self.deadline,
+            self.cancel,
+            self.operation,
+        )
+        .map_err(aborted)
+    }
+}
+
+impl<T: Write + AsFd> Write for Bounded<'_, T> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        write_all(
+            &mut self.stream,
+            bytes,
+            self.deadline,
+            self.cancel,
+            self.operation,
+        )
+        .map_err(aborted)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// With no fd, wait for the next cancellation check or deadline.
 pub(super) fn wait_ready(
     fd: Option<std::os::fd::BorrowedFd<'_>>,
