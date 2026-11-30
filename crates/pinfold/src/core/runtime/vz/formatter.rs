@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use nix::fcntl::FlockArg;
 
 use super::{Config, Disk, Event, Vm};
+use crate::core::runtime::exec_transport::put;
 use crate::core::{artifacts, ownership, pipe};
 use crate::init::exec_wire::{FAILED, FrameReader, write_frame};
 use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY};
@@ -151,10 +152,14 @@ fn run(
     cancel: Option<&AtomicBool>,
 ) -> io::Result<()> {
     let mut boot = loop {
-        match next(vm, deadline, cancel)? {
-            Some(Event::Boot(stream)) => break stream,
-            Some(Event::Stopped(detail)) => return Err(io::Error::other(detail)),
-            _ => {}
+        check(deadline, cancel)?;
+        match vm.events().recv_timeout(POLL) {
+            Ok(Event::Boot(stream)) => break stream,
+            Ok(Event::Stopped(detail)) => return Err(io::Error::other(detail)),
+            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other("VZ's events ended"));
+            }
         }
     };
     boot.set_write_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
@@ -223,16 +228,6 @@ fn run(
     }
 }
 
-/// The next VZ event, or `None` after a poll interval.
-fn next(vm: &Vm, deadline: Instant, cancel: Option<&AtomicBool>) -> io::Result<Option<Event>> {
-    check(deadline, cancel)?;
-    match vm.events().recv_timeout(POLL) {
-        Ok(event) => Ok(Some(event)),
-        Err(RecvTimeoutError::Timeout) => Ok(None),
-        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("VZ's events ended")),
-    }
-}
-
 fn check(deadline: Instant, cancel: Option<&AtomicBool>) -> io::Result<()> {
     cancelled(cancel)?;
     in_time(deadline)
@@ -266,11 +261,6 @@ fn boot_request() -> Vec<u8> {
     request.extend([0; 12]);
     put(&mut request, b"");
     request
-}
-
-fn put(request: &mut Vec<u8>, bytes: &[u8]) {
-    request.extend((bytes.len() as u32).to_be_bytes());
-    request.extend(bytes);
 }
 
 /// The console's last [`CONSOLE_TAIL`] bytes.

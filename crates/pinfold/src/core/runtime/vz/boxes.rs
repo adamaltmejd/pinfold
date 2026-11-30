@@ -749,23 +749,20 @@ fn broker_client(
     let (guest, _held) = connector.connect(EXEC_PORT, || {
         pipe::remaining(deadline, Some(stop), "box broker").map(drop)
     })?;
-    let set_up = (|| {
-        sockets
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push(guest.try_clone()?);
-        // Firecracker's answer, so both clients read it alike.
-        pipe::write_all(
-            &mut client,
-            format!("OK {EXEC_PORT}\n").as_bytes(),
-            deadline,
-            Some(stop),
-            "box broker",
-        )?;
-        client.set_nonblocking(false)?;
-        guest.set_nonblocking(false)
-    })();
-    set_up?;
+    sockets
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push(guest.try_clone()?);
+    // Firecracker's answer, so both clients read it alike.
+    pipe::write_all(
+        &mut client,
+        format!("OK {EXEC_PORT}\n").as_bytes(),
+        deadline,
+        Some(stop),
+        "box broker",
+    )?;
+    client.set_nonblocking(false)?;
+    guest.set_nonblocking(false)?;
     relay(&client, &guest);
     Ok(())
 }
