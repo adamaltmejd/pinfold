@@ -1026,7 +1026,7 @@ fn validate_generated(plan: &Plan, extra: &[&Path]) -> Result<(), String> {
         .as_ref()
         .is_some_and(|egress| !egress.routed_hosts().is_empty())
     {
-        let bundle = Path::new(ca::BUNDLE);
+        let bundle = Path::new(crate::init::BUNDLE);
         let guests = plan
             .mounts
             .iter()
@@ -1038,7 +1038,7 @@ fn validate_generated(plan: &Plan, extra: &[&Path]) -> Result<(), String> {
                 return Err(format!(
                     "guest path {} would hide the box's CA bundle {}",
                     guest.display(),
-                    ca::BUNDLE
+                    crate::init::BUNDLE
                 ));
             }
         }
@@ -1139,7 +1139,7 @@ fn prepare_logins(plan: &mut Plan, state_dir: &Path, destinations: &[PathBuf]) -
     if routed {
         for name in ca::TRUST_ENV {
             plan.env
-                .insert(name.to_owned(), Env::Exact(ca::BUNDLE.to_owned()));
+                .insert(name.to_owned(), Env::Exact(crate::init::BUNDLE.to_owned()));
         }
     }
     for destination in destinations {
