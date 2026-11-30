@@ -6,8 +6,6 @@
 // own small images (build, clean) sort before every test that waits
 // for the default image, so they run beside its build, not after it.
 mod build;
-// Row 15's owner walk reads /proc.
-#[cfg(target_os = "linux")]
 mod clean;
 mod credentials;
 mod crossing;
