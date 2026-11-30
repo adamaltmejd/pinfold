@@ -380,8 +380,8 @@ The caller keeps `up`'s stdin open for the life of the box; closing it is
 
 `REASON` is one of `stdin-closed`, `signal` (SIGTERM, SIGINT or an accepted
 `box down` request), `audit-log` (an egress log append failed or would exceed
-its cap, or the proxy stopped serving), or `exited` (the VM ended on its own; `detail` carries the
-VMM's exit status on Linux, and on macOS `restarted`, `stopped` or `error`
+its cap, or the proxy stopped serving), or `exited` (the VM ended on its own;
+`detail` carries the VMM's exit status on Linux, and on macOS `restarted`, `stopped` or `error`
 (Transport)). `up` exits 0 for `stdin-closed` and
 `signal`, and 1 for `exited` or `audit-log`; `box` is null when a signal ended `up` before
 its spec parsed, and `run_id` is null when it ended `up` before `ready`.
@@ -683,8 +683,8 @@ An audit failure takes precedence in the final terminal reason and client
 notification, including a failure during teardown. Completed command status
 is retained.
 
-No record write failure but an egress log append failure or cap exhaustion
-(Egress proxy) stops a running box. A launch record that cannot be
+No record write failure but an egress log append failure, cap exhaustion
+or the proxy's serving ending on its own (Egress proxy) stops a running box. A launch record that cannot be
 written fails the start with `failed`, naming it. A terminal record that
 cannot be written is reported on stderr; `down`, its reason and the exit
 code are unchanged. A run-record write never delays or alters an audit
