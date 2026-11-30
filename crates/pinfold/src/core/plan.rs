@@ -1368,8 +1368,9 @@ impl Plan {
     }
 }
 
-/// The disks and mounts one Linux box attaches.
-const MAX_ATTACHMENTS: usize = 14;
+/// The disks and mounts one Linux box attaches: what Firecracker's legacy
+/// interrupts leave after its own devices, the balloon included.
+const MAX_ATTACHMENTS: usize = 13;
 
 /// Refuse the first entry under `dir` the user cannot read: a directory
 /// it cannot list or a file it cannot open. Symlinks are copied as links.

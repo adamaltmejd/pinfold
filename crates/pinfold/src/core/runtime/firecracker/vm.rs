@@ -255,7 +255,14 @@ impl Vm {
         drives.push((prepared.tmp, true));
         let device = |index: usize| format!("vd{}", char::from(b'a' + index as u8));
 
-        let config = config(plan, &drives);
+        let mut config = config(plan, &drives);
+        // The guest reports pages it frees, and Firecracker releases them
+        // (Memory). Job VMs carry no balloon.
+        config["balloon"] = serde_json::json!({
+            "amount_mib": 0,
+            "deflate_on_oom": true,
+            "free_page_reporting": true,
+        });
         let config_path = state_dir.join("config.json");
         fs::write(&config_path, config.to_string())?;
 
