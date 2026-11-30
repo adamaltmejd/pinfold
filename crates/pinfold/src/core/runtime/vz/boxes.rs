@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{oneshot, watch};
 
+use super::balloon::{self, Controller, Sample};
 use super::{Config, Connector, Disk, Event, State, Vm, formatter};
 use crate::core::disk::{Directory, Fill, Seeding};
 use crate::core::image::preparation;
@@ -29,7 +30,7 @@ use crate::core::runtime::sockets::Sockets;
 use crate::core::runtime::vsock::{self, Dial};
 use crate::core::runtime::{Runtime, create_disk_image, disk_mkfs_options, running, tmp_image};
 use crate::core::{artifacts, pipe, proxy};
-use crate::init::exec_wire::{read_frame, write_frame};
+use crate::init::exec_wire::{FrameReader, read_frame, write_frame};
 use crate::init::{CONTROL_PORT, EXEC_PORT, HEARTBEAT};
 
 /// `psi=1`: the guest reports pressure for the memory controller (Memory).
@@ -339,12 +340,13 @@ impl Box {
             .map(|(path, writable)| Disk { path, writable })
             .collect();
         let listener = prepared.sockets.bind_vsock()?;
+        let memory_mib = boot::memory_mib(plan.memory.as_deref());
         let vm = Vm::start(&Config {
             kernel: &prepared.kernel,
             initramfs: &prepared.initramfs,
             command_line: COMMAND_LINE,
             cpus: plan.cpus.map_or(boot::DEFAULT_VCPUS, |cpus| cpus as usize),
-            memory_mib: boot::memory_mib(plan.memory.as_deref()),
+            memory_mib,
             disks: &disks,
             console: &prepared.state_dir.join("console"),
             proxy: proxy.map(|proxy| &proxy.0),
@@ -357,7 +359,7 @@ impl Box {
         let (requests, received) = mpsc::channel();
         thread::Builder::new()
             .name("box-vm".into())
-            .spawn(move || watch_vm(vm, booted, ended, received))?;
+            .spawn(move || watch_vm(vm, memory_mib, booted, ended, received))?;
         let stop = Arc::new(AtomicBool::new(false));
         let broker = {
             let (stop, connector) = (stop.clone(), connector.clone());
@@ -503,9 +505,10 @@ impl Box {
     }
 }
 
-/// Open the memory stream: a HEARTBEAT request PID 1 answers, then reads
-/// and discards what follows (Memory). PID 1 outlives the unmount, so only
-/// a guest restart or a VM end ends the stream.
+/// Open the memory stream: a HEARTBEAT request PID 1 answers, then sends
+/// samples on, and reads and discards what follows (Memory). PID 1
+/// outlives the unmount, so only a guest restart or a VM end ends the
+/// stream.
 fn memory_stream(guest: &Guest, cancel: &AtomicBool) -> io::Result<UnixStream> {
     let deadline = Instant::now() + BROKER_DEADLINE;
     let mut stream = guest.dial(CONTROL_PORT, deadline, Some(cancel), "memory stream")?;
@@ -525,31 +528,36 @@ fn memory_stream(guest: &Guest, cancel: &AtomicBool) -> io::Result<UnixStream> {
 }
 
 /// Whether the memory stream still stands: one heartbeat written, and no
-/// end read. A full buffer is a busy guest, not an end.
-fn beat(stream: &mut UnixStream) -> bool {
+/// end read. A full buffer is a busy guest, not an end. Each sample read
+/// goes to `sampled`.
+fn beat(stream: &mut UnixStream, reader: &mut FrameReader, mut sampled: impl FnMut(&[u8])) -> bool {
     match stream.write(&[0]) {
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
         Err(_) => return false,
     }
-    let mut byte = [0; 64];
-    match stream.read(&mut byte) {
-        Ok(0) => false,
-        Ok(_) => true,
-        Err(error) => error.kind() == io::ErrorKind::WouldBlock,
+    loop {
+        match reader.read(stream) {
+            Ok(Some((_, payload))) => sampled(&payload),
+            Ok(None) => return true,
+            Err(_) => return false,
+        }
     }
 }
 
-/// The watcher: owns the VM until the owner's stop or its own end.
+/// The watcher: owns the VM until the owner's stop or its own end, and
+/// runs its balloon controller on the memory stream's samples.
 fn watch_vm(
     vm: Vm,
+    memory_mib: u64,
     booted: oneshot::Sender<UnixStream>,
     ended: watch::Sender<Option<String>>,
     requests: mpsc::Receiver<Request>,
 ) {
     let mut vm = Some(vm);
     let mut booted = Some(booted);
-    let mut heartbeat = None::<UnixStream>;
+    let mut heartbeat = None::<(UnixStream, FrameReader)>;
+    let mut controller = Controller::new(memory_mib);
     let mut checked = None::<oneshot::Sender<()>>;
     // The stop's outcome when the watcher stopped the VM itself.
     let mut stopped: Option<io::Result<()>> = None;
@@ -567,7 +575,7 @@ fn watch_vm(
             Err(mpsc::TryRecvError::Disconnected) => Some(Request::Stop(oneshot::channel().0)),
         };
         match request {
-            Some(Request::Heartbeat(stream)) => heartbeat = Some(stream),
+            Some(Request::Heartbeat(stream)) => heartbeat = Some((stream, FrameReader::default())),
             Some(Request::Check(answer)) => checked = Some(answer),
             Some(Request::Stop(answer)) => {
                 let result = match (vm.take(), stopped.take()) {
@@ -610,8 +618,16 @@ fn watch_vm(
             Err(mpsc::RecvTimeoutError::Disconnected) => Some(State::Error),
         }
         .or_else(|| {
-            let stream = heartbeat.as_mut()?;
-            (!beat(stream)).then(|| settle(running))
+            let (stream, reader) = heartbeat.as_mut()?;
+            let standing = beat(stream, reader, |payload| {
+                if let Some(sample) = Sample::decode(payload)
+                    && let Some(target) =
+                        controller.sample(&sample, balloon::host_pressure(), Instant::now())
+                {
+                    running.set_balloon(target);
+                }
+            });
+            (!standing).then(|| settle(running))
         });
         let Some(state) = ending else {
             if drained && let Some(answer) = checked.take() {

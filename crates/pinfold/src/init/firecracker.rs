@@ -39,10 +39,11 @@
 //! - Control (host dials guest [`CONTROL_PORT`], PID 1): UNMOUNT kills the
 //!   work cgroup, syncs and trims each writable attachment and unmounts
 //!   every attachment, answered CLEAN or FAILED (text). HEARTBEAT, a macOS
-//!   box's memory stream, is answered HEARTBEAT; PID 1 then reads and
-//!   discards the owner's heartbeats until the connection ends.
+//!   box's memory stream, is answered HEARTBEAT; PID 1 then sends HEARTBEAT
+//!   each second with [`memory_sample`]'s numbers, and reads and discards
+//!   the owner's heartbeats until the connection ends.
 
-use super::exec_wire::{ENV, EXEC, FAILED, STDERR, read_frame, write_frame};
+use super::exec_wire::{ENV, EXEC, FAILED, FrameWriter, STDERR, read_frame, write_frame};
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -869,6 +870,9 @@ pub(crate) fn pidfd_open(pid: i32) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
+/// How often PID 1 samples a macOS box's memory for its owner (Memory).
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+
 /// PID 1 after boot: answer UNMOUNT, hold the memory stream, and end the
 /// VM if the exec service ends before an unmount.
 fn serve_control(
@@ -878,17 +882,40 @@ fn serve_control(
     mut trims: Vec<OwnedFd>,
 ) -> ! {
     let mut unmounted = None;
-    let mut heartbeat: Option<UnixStream> = None;
+    let mut heartbeat: Option<(UnixStream, FrameWriter)> = None;
+    let mut sampled = Instant::now();
     loop {
+        // A sample waits while the last is unsent: PID 1 never blocks on
+        // the owner.
+        if let Some((stream, writer)) = heartbeat.as_mut()
+            && sampled.elapsed() >= SAMPLE_INTERVAL
+        {
+            sampled = Instant::now();
+            if !writer.pending()
+                && let Some(sample) = memory_sample()
+            {
+                let _ = writer.start(HEARTBEAT, &sample);
+            }
+            if writer.flush(stream).is_err() {
+                heartbeat = None;
+            }
+        }
+        let timeout = match heartbeat {
+            Some(_) => PollTimeout::try_from(
+                (sampled + SAMPLE_INTERVAL).saturating_duration_since(Instant::now()),
+            )
+            .unwrap_or(PollTimeout::NONE),
+            None => PollTimeout::NONE,
+        };
         let (accept, beat, service_ended) = {
             let mut fds = vec![PollFd::new(control.as_fd(), PollFlags::POLLIN)];
-            if let Some(stream) = &heartbeat {
+            if let Some((stream, _)) = &heartbeat {
                 fds.push(PollFd::new(stream.as_fd(), PollFlags::POLLIN));
             }
             if unmounted.is_none() {
                 fds.push(PollFd::new(service.as_fd(), PollFlags::POLLIN));
             }
-            match nix::poll::poll(&mut fds, PollTimeout::NONE) {
+            match nix::poll::poll(&mut fds, timeout) {
                 Ok(_) => {}
                 Err(nix::errno::Errno::EINTR) => continue,
                 Err(error) => die(&format!("poll: {error}")),
@@ -906,7 +933,7 @@ fn serve_control(
             die("the exec service ended")
         }
         if beat
-            && let Some(stream) = heartbeat.as_mut()
+            && let Some((stream, _)) = heartbeat.as_mut()
             && match stream.read(&mut [0; 512]) {
                 Ok(read) => read == 0,
                 Err(error) => !matches!(
@@ -928,7 +955,7 @@ fn serve_control(
                 if write_frame(&mut connection, HEARTBEAT, &[]).is_ok()
                     && connection.set_nonblocking(true).is_ok()
                 {
-                    heartbeat = Some(connection);
+                    heartbeat = Some((connection, FrameWriter::default()));
                 }
                 continue;
             }
@@ -1298,6 +1325,36 @@ fn open_pty(window: Option<(u16, u16)>) -> io::Result<(File, File)> {
 
 fn context(what: &str, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{what}: {error}"))
+}
+
+/// A memory stream sample (Memory): `/proc/meminfo`'s MemAvailable and
+/// Balloon in KiB, and memory PSI's `some avg10` in hundredths of a
+/// percent, each a u64. None when one is unreadable.
+fn memory_sample() -> Option<Vec<u8>> {
+    let meminfo = fs::read_to_string("/proc/meminfo").ok()?;
+    let kib = |name: &str| {
+        meminfo.lines().find_map(|line| {
+            let value = line.strip_prefix(name)?.strip_prefix(':')?;
+            value.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()
+        })
+    };
+    let pressure = fs::read_to_string("/proc/pressure/memory").ok()?;
+    let avg10 = pressure
+        .lines()
+        .find_map(|line| line.strip_prefix("some "))?
+        .split(' ')
+        .find_map(|field| field.strip_prefix("avg10="))?
+        .parse::<f64>()
+        .ok()?;
+    let mut payload = Vec::new();
+    for value in [
+        kib("MemAvailable")?,
+        kib("Balloon")?,
+        (avg10 * 100.0) as u64,
+    ] {
+        payload.extend(value.to_be_bytes());
+    }
+    Some(payload)
 }
 
 /// The work cgroup's memory, pids and OOM kills, from the guest kernel.

@@ -60,8 +60,8 @@ pub const ENV_SET: u8 = b'v';
 pub const STAT: u8 = b'S';
 pub const UNMOUNT: u8 = b'U';
 /// On a macOS box, the owner's memory stream (Memory), on
-/// [`CONTROL_PORT`]: PID 1 reads and discards what follows on the
-/// connection until it ends.
+/// [`CONTROL_PORT`]: PID 1 answers it, then sends a HEARTBEAT sample each
+/// second, and reads and discards what the owner sends until it ends.
 pub const HEARTBEAT: u8 = b'H';
 /// The formatter's one request, after BOOT: the device to format,
 /// `mkfs.ext4`'s options (count u32, strings), then input u8. With input

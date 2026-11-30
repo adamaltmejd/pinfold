@@ -7,6 +7,7 @@
 //! it attaches writable and a shared one on each read-only image, for the
 //! VM's life (Transport); pinfold holds no descriptor on them.
 
+pub(crate) mod balloon;
 pub(crate) mod boxes;
 pub(crate) mod formatter;
 pub(crate) mod initramfs;
@@ -34,7 +35,7 @@ use objc2_virtualization::{
     VZVirtioBlockDeviceConfiguration, VZVirtioConsoleDeviceSerialPortConfiguration,
     VZVirtioEntropyDeviceConfiguration, VZVirtioFileSystemDeviceConfiguration,
     VZVirtioSocketConnection, VZVirtioSocketDevice, VZVirtioSocketDeviceConfiguration,
-    VZVirtioSocketListener, VZVirtioSocketListenerDelegate,
+    VZVirtioSocketListener, VZVirtioSocketListenerDelegate, VZVirtioTraditionalMemoryBalloonDevice,
     VZVirtioTraditionalMemoryBalloonDeviceConfiguration, VZVirtualMachine,
     VZVirtualMachineConfiguration, VZVirtualMachineDelegate, VZVirtualMachineState,
 };
@@ -372,6 +373,21 @@ impl Vm {
             };
         });
         state
+    }
+
+    /// Set the balloon's target: the memory the guest may keep (Memory).
+    pub(crate) fn set_balloon(&self, mib: u64) {
+        self.connector.on_queue(|machine| {
+            // SAFETY: on the VM's queue; a box's one balloon device is VZ's
+            // traditional one.
+            unsafe {
+                if let Some(device) = machine.vm.memoryBalloonDevices().firstObject() {
+                    let device: Retained<VZVirtioTraditionalMemoryBalloonDevice> =
+                        Retained::cast_unchecked(device);
+                    device.setTargetVirtualMachineMemorySize(mib << 20);
+                }
+            }
+        });
     }
 
     /// [`Vm::stop`], where a guest restart or an unrequested stop fails it.
