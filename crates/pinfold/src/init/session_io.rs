@@ -174,10 +174,7 @@ pub(super) fn relay(
             disconnect(&connection, &mut connected, &mut writer);
             continue;
         }
-        if connected
-            && fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLRDHUP)
-                != 0
-        {
+        if connected && fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
             for _ in 0..8 {
                 let frame = match reader.read(&mut &connection) {
                     Ok(Some(frame)) => frame,

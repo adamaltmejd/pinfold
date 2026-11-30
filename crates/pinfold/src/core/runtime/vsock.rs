@@ -2,13 +2,14 @@
 //! over a box's vsock, and the exec client.
 
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::unix::net::UnixStream;
 
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use super::exec_transport::{Cancellable, cancelled, env_payload};
+use super::exec_transport::{Cancellable, env_payload};
+use crate::core::pipe::{self, Bounded, check_cancel};
 use crate::core::runtime::sockets::Sockets;
 use crate::formatting::terminal_text;
 use crate::init::exec_wire::{ENV, FAILED, read_frame, write_frame};
@@ -53,7 +54,7 @@ pub fn set_env(
     vars: &[(OsString, OsString)],
     cancel: &AtomicBool,
 ) -> io::Result<()> {
-    cancelled(Some(cancel))?;
+    check_cancel(cancel)?;
     let deadline = Instant::now() + EXEC_DEADLINE;
     let stream = guest.dial(EXEC_PORT, deadline, Some(cancel), "exec handshake")?;
     let mut transport = Cancellable::startup(&stream, cancel);
@@ -86,34 +87,15 @@ pub fn stat(guest: &impl Dial) -> io::Result<[Option<u64>; 5]> {
 /// Ask PID 1 to kill the work cgroup, sync and unmount every attachment.
 pub fn unmount(guest: &impl Dial) -> io::Result<()> {
     let deadline = Instant::now() + UNMOUNT_TIMEOUT;
-    let mut stream = guest.dial(CONTROL_PORT, deadline, None, "box unmount")?;
+    let stream = guest.dial(CONTROL_PORT, deadline, None, "box unmount")?;
     let mut transport = Bounded {
-        stream: &mut stream,
+        stream: &stream,
         deadline,
+        cancel: None,
+        operation: "box unmount",
     };
     write_frame(&mut transport, UNMOUNT, &[])?;
     answer(&mut transport, CLEAN).map(drop)
-}
-
-struct Bounded<'a> {
-    stream: &'a mut UnixStream,
-    deadline: Instant,
-}
-
-impl Read for Bounded<'_> {
-    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        crate::core::pipe::read(self.stream, bytes, self.deadline, None, "box unmount")
-    }
-}
-
-impl Write for Bounded<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        crate::core::pipe::write_all(self.stream, bytes, self.deadline, None, "box unmount")?;
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 fn unanswered(port: u32) -> io::Error {
@@ -133,24 +115,15 @@ impl Dial for Sockets {
     ) -> io::Result<UnixStream> {
         let mut connection = self.connect(deadline, cancel)?;
         connection.set_nonblocking(true)?;
-        crate::core::pipe::write_all(
+        pipe::write_all(
             &mut connection,
             format!("CONNECT {port}\n").as_bytes(),
             deadline,
             cancel,
             operation,
         )?;
-        // One byte at a time: what follows the line is the guest's.
-        let mut line = Vec::new();
-        let mut byte = [0];
-        while line.len() < 64 {
-            match crate::core::pipe::read(&mut connection, &mut byte, deadline, cancel, operation)?
-            {
-                0 => break,
-                _ if byte[0] == b'\n' => break,
-                _ => line.push(byte[0]),
-            }
-        }
+        // What follows the line is the guest's.
+        let line = pipe::read_line(&mut connection, deadline, cancel, operation)?;
         if !line.starts_with(b"OK ") {
             return Err(unanswered(port));
         }
@@ -166,5 +139,5 @@ pub fn exec(
 ) -> io::Result<i32> {
     let deadline = Instant::now() + EXEC_DEADLINE;
     let connection = guest.dial(EXEC_PORT, deadline, context.cancel, "exec handshake")?;
-    super::exec_transport::exec(&connection, &connection, || Ok(false), context, argv)
+    super::exec_transport::exec(&connection, context, argv)
 }

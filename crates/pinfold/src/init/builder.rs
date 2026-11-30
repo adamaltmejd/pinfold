@@ -60,21 +60,7 @@ struct Base {
 /// after its last frame it waits for the owner to stop the VM. A bare
 /// FAILED, with no end frame, first closes the connection.
 pub(super) fn boot() -> ! {
-    if process::id() != 1 {
-        eprintln!("pinfold init builder runs only as PID 1");
-        process::exit(1);
-    }
-    let vz = firecracker::leave_initramfs().unwrap_or_else(|error| {
-        eprintln!("pinfold init builder: leave the initramfs: {error}");
-        process::exit(1);
-    });
-    let mut host = match firecracker::vsock_connect(firecracker::BOOT_PORT) {
-        Ok(host) => host,
-        Err(error) => {
-            eprintln!("pinfold init builder: {error}");
-            process::exit(1);
-        }
-    };
+    let (vz, mut host) = firecracker::start("builder");
     let result = run(&mut host);
     let code = match result {
         Ok(()) => 0,

@@ -1,26 +1,27 @@
 //! One box's VM: what a start prepares, the boot handshake, and `down`.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::core::process::Listener as UnixListener;
 
 use super::super::boot::{self, Boot, Drives, memory_mib};
-use super::super::exec_transport::cancelled;
 use super::super::vsock;
 use super::jail;
 use crate::core::artifacts;
 use crate::core::disk::{Directory, Fill, Seeding};
 use crate::core::image::preparation;
+use crate::core::pipe::check_cancel;
 use crate::core::plan::{Plan, Values};
 use crate::core::proxy;
 use crate::core::runtime::sockets::Sockets;
-use crate::core::runtime::{output, tmp_image};
+use crate::core::runtime::{TMP_BYTES, TMP_MKFS_OPTIONS, tmp_image};
 
 /// Exactly these: no secret ever reaches a kernel command line.
 const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1 pci=off init=/pinfold -- init boot";
@@ -64,16 +65,16 @@ pub fn prepare(
 ) -> io::Result<Prepared> {
     sockets.validate()?;
     let vmm = artifacts::vmm(Some(cancel))?;
-    cancelled(Some(cancel))?;
+    check_cancel(cancel)?;
     let (root_disk, image_env) = preparation::catalog::root(image_id)?;
-    cancelled(Some(cancel))?;
+    check_cancel(cancel)?;
     let init_disk = state_dir.join("init.ext4");
     write_init_disk(&init_disk)?;
     let tmp = tmp_image(state_dir);
-    scratch_image(&tmp)?;
+    image(&tmp, TMP_BYTES, &TMP_MKFS_OPTIONS, None)?;
     let mut mounts = Vec::new();
     for (index, mount) in plan.mounts.iter().enumerate() {
-        cancelled(Some(cancel))?;
+        check_cancel(cancel)?;
         let disk = state_dir.join(format!("mount{index}.ext4"));
         mount_image(&mount.host, &disk)?;
         mounts.push(disk);
@@ -113,8 +114,27 @@ pub(crate) fn write_init_disk(disk: &Path) -> io::Result<()> {
     made
 }
 
-/// Make a new, empty, sparse ext4 image at `disk`, mode 0600.
-fn scratch_image(disk: &Path) -> io::Result<()> {
+/// Copy the host directory `host` into a new read-only ext4 image at
+/// `disk`, sized to the tree.
+pub(crate) fn mount_image(host: &Path, disk: &Path) -> io::Result<()> {
+    let (options, kib) = super::super::input_image(host, None)?;
+    let options: Vec<_> = ["-q", "-F", "-m", "0"]
+        .map(String::from)
+        .into_iter()
+        .chain(options)
+        .collect();
+    let _ = fs::remove_file(disk);
+    image(disk, kib << 10, &options, Some(host))
+}
+
+/// Replace `disk` with a sparse image of `bytes`, mode 0600, that
+/// [`format`] makes ext4.
+fn image(
+    disk: &Path,
+    bytes: u64,
+    options: &[impl AsRef<OsStr>],
+    input: Option<&Path>,
+) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     fs::OpenOptions::new()
         .write(true)
@@ -122,31 +142,36 @@ fn scratch_image(disk: &Path) -> io::Result<()> {
         .truncate(true)
         .mode(0o600)
         .open(disk)?
-        .set_len(crate::core::runtime::TMP_BYTES)?;
-    let mkfs = super::preflight::mkfs_ext4()?;
-    let (mkfs, disk) = (mkfs.to_string_lossy(), disk.to_string_lossy());
-    let mut argv = vec![&*mkfs];
-    argv.extend(crate::core::runtime::TMP_MKFS_OPTIONS);
-    argv.push(&disk);
-    output(&argv).map(drop)
+        .set_len(bytes)?;
+    format(disk, options, input)
 }
 
-/// Copy the host directory `host` into a new read-only ext4 image at
-/// `disk`, sized to the tree.
-pub(crate) fn mount_image(host: &Path, disk: &Path) -> io::Result<()> {
-    let (options, kib) = super::super::input_image(host, None)?;
-    let _ = fs::remove_file(disk);
-    let mkfs = super::preflight::mkfs_ext4()?;
-    let (mkfs, host, disk) = (
-        mkfs.to_string_lossy(),
-        host.to_string_lossy(),
-        disk.to_string_lossy(),
-    );
-    let size = format!("{kib}k");
-    let mut argv = vec![&*mkfs, "-q", "-F", "-m", "0"];
-    argv.extend(options.iter().map(String::as_str));
-    argv.extend(["-d", &host, &disk, &size]);
-    output(&argv).map(drop)
+/// Format `image` as ext4 with the host's `mkfs.ext4` and its `options`,
+/// copying in the tree at `input`. A failed run's error carries mkfs's
+/// stderr.
+pub(crate) fn format(
+    image: &Path,
+    options: &[impl AsRef<OsStr>],
+    input: Option<&Path>,
+) -> io::Result<()> {
+    use crate::core::process::CommandGuard;
+    let mut mkfs = Command::new(super::preflight::mkfs_ext4()?);
+    mkfs.args(options);
+    if let Some(input) = input {
+        mkfs.arg("-d").arg(input);
+    }
+    let output = mkfs
+        .arg(image)
+        .stdin(Stdio::null())
+        .output_guarded()
+        .map_err(|error| io::Error::new(error.kind(), format!("mkfs.ext4: {error}")))?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "mkfs.ext4: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    Ok(())
 }
 
 /// A box's VM, owned by its `box up`.
@@ -277,7 +302,7 @@ impl Vm {
             .vmm
             .wait()
             .await
-            .map(|code| super::exit_status(code).to_string());
+            .map(|code| super::super::exit_status(code).to_string());
         let worker = self.cancel_boot().await;
         status.and_then(|status| worker.map(|()| status))
     }
@@ -293,15 +318,9 @@ impl Vm {
         Ok(())
     }
 
-    /// Stop a start that ended before ready, as [`Vm::down`].
-    pub async fn abort(mut self, name: &str) -> (io::Result<bool>, io::Result<String>) {
-        let clean = self.down(name).await;
-        (clean, self.wait().await)
-    }
-
     /// Unmount the box's disks through PID 1, then end the VMM. True when
     /// the guest synced and unmounted them.
-    pub async fn down(&mut self, _name: &str) -> io::Result<bool> {
+    pub async fn down(&mut self) -> io::Result<bool> {
         let worker = self.cancel_boot().await;
         // A failed check takes the full path: unmount, then kill.
         if matches!(self.vmm.exited(), Ok(true)) {

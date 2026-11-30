@@ -1,5 +1,6 @@
 //! Framed command stdio over a box's exec connection.
 
+use crate::core::pipe::check_cancel;
 use crate::core::process::StdioRelay;
 use crate::core::runtime::terminal::{Raw, Winch, window};
 use crate::formatting::terminal_text;
@@ -11,9 +12,10 @@ use nix::libc;
 use nix::poll::{PollFd, PollFlags, poll};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 pub(crate) fn put(payload: &mut Vec<u8>, bytes: &[u8]) {
@@ -32,22 +34,18 @@ pub(crate) fn env_payload(vars: &[(OsString, OsString)]) -> Vec<u8> {
     payload
 }
 
-/// Run `argv` in the box and relay stdio until it exits:
+/// Run `argv` in the box over `connection` and relay stdio until it exits:
 /// its exit code, or `128+n` for signal `n`. The client stays in pinfold's
-/// process. Frames arrive on `from_box` and leave on `to_box`; a native
-/// client's exit, reported by `native_exited`, starts the output deadline.
+/// process.
 pub fn exec(
-    from_box: impl Read + AsFd,
-    mut to_box: impl Write + AsFd,
-    mut native_exited: impl FnMut() -> io::Result<bool>,
+    connection: &UnixStream,
     context: &crate::core::runtime::ExecContext<'_>,
     argv: &[String],
 ) -> io::Result<i32> {
     let cancel = context.cancel;
-    cancelled(cancel)?;
+    cancel.map_or(Ok(()), check_cancel)?;
     let tty = context.tty;
-    crate::core::pipe::nonblocking(&from_box, "exec")?;
-    crate::core::pipe::nonblocking(&to_box, "exec")?;
+    connection.set_nonblocking(true)?;
     let mut metadata = crate::init::ExecMetadata {
         agent: context.agent.map(str::to_string),
         project_directory: context
@@ -79,23 +77,17 @@ pub fn exec(
     let mut frame = Vec::new();
     write_frame(&mut frame, EXEC, &payload)?;
     // Cancellation must end the frame before any write that could complete
-    // it. A descendant can hold a native client's stdin open after it exits.
+    // it.
     let mut sent = 0;
     while sent < frame.len() {
-        cancelled(cancel)?;
-        if native_exited()? {
-            return Err(io::Error::other("the box ended the exec before it exited"));
-        }
-        match to_box.write(&frame[sent..]) {
+        cancel.map_or(Ok(()), check_cancel)?;
+        match (&mut &*connection).write(&frame[sent..]) {
             Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
             Ok(written) => sent += written,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                let mut ready = [nix::poll::PollFd::new(
-                    to_box.as_fd(),
-                    nix::poll::PollFlags::POLLOUT,
-                )];
-                match nix::poll::poll(&mut ready, 100u16) {
-                    Ok(_) | Err(nix::errno::Errno::EINTR) => {}
+                let mut ready = [PollFd::new(connection.as_fd(), PollFlags::POLLOUT)];
+                match poll(&mut ready, 100u16) {
+                    Ok(_) | Err(Errno::EINTR) => {}
                     Err(error) => return Err(error.into()),
                 }
             }
@@ -104,20 +96,11 @@ pub fn exec(
         }
     }
 
-    relay(
-        from_box,
-        to_box,
-        native_exited,
-        context,
-        [stdin, stdout, stderr],
-        winch.as_ref(),
-    )
+    relay(connection, context, [stdin, stdout, stderr], winch.as_ref())
 }
 
 fn relay(
-    mut from_box: impl Read + AsFd,
-    mut to_box: impl Write + AsFd,
-    mut native_exited: impl FnMut() -> io::Result<bool>,
+    connection: &UnixStream,
     context: &crate::core::runtime::ExecContext<'_>,
     [mut stdin, mut stdout, mut stderr]: [StdioRelay; 3],
     winch: Option<&Winch>,
@@ -142,18 +125,9 @@ fn relay(
     let mut connected = true;
     let mut writable = true;
     let mut send_failure = None;
-    let mut native_exit = false;
+    let (mut from_box, mut to_box) = (connection, connection);
     let result = (|| -> io::Result<i32> {
         loop {
-            // A native client's exit is observed without trusting its pipes' EOF.
-            if !native_exit && native_exited()? {
-                native_exit = true;
-                writable = false;
-                input_open = false;
-                input.clear();
-                stdin.close();
-                deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
-            }
             // Read control and status even while the caller's output is full.
             for _ in 0..16 {
                 if !connected {
@@ -217,7 +191,7 @@ fn relay(
                     })
                 });
             }
-            if cancelled(context.cancel).is_err() {
+            if context.cancel.map_or(Ok(()), check_cancel).is_err() {
                 return completed
                     .ok_or_else(|| io::Error::new(io::ErrorKind::Interrupted, "exec cancelled"));
             }
@@ -391,62 +365,36 @@ fn relay(
     result.or_else(|error| completed.ok_or(error))
 }
 
-pub(super) fn cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
-    if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
-        Err(io::Error::new(io::ErrorKind::Interrupted, "exec cancelled"))
-    } else {
-        Ok(())
-    }
-}
-
-fn wait(
-    fd: BorrowedFd,
-    events: PollFlags,
-    cancel: Option<&AtomicBool>,
-    interval_ms: u16,
-) -> io::Result<()> {
-    loop {
-        cancelled(cancel)?;
-        let mut fds = [PollFd::new(fd, events)];
-        match poll(&mut fds, interval_ms) {
-            Err(Errno::EINTR) => continue,
-            Err(error) => return Err(error.into()),
-            // None: bits nix does not know, still an event.
-            Ok(_) if fds[0].any() != Some(false) => return Ok(()),
-            Ok(_) => {}
-        }
-    }
-}
-
-/// A nonblocking connection whose reads and writes end on `cancel`, checked
-/// at least every `interval_ms` while blocked.
+/// A nonblocking startup connection whose reads and writes end on `cancel`,
+/// checked at least every 100 ms while blocked.
 pub(super) struct Cancellable<'a, T> {
     connection: T,
-    cancel: Option<&'a AtomicBool>,
-    operation: &'static str,
-    interval_ms: u16,
+    cancel: &'a AtomicBool,
 }
 
-impl<'a, T> Cancellable<'a, T> {
+impl<'a, T: AsFd> Cancellable<'a, T> {
     pub(super) fn startup(connection: T, cancel: &'a AtomicBool) -> Self {
-        Self {
-            connection,
-            cancel: Some(cancel),
-            operation: "startup",
-            interval_ms: 100,
-        }
+        Self { connection, cancel }
     }
 
-    fn cancellation(&self, error: io::Error) -> io::Error {
-        if error.kind() == io::ErrorKind::Interrupted {
-            // Buffered copy routines retry Interrupted rather than ending the
-            // transfer.
-            io::Error::new(
-                io::ErrorKind::ConnectionAborted,
-                format!("{} cancelled", self.operation),
-            )
-        } else {
-            error
+    /// Not Interrupted: buffered copy routines retry it rather than ending
+    /// the transfer.
+    fn check(&self) -> io::Result<()> {
+        check_cancel(self.cancel)
+            .map_err(|_| io::Error::new(io::ErrorKind::ConnectionAborted, "startup cancelled"))
+    }
+
+    fn wait(&self, events: PollFlags) -> io::Result<()> {
+        loop {
+            self.check()?;
+            let mut fds = [PollFd::new(self.connection.as_fd(), events)];
+            match poll(&mut fds, 100u16) {
+                Err(Errno::EINTR) => continue,
+                Err(error) => return Err(error.into()),
+                // None: bits nix does not know, still an event.
+                Ok(_) if fds[0].any() != Some(false) => return Ok(()),
+                Ok(_) => {}
+            }
         }
     }
 }
@@ -454,16 +402,10 @@ impl<'a, T> Cancellable<'a, T> {
 impl<T: Read + AsFd> Read for Cancellable<'_, T> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         loop {
-            cancelled(self.cancel).map_err(|error| self.cancellation(error))?;
+            self.check()?;
             match self.connection.read(buffer) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    wait(
-                        self.connection.as_fd(),
-                        PollFlags::POLLIN,
-                        self.cancel,
-                        self.interval_ms,
-                    )
-                    .map_err(|error| self.cancellation(error))?;
+                    self.wait(PollFlags::POLLIN)?;
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 result => return result,
@@ -475,16 +417,10 @@ impl<T: Read + AsFd> Read for Cancellable<'_, T> {
 impl<T: Write + AsFd> Write for Cancellable<'_, T> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         loop {
-            cancelled(self.cancel).map_err(|error| self.cancellation(error))?;
+            self.check()?;
             match self.connection.write(buffer) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    wait(
-                        self.connection.as_fd(),
-                        PollFlags::POLLOUT,
-                        self.cancel,
-                        self.interval_ms,
-                    )
-                    .map_err(|error| self.cancellation(error))?;
+                    self.wait(PollFlags::POLLOUT)?;
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 result => return result,

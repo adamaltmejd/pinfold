@@ -28,7 +28,7 @@ use crate::core::plan::{Plan, Values};
 use crate::core::runtime::boot::{self, Boot, Drives};
 use crate::core::runtime::sockets::Sockets;
 use crate::core::runtime::vsock::{self, Dial};
-use crate::core::runtime::{Runtime, create_disk_image, disk_mkfs_options, running, tmp_image};
+use crate::core::runtime::{Runtime, running, tmp_image};
 use crate::core::{artifacts, pipe, proxy};
 use crate::init::exec_wire::{FrameReader, read_frame, write_frame};
 use crate::init::{CONTROL_PORT, EXEC_PORT, HEARTBEAT};
@@ -103,12 +103,6 @@ impl Runtime for Vz {
             return Err(io::Error::other("a VM still holds the box's images"));
         }
         Ok(())
-    }
-
-    fn create_disk(&self, name: &str, bytes: u64) -> io::Result<()> {
-        create_disk_image(name, bytes, |path| {
-            formatter::format(path, &disk_mkfs_options(), None, None)
-        })
     }
 
     fn describe(&self) -> &'static str {
@@ -468,18 +462,12 @@ impl Box {
         Ok(())
     }
 
-    /// Stop a start that ended before ready, as [`Box::down`].
-    pub async fn abort(mut self, name: &str) -> (io::Result<bool>, io::Result<String>) {
-        let clean = self.down(name).await;
-        (clean, self.wait().await)
-    }
-
     /// Unmount the box's disks through PID 1, end the broker's relays,
     /// then stop the VM through VZ. True when the guest synced and
     /// unmounted them. An error leaves the VM's state unconfirmed, so the
     /// caller keeps the claim. The watcher classifies an end until the
     /// stop: the memory stream outlives the unmount.
-    pub async fn down(&mut self, _name: &str) -> io::Result<bool> {
+    pub async fn down(&mut self) -> io::Result<bool> {
         let worker = self.cancel_boot().await;
         let clean = if self.ended.borrow().is_some() {
             false
@@ -740,15 +728,7 @@ fn broker_client(
 ) -> io::Result<()> {
     let deadline = Instant::now() + BROKER_DEADLINE;
     client.set_nonblocking(true)?;
-    let mut line = Vec::new();
-    let mut byte = [0];
-    while line.len() < 64 {
-        match pipe::read(&mut client, &mut byte, deadline, Some(stop), "box broker")? {
-            0 => break,
-            _ if byte[0] == b'\n' => break,
-            _ => line.push(byte[0]),
-        }
-    }
+    let line = pipe::read_line(&mut client, deadline, Some(stop), "box broker")?;
     // Only exec: unmount and the boot are the owner's.
     if line != format!("CONNECT {EXEC_PORT}").as_bytes() {
         return Err(io::Error::other("the broker serves only exec"));
@@ -757,23 +737,20 @@ fn broker_client(
     let (guest, _held) = connector.connect(EXEC_PORT, || {
         pipe::remaining(deadline, Some(stop), "box broker").map(drop)
     })?;
-    let set_up = (|| {
-        sockets
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push(guest.try_clone()?);
-        // Firecracker's answer, so both clients read it alike.
-        pipe::write_all(
-            &mut client,
-            format!("OK {EXEC_PORT}\n").as_bytes(),
-            deadline,
-            Some(stop),
-            "box broker",
-        )?;
-        client.set_nonblocking(false)?;
-        guest.set_nonblocking(false)
-    })();
-    set_up?;
+    sockets
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push(guest.try_clone()?);
+    // Firecracker's answer, so both clients read it alike.
+    pipe::write_all(
+        &mut client,
+        format!("OK {EXEC_PORT}\n").as_bytes(),
+        deadline,
+        Some(stop),
+        "box broker",
+    )?;
+    client.set_nonblocking(false)?;
+    guest.set_nonblocking(false)?;
     relay(&client, &guest);
     Ok(())
 }

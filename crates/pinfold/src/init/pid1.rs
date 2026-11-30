@@ -16,10 +16,15 @@ use std::thread;
 use std::time::Duration;
 
 use super::{
-    BUNDLE, Deadline, EXEC_METADATA, ExecMetadata, MAX_BUNDLE, STREAM_DIR, STREAM_END,
-    STREAM_EXECUTABLE, STREAM_FILE, STREAM_SYMLINK, decode_hex, exec_wire, export, firecracker,
-    formatting,
+    BUNDLE, Deadline, ExecMetadata, STREAM_DIR, STREAM_END, STREAM_EXECUTABLE, STREAM_FILE,
+    STREAM_SYMLINK, decode_hex, export, firecracker, formatting,
 };
+
+/// Private exec metadata is removed before restoring caller-named variables.
+pub(super) const EXEC_METADATA: &str = "PINFOLD_EXEC_METADATA";
+
+/// The most of an image's bundle pinfold copies; Debian's is about 220 KiB.
+const MAX_BUNDLE: usize = 4 * 1024 * 1024;
 
 /// The guest Rex server's socket. pinfold fixes it; guest output never names it.
 const REX_SOCKET: &str = "/home/pinfold/.local/state/rex/run/server.sock";
@@ -235,14 +240,28 @@ fn rex_dial() -> io::Result<()> {
     let mut stdin = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     thread::Builder::new().spawn(move || {
         // EOF half-closes; an error also ends the server's direction.
-        let how = match exec_wire::copy_stream(&mut stdin, &mut upload) {
+        let how = match copy_stream(&mut stdin, &mut upload) {
             Ok(()) => Shutdown::Write,
             Err(_) => Shutdown::Both,
         };
         let _ = upload.shutdown(how);
     })?;
     let mut stdout = File::from(io::stdout().as_fd().try_clone_to_owned()?);
-    exec_wire::copy_stream(&mut &server, &mut stdout)
+    copy_stream(&mut &server, &mut stdout)
+}
+
+fn copy_stream(input: &mut impl Read, output: &mut impl io::Write) -> io::Result<()> {
+    let mut bytes = [0; 32 * 1024];
+    loop {
+        let read = match input.read(&mut bytes) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            read => read?,
+        };
+        if read == 0 {
+            return Ok(());
+        }
+        output.write_all(&bytes[..read])?;
+    }
 }
 
 /// `init rex-server`: become the guest Rex server. Its panes inherit
@@ -293,19 +312,6 @@ fn open_project_directory(root: &Path, relative: &Path) -> io::Result<OwnedFd> {
         directory = nix::fcntl::openat(&directory, name, flags, nix::sys::stat::Mode::empty())?;
     }
     Ok(directory)
-}
-
-fn check_relative_directory(relative: &Path) -> io::Result<()> {
-    if relative.as_os_str().is_empty()
-        || !relative
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-    {
-        return Err(io::Error::other(
-            "directory preparation path must be plain and relative",
-        ));
-    }
-    Ok(())
 }
 
 /// The image's CA bundle below the open root `root`, walked without
@@ -360,7 +366,15 @@ pub(super) fn image_bundle(root: &OwnedFd) -> io::Result<Vec<u8>> {
 pub(super) fn make_directories(mut root: OwnedFd, relative: &Path) -> io::Result<OwnedFd> {
     use nix::fcntl::OFlag;
     use nix::sys::stat::Mode;
-    check_relative_directory(relative)?;
+    if relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(io::Error::other(
+            "directory preparation path must be plain and relative",
+        ));
+    }
     for part in relative.components() {
         let name = part.as_os_str();
         match nix::sys::stat::mkdirat(&root, name, Mode::from_bits_truncate(0o755)) {
@@ -375,27 +389,6 @@ pub(super) fn make_directories(mut root: OwnedFd, relative: &Path) -> io::Result
         )?;
     }
     Ok(root)
-}
-
-/// Give a fresh disk root to the box user. A nonempty recovery directory is
-/// never removed.
-pub(super) fn own_fresh_root(root: &Path, uid: u32, gid: u32) -> io::Result<()> {
-    let _ = fs::remove_dir(root.join("lost+found"));
-    nix::unistd::chown(
-        root,
-        Some(nix::unistd::Uid::from_raw(uid)),
-        Some(nix::unistd::Gid::from_raw(gid)),
-    )?;
-    Ok(())
-}
-
-pub(super) fn drop_identity(uid: u32, gid: u32) -> io::Result<()> {
-    nix::unistd::setgroups(&[])?;
-    nix::unistd::setgid(nix::unistd::Gid::from_raw(gid))?;
-    nix::unistd::setuid(nix::unistd::Uid::from_raw(uid))?;
-    firecracker::set_capabilities(None)?;
-    nix::sys::prctl::set_no_new_privs()?;
-    Ok(())
 }
 
 /// Write one copy stream from `input` below `root`, up to its

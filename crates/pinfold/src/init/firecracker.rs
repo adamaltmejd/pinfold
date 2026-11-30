@@ -85,12 +85,7 @@ const NEW_ROOT: &str = "/mnt/root";
 /// Run as PID 1 of a Firecracker VM. Any failure before ready ends PID 1,
 /// which ends the VM.
 pub fn boot() -> ! {
-    if process::id() != 1 {
-        die("init boot runs only as PID 1")
-    }
-    leave_initramfs().unwrap_or_else(|error| die(&format!("leave the initramfs: {error}")));
-    let mut host = vsock_connect(BOOT_PORT)
-        .unwrap_or_else(|error| die(&format!("connect to the host: {error}")));
+    let (_, mut host) = start("boot");
     let (request, control, trims) = match prepare(&mut host, false) {
         Ok(prepared) => prepared,
         Err(error) => fail(&mut host, &error),
@@ -124,12 +119,32 @@ pub fn boot() -> ! {
     serve_control(&request, &control, &service, trims)
 }
 
+/// Start PID 1 of a VM for the init `verb`: leave an initramfs and connect
+/// to the host's boot port. Whether init ran from an initramfs, and the
+/// connection; any failure ends PID 1.
+pub(super) fn start(verb: &str) -> (bool, UnixStream) {
+    let started = (|| {
+        if process::id() != 1 {
+            return Err(io::Error::other("runs only as PID 1"));
+        }
+        let vz = leave_initramfs()
+            .map_err(|error| io::Error::other(format!("leave the initramfs: {error}")))?;
+        let host = vsock_connect(BOOT_PORT)
+            .map_err(|error| io::Error::other(format!("connect to the host: {error}")))?;
+        Ok((vz, host))
+    })();
+    started.unwrap_or_else(|error| {
+        eprintln!("pinfold init {verb}: {error}");
+        process::exit(1)
+    })
+}
+
 /// On macOS init is PID 1 of an initramfs, which gets no devtmpfs from the
 /// kernel and whose root `pivot_root` cannot move. Bind the root, move the
 /// bind over `/` and chroot into it, so [`prepare`] can leave it as it
 /// leaves an init disk. An init disk's root is ext4, and this does nothing.
 /// Returns whether init ran from an initramfs, as it does only under VZ.
-pub(super) fn leave_initramfs() -> io::Result<bool> {
+fn leave_initramfs() -> io::Result<bool> {
     // ramfs's magic, and tmpfs's, which an initramfs is with CONFIG_TMPFS.
     const ROOTFS: [i64; 2] = [0x8584_58f6, 0x0102_1994];
     let kind = nix::sys::statfs::statfs("/")?.filesystem_type().0;
@@ -164,12 +179,7 @@ pub(super) fn leave_initramfs() -> io::Result<bool> {
 /// host to stop the VM. PID 1 never exits after BOOT: its exit would
 /// restart the guest.
 pub fn format() -> ! {
-    if process::id() != 1 {
-        die("init format runs only as PID 1")
-    }
-    leave_initramfs().unwrap_or_else(|error| die(&format!("leave the initramfs: {error}")));
-    let mut host = vsock_connect(BOOT_PORT)
-        .unwrap_or_else(|error| die(&format!("connect to the host: {error}")));
+    let (_, mut host) = start("format");
     let answer = prepare(&mut host, false).and_then(|(_, control, trims)| {
         drop(trims);
         let (kind, payload) = read_frame(&mut host)?;
@@ -545,8 +555,12 @@ fn prepare(host: &mut UnixStream, builder: bool) -> io::Result<(Request, OwnedFd
             )?;
             if attachment.writable {
                 trims.push(super::pid1::open_directory(&target)?);
+                // A fresh disk's root is the box user's. A nonempty
+                // recovery directory is never removed.
                 if attachment.fresh {
-                    super::pid1::own_fresh_root(&target, request.uid, request.gid)?;
+                    let _ = fs::remove_dir(target.join("lost+found"));
+                    let (uid, gid) = (Uid::from_raw(request.uid), Gid::from_raw(request.gid));
+                    nix::unistd::chown(&target, Some(uid), Some(gid))?;
                 }
             }
             for (guest, missing) in &request.fills {
@@ -715,7 +729,14 @@ fn as_box_user(uid: u32, gid: u32, operation: impl FnOnce() -> io::Result<()>) -
     let child = match unsafe { nix::unistd::fork() }? {
         ForkResult::Child => {
             drop(errors);
-            let result = super::pid1::drop_identity(uid, gid).and_then(|()| operation());
+            let result = (|| -> io::Result<()> {
+                nix::unistd::setgroups(&[])?;
+                nix::unistd::setgid(Gid::from_raw(gid))?;
+                nix::unistd::setuid(Uid::from_raw(uid))?;
+                set_capabilities(None)?;
+                nix::sys::prctl::set_no_new_privs()?;
+                operation()
+            })();
             if let Err(error) = result {
                 let _ = write!(report, "{error}");
                 process::exit(1);
@@ -1235,7 +1256,7 @@ fn exec(connection: UnixStream, payload: &[u8], vars: Vec<(OsString, OsString)>)
         }))
         .arg("--")
         .args(&argv)
-        .env(super::EXEC_METADATA, metadata.encode());
+        .env(super::pid1::EXEC_METADATA, metadata.encode());
     if !project {
         command.current_dir("/");
     }

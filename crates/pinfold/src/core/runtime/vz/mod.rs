@@ -492,30 +492,23 @@ impl Connector {
         port: u32,
         check: impl Fn() -> io::Result<()>,
     ) -> io::Result<(UnixStream, Held)> {
+        // Only VZ's handler holds the sender: one VZ drops uncalled
+        // disconnects the caller. A connection the caller gave up on fails
+        // to send, or drops with the channel, and its Held releases it.
         let (sender, connected) = mpsc::channel();
-        // Taken when the caller gives up, so a later connection is not
-        // held. Only VZ's side holds it strongly: a handler VZ drops
-        // uncalled disconnects the caller.
-        let answer = Arc::new(Mutex::new(Some(sender)));
-        let waiting = Arc::downgrade(&answer);
         let (machine, connector) = (Arc::clone(&self.machine), self.clone());
         self.queue.exec_async(move || {
             let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
             // A broker client may outlive the VM.
             let Some(device) = guard.0.as_ref().map(|machine| &machine.device) else {
-                if let Some(sender) = answer.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                    let _ = sender.send(Err("the VM is gone".to_owned()));
-                }
+                let _ = sender.send(Err("the VM is gone".to_owned()));
                 return;
             };
             let held = Arc::clone(&machine);
             let block = RcBlock::new(
                 move |connection: *mut VZVirtioSocketConnection, error: *mut NSError| {
-                    let caller = answer.lock().unwrap_or_else(|error| error.into_inner());
                     // SAFETY: VZ passes a valid connection or a valid error.
                     let result = match unsafe { (connection.as_ref(), error.as_ref()) } {
-                        // Unheld, the connection is released when this returns.
-                        (Some(_), _) if caller.is_none() => return,
                         (Some(connection), _) => {
                             let stream = adopt(connection).ok_or_else(|| "dup failed".to_owned());
                             let key = held
@@ -538,9 +531,7 @@ impl Connector {
                         (None, Some(error)) => Err(described(error)),
                         (None, None) => Err("no connection".to_owned()),
                     };
-                    if let Some(sender) = caller.as_ref() {
-                        let _ = sender.send(result);
-                    }
+                    let _ = sender.send(result);
                 },
             );
             // SAFETY: on the VM's queue.
@@ -554,14 +545,7 @@ impl Connector {
                     });
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if let Err(error) = check() {
-                        if let Some(answer) = waiting.upgrade() {
-                            answer.lock().unwrap_or_else(|e| e.into_inner()).take();
-                        }
-                        // A connection that came first is released.
-                        drop(connected.try_recv());
-                        return Err(error);
-                    }
+                    check()?;
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     return Err(io::Error::other(format!(

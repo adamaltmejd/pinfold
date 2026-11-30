@@ -19,7 +19,6 @@ use crate::dirs;
 
 /// A started box, owned by this process.
 pub struct Box {
-    name: String,
     /// The box's full label set, as the runtime reports it once the box is
     /// ready, the image's labels included.
     pub labels: BTreeMap<String, String>,
@@ -529,9 +528,9 @@ impl Box {
                 // A start leaves its writable disks unclean. Its claim is
                 // retired only once no VM of it holds an image.
                 let (removed, status) = match progress.child.take() {
-                    Some(child) => {
-                        let (removed, status) = child.abort(&plan.name).await;
-                        (removed.map(drop), Some(status))
+                    Some(mut child) => {
+                        let removed = child.down().await;
+                        (removed.map(drop), Some(child.wait().await))
                     }
                     None => (runtime::wait_released(&plan.name), None),
                 };
@@ -558,7 +557,6 @@ impl Box {
         };
 
         Ok(Box {
-            name: plan.name.clone(),
             labels,
             image_id: identity.id,
             image_ref: image,
@@ -647,7 +645,7 @@ impl Box {
         }
         // Before the acknowledgement, so `inspect` after `box down` returns
         // already sees the end. A box that may still run gets none.
-        let removed = self.child.down(&self.name).await;
+        let removed = self.child.down().await;
         let workers = stop_proxy(&mut self.proxy);
         let terminal = if self.audit_failed() {
             Some(Shutdown::AuditLog.terminal())
@@ -904,7 +902,7 @@ async fn start(
     let booting = progress
         .booting
         .insert(tokio::task::spawn_blocking(move || {
-            runtime::start(
+            runtime::Child::up(
                 prepared,
                 &booting_plan,
                 &booting_values,

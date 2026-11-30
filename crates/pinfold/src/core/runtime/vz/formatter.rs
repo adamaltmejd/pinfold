@@ -9,7 +9,6 @@ use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
@@ -19,6 +18,7 @@ use std::time::{Duration, Instant};
 use nix::fcntl::FlockArg;
 
 use super::{Config, Disk, Event, Vm};
+use crate::core::runtime::exec_transport::put;
 use crate::core::{artifacts, ownership, pipe};
 use crate::init::exec_wire::{FAILED, FrameReader, write_frame};
 use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY};
@@ -152,10 +152,14 @@ fn run(
     cancel: Option<&AtomicBool>,
 ) -> io::Result<()> {
     let mut boot = loop {
-        match next(vm, deadline, cancel)? {
-            Some(Event::Boot(stream)) => break stream,
-            Some(Event::Stopped(detail)) => return Err(io::Error::other(detail)),
-            _ => {}
+        check(deadline, cancel)?;
+        match vm.events().recv_timeout(POLL) {
+            Ok(Event::Boot(stream)) => break stream,
+            Ok(Event::Stopped(detail)) => return Err(io::Error::other(detail)),
+            Ok(_) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other("VZ's events ended"));
+            }
         }
     };
     boot.set_write_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
@@ -181,10 +185,13 @@ fn run(
             {
                 let connection = vm.connect(CONTROL_PORT, || check(deadline, cancel))?;
                 connection.set_nonblocking(true)?;
-                let mut writer = io::BufWriter::new(Input {
+                // Each write waits for room until the deadline, so a slow
+                // guest cannot hold a large file's transfer past it.
+                let mut writer = io::BufWriter::new(pipe::Bounded {
                     stream: connection,
                     deadline,
                     cancel,
+                    operation: "build-input",
                 });
                 if let Err(error) =
                     super::tar::write(&mut writer, tree).and_then(|()| writer.flush())
@@ -221,50 +228,6 @@ fn run(
     }
 }
 
-/// The input connection. Each write waits for room until the deadline and
-/// fails on cancellation, so a slow guest cannot hold a large file's
-/// transfer past the deadline.
-struct Input<'a> {
-    stream: UnixStream,
-    deadline: Instant,
-    cancel: Option<&'a AtomicBool>,
-}
-
-impl Write for Input<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        pipe::write_all(
-            &mut self.stream,
-            bytes,
-            self.deadline,
-            self.cancel,
-            "build-input",
-        )
-        .map_err(|error| {
-            // Callers of `write` retry Interrupted; cancellation must end them.
-            if error.kind() == io::ErrorKind::Interrupted {
-                io::Error::new(io::ErrorKind::ConnectionAborted, error)
-            } else {
-                error
-            }
-        })?;
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// The next VZ event, or `None` after a poll interval.
-fn next(vm: &Vm, deadline: Instant, cancel: Option<&AtomicBool>) -> io::Result<Option<Event>> {
-    check(deadline, cancel)?;
-    match vm.events().recv_timeout(POLL) {
-        Ok(event) => Ok(Some(event)),
-        Err(RecvTimeoutError::Timeout) => Ok(None),
-        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("VZ's events ended")),
-    }
-}
-
 fn check(deadline: Instant, cancel: Option<&AtomicBool>) -> io::Result<()> {
     cancelled(cancel)?;
     in_time(deadline)
@@ -298,11 +261,6 @@ fn boot_request() -> Vec<u8> {
     request.extend([0; 12]);
     put(&mut request, b"");
     request
-}
-
-fn put(request: &mut Vec<u8>, bytes: &[u8]) {
-    request.extend((bytes.len() as u32).to_be_bytes());
-    request.extend(bytes);
 }
 
 /// The console's last [`CONSOLE_TAIL`] bytes.
