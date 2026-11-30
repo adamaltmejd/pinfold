@@ -263,9 +263,7 @@ fn env(
         .collect();
     if !shares.is_empty() {
         let mut count = match vars.get(OsStr::new("GIT_CONFIG_COUNT")) {
-            // Git reads an empty count as none.
-            Some(value) if value.is_empty() => 0usize,
-            None => 0,
+            None => 0usize,
             Some(value) => value
                 .to_str()
                 .and_then(|value| value.parse().ok())

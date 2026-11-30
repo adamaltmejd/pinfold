@@ -90,6 +90,31 @@ pub(crate) fn protected_paths(
 
 /// Runs as the host uid, before credentials, claims or preparation writes.
 pub(crate) fn prepare(plan: &mut Plan, profile: Option<&Profile>) -> io::Result<()> {
+    // PID 1 would make and follow that destination inside a live host
+    // tree, as every macOS mount is.
+    let guests: Vec<_> = plan
+        .mounts
+        .iter()
+        .map(|mount| guest_path(&mount.guest))
+        .chain(plan.disks.iter().map(|disk| guest_path(&disk.guest)))
+        .collect();
+    for parent in plan
+        .mounts
+        .iter()
+        .filter(|mount| cfg!(target_os = "macos") || mount.kind == MountKind::Share)
+    {
+        let parent = guest_path(&parent.guest);
+        if let Some(below) = guests
+            .iter()
+            .find(|guest| **guest != parent && guest.starts_with(&parent))
+        {
+            return Err(invalid(format!(
+                "{} lies below the mount at {}",
+                below.display(),
+                parent.display()
+            )));
+        }
+    }
     let shares = plan
         .mounts
         .iter()
@@ -97,12 +122,7 @@ pub(crate) fn prepare(plan: &mut Plan, profile: Option<&Profile>) -> io::Result<
     if !shares {
         return Ok(());
     }
-    // Resolved strictly: an unusable init refuses here, before maintenance.
-    #[cfg(target_os = "macos")]
-    let init = Some(dirs::resolve_host_path(&super::artifacts::initramfs_dir()?)?);
-    #[cfg(not(target_os = "macos"))]
-    let init = None::<PathBuf>;
-    let paths = protected_paths(profile, init)?;
+    let paths = protected_paths(profile, [])?;
     for mount in plan.mounts.iter_mut() {
         mount.guest = guest_path(&mount.guest);
         if mount.kind == MountKind::Share {
@@ -120,29 +140,6 @@ pub(crate) fn prepare(plan: &mut Plan, profile: Option<&Profile>) -> io::Result<
             check_paths_outside(&mount.host, paths.iter().cloned(), true)?;
         } else {
             mount.host = dirs::resolve_host_path(&mount.host)?;
-        }
-    }
-    // PID 1 would make and follow that destination inside the live share.
-    let guests: Vec<_> = plan
-        .mounts
-        .iter()
-        .map(|mount| mount.guest.clone())
-        .chain(plan.disks.iter().map(|disk| guest_path(&disk.guest)))
-        .collect();
-    for share in plan
-        .mounts
-        .iter()
-        .filter(|mount| mount.kind == MountKind::Share)
-    {
-        if let Some(below) = guests
-            .iter()
-            .find(|guest| **guest != share.guest && guest.starts_with(&share.guest))
-        {
-            return Err(invalid(format!(
-                "{} lies below the share at {}",
-                below.display(),
-                share.guest.display()
-            )));
         }
     }
     Ok(())
