@@ -491,7 +491,7 @@ fn serve(
     control: Arc<Control>,
 ) -> io::Result<()> {
     let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
-    let accepted = (|| {
+    let accepted: io::Result<()> = (|| {
         while !control.cancelled.load(Ordering::Acquire) && !log.failed() {
             for worker in workers.extract_if(.., |worker| worker.is_finished()) {
                 worker
@@ -546,6 +546,12 @@ fn serve(
         }
         Ok(())
     })();
+    // An exit the owner did not ask for is a failure: the box can no longer
+    // be served or recorded. It is latched before teardown so `audited`
+    // sees it, and it is not a teardown error for `Server::stop`.
+    if accepted.is_err() {
+        log.fail();
+    }
     log_refused(&refused, &log);
     drop(listener);
     control.stop();
@@ -556,13 +562,9 @@ fn serve(
         }
     }
     // The owner's notification and `audited` see the worker's exit, which
-    // ends recording. An exit the owner did not ask for is a failure: the
-    // box can no longer be served or recorded.
-    if accepted.is_err() {
-        log.fail();
-    }
+    // ends recording.
     log.close();
-    accepted.and(joined)
+    joined
 }
 
 fn handle(mut socket: UnixStream, rules: &Rules, log: &AuditLog, connection: &Connection) {
