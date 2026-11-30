@@ -145,23 +145,22 @@ impl ProjectMount {
         if mount.host != "." {
             return Err(refused());
         }
-        if mount.kind == Self::Share && cfg!(target_os = "linux") {
-            return Err(invalid(
-                source,
-                "spec: share mounts are unsupported on Linux",
-            ));
-        }
-        let mut folders = Vec::new();
-        for entry in rest {
-            let Ok(folder) = entry.clone().try_into::<Mount>() else {
-                return Err(refused());
-            };
-            if folder.kind == MountKind::Share && cfg!(target_os = "linux") {
+        let linux_share = |share: bool| {
+            if share && cfg!(target_os = "linux") {
                 return Err(invalid(
                     source,
                     "spec: share mounts are unsupported on Linux",
                 ));
             }
+            Ok(())
+        };
+        linux_share(mount.kind == Self::Share)?;
+        let mut folders = Vec::new();
+        for entry in rest {
+            let Ok(folder) = entry.clone().try_into::<Mount>() else {
+                return Err(refused());
+            };
+            linux_share(folder.kind == MountKind::Share)?;
             folders.push(folder);
         }
         Ok((mount.kind, folders))
