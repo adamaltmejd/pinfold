@@ -79,25 +79,23 @@ impl Runtime for Vz {
 
     // A dead owner's VM may not hold its image locks yet, so retirement
     // first waits until ORPHAN_WAIT has passed since this process first
-    // saw the claim's owner dead (Lifecycle). A claim this process made is
-    // its own, and its VMs it saw end.
+    // saw the claim's owner dead (Lifecycle). An owner retires its own
+    // claim before removing it, which skips this.
     fn down(&self, name: &str) -> io::Result<()> {
         static SEEN: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
         let Some(record) = ownership::record(name)? else {
             return Ok(());
         };
-        if !ownership::claimed_here(&record.generation) {
-            let first = *SEEN
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .entry(record.generation.clone())
-                .or_insert_with(Instant::now);
-            while let Some(left) = (first + ORPHAN_WAIT).checked_duration_since(Instant::now()) {
-                if crate::core::process::is_cancelled() {
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
-                thread::sleep(left.min(Duration::from_millis(50)));
+        let first = *SEEN
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entry(record.generation.clone())
+            .or_insert_with(Instant::now);
+        while let Some(left) = (first + ORPHAN_WAIT).checked_duration_since(Instant::now()) {
+            if crate::core::process::is_cancelled() {
+                return Err(io::ErrorKind::Interrupted.into());
             }
+            thread::sleep(left.min(Duration::from_millis(50)));
         }
         if running(&record)? == Some(true) {
             return Err(io::Error::other("a VM still holds the box's images"));

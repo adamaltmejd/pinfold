@@ -152,7 +152,7 @@ fn project_intro(unconfigured: &mut bool) -> io::Result<Option<Option<PathBuf>>>
     println!("Files     {}", project_files(config.mount, root));
     let reference = crate::pi::launch::resolve_image(&config, &crate::pi::state::project_id(root));
     // Only a definite absence earns a line; an unknown answer stays quiet.
-    if matches!(image::service::resolve_image(&reference), Ok(None)) {
+    if matches!(image::resolve_image(&reference), Ok(None)) {
         match (&config.image, configured) {
             (Some(image), _) => println!(
                 "Image     {} is not available locally. Make it available before running.",
@@ -504,7 +504,7 @@ fn stat(args: &[String]) -> io::Result<i32> {
 /// The runtime's pinfold box `name`. An absent box is pinfold's own failure,
 /// which `exec` and `stat` tell apart from the command's by exit 3.
 fn found(runtime: &dyn Runtime, verb: &str, name: &str) -> io::Result<Option<BoxInfo>> {
-    let found = runtime.inspect(name)?.filter(clean::pinfold_box);
+    let found = runtime.inspect(name)?;
     if found.is_none() {
         eprintln!("pinfold box {verb}: no box named {name:?}");
     }
@@ -514,9 +514,6 @@ fn found(runtime: &dyn Runtime, verb: &str, name: &str) -> io::Result<Option<Box
 fn list(args: &[String]) -> io::Result<i32> {
     let filters = parse_labels(args)?;
     for box_ in runtime().list()? {
-        if !clean::pinfold_box(&box_) {
-            continue;
-        }
         let matches = filters.iter().all(|(key, value)| match value {
             Some(value) => box_.labels.get(key) == Some(value),
             None => box_.labels.contains_key(key),
@@ -555,12 +552,12 @@ fn prune(args: &[String]) -> io::Result<i32> {
     let boxes = match clean::boxes(runtime) {
         Ok(boxes) => boxes,
         Err(error) => {
-            clean::prune_leftover_states(runtime)?;
+            clean::prune_leftover_states()?;
             return Err(error);
         }
     };
     let removed = clean::prune_boxes(runtime, &boxes);
-    clean::prune_leftover_states(runtime)?;
+    clean::prune_leftover_states()?;
     for dead in &removed {
         println!(
             "{}",
@@ -1075,7 +1072,7 @@ impl CleanPlan {
 
         Ok(CleanPlan {
             boxes,
-            build_cache_bytes: image::service::build_cache_bytes()?,
+            build_cache_bytes: image::build_cache_bytes()?,
             automatic_bytes: automatic
                 .iter()
                 .chain(&box_paths)
@@ -1184,8 +1181,8 @@ impl CleanPlan {
     /// list carries none. Returns how many disks it removed.
     fn remove(self, runtime: &dyn Runtime) -> io::Result<usize> {
         clean::prune_boxes(runtime, &self.boxes);
-        clean::prune_leftover_states(runtime)?;
-        if let Err(error) = image::service::purge_build_cache() {
+        clean::prune_leftover_states()?;
+        if let Err(error) = image::purge_build_cache() {
             let _ = writeln!(io::stderr(), "pinfold clean: build cache: {error}; kept");
         }
         clean::remove_paths(self.automatic)?;
@@ -1429,8 +1426,8 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
         Ok((root, config)) => {
             let reference =
                 crate::pi::launch::resolve_image(config, &crate::pi::state::project_id(root));
-            let resolved = (ready || cfg!(target_os = "linux"))
-                .then(|| image::service::resolve_image(&reference));
+            let resolved =
+                (ready || cfg!(target_os = "linux")).then(|| image::resolve_image(&reference));
             let found = match &resolved {
                 Some(Ok(found)) => {
                     crate::pi::launch::outdated_images(config, &reference, found.as_ref())
@@ -1750,7 +1747,7 @@ pub fn config(args: &[String]) -> io::Result<i32> {
         None => project_config(&std::env::current_dir()?)?,
     };
     let reference = crate::pi::launch::resolve_image(&config, &crate::pi::state::project_id(&root));
-    let resolved = image::service::resolve_image(&reference);
+    let resolved = image::resolve_image(&reference);
     let report = config_report(&root, &config, &reference, Some(&resolved))?;
     if json {
         println!("{report}");

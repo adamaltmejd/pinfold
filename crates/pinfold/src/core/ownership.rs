@@ -76,19 +76,6 @@ pub fn try_name_lock(name: &str) -> io::Result<Option<Flock<File>>> {
 }
 
 /// Observe an existing lock without creating any host state.
-/// The generations this process claimed. A VM of one is this process's
-/// own, never a dead owner's (`Runtime::down`).
-static CLAIMED: std::sync::Mutex<std::collections::BTreeSet<String>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
-
-#[cfg(target_os = "macos")]
-pub(crate) fn claimed_here(generation: &str) -> bool {
-    CLAIMED
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .contains(generation)
-}
-
 pub fn name_alive(name: &str) -> io::Result<bool> {
     lock_alive(&format!("box:{name}"))
 }
@@ -331,10 +318,6 @@ impl Claim {
             absent_ok(fs::remove_dir_all(state_dir))?;
         }
         let generation = super::random_hex()?;
-        CLAIMED
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(generation.clone());
         self.record = Some(Record {
             name: self.name.clone(),
             generation,
@@ -403,27 +386,6 @@ impl Claim {
             .ok_or_else(|| io::Error::other("the retiring claim no longer matches"))?;
         mark_retiring(&mut current)?;
         held.retiring = true;
-        Ok(())
-    }
-
-    /// Builder recovery must authorize mutations before restoring old state.
-    pub fn retire_previous(&mut self) -> io::Result<()> {
-        let old = record(&self.name)?;
-        if self.record.as_ref().is_some_and(|held| {
-            old.as_ref()
-                .is_none_or(|old| old.generation != held.generation)
-        }) {
-            return Err(io::Error::other("the retiring claim no longer matches"));
-        }
-        if let Some(mut old) = old {
-            crate::core::runtime::runtime().down(&self.name)?;
-            mark_retiring(&mut old)?;
-            if let Some(held) = self.record.as_mut()
-                && held.generation == old.generation
-            {
-                held.retiring = true;
-            }
-        }
         Ok(())
     }
 
@@ -574,10 +536,15 @@ async fn receive_stop(
 
 impl Drop for Claim {
     fn drop(&mut self) {
+        // Unstarted, a claim's only VM is a formatter a panicked disk
+        // worker left; while it holds an image the claim stays.
         if !self.running
-            && let Some(record) = self.record.as_ref()
+            && self.record.is_some()
+            && crate::core::runtime::wait_released(&self.name).is_ok()
+            && self.retire().is_ok()
         {
-            let _ = remove_record(&self.name, &record.generation);
+            let generation = self.generation().to_string();
+            let _ = remove_record(&self.name, &generation);
         }
         if self.record.is_some() {
             let _ = socket(&self.name).and_then(|socket| sockets::remove_socket(&socket));

@@ -50,7 +50,6 @@ const SELECTED_BYTES: u64 = {
     (kib + kib / 10 + entries / 4 + 16384).div_ceil(4) * 4096
 };
 const JSON_BYTES: usize = 1 << 20;
-/// The longest a stopped job's VMs may hold their images.
 const LOG_BYTES: usize = 64 << 10;
 const BUILD_HOSTS: &[&str] = &[
     "registry-1.docker.io",
@@ -210,24 +209,17 @@ impl InputBudget {
     }
 }
 
-/// The work disks a build job's VMs may write, from the job's state
-/// directory.
-fn work_images(state: &Path) -> [PathBuf; 2] {
-    let cache = state.parent().unwrap_or(state);
-    [cache.join(CACHE_DISK), state.join(CONVERTER_DISK)]
-}
-
 /// Every image a job's VMs may write, the macOS formatter's targets
 /// included. The claim records them before any VM starts, so its liveness
 /// covers them (`runtime::vm_alive`).
 fn job_images(state: &Path) -> Vec<PathBuf> {
-    let mut images = work_images(state).to_vec();
-    images.extend([
+    vec![
+        state.parent().unwrap_or(state).join(CACHE_DISK),
+        state.join(CONVERTER_DISK),
         state.join("build").join(INPUT_DISK),
         state.join("build").join(STAGING_DISK),
         state.join("convert").join(INPUT_DISK),
-    ]);
-    images
+    ]
 }
 
 pub fn build(request: BuildRequest) -> io::Result<Result<(), String>> {
@@ -243,7 +235,7 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
     let mut terminate = signal(SignalKind::terminate())?;
     let cancel = Arc::new(AtomicBool::new(false));
     let (name, cache) = super::cache()?;
-    let claim = tokio::select! {
+    let mut claim = tokio::select! {
         result = Claim::take(&name) => result?,
         _ = interrupt.recv() => return Err(io::ErrorKind::Interrupted.into()),
         _ = terminate.recv() => return Err(io::ErrorKind::Interrupted.into()),
@@ -256,26 +248,6 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
             "builder-in-use: an earlier build ended uncleanly; `pinfold box prune` or `pinfold clean` resolves it",
         ));
     }
-    let restoring = {
-        let (state, cancel) = (state.clone(), cancel.clone());
-        tokio::task::spawn_blocking(move || {
-            let restored =
-                crate::core::process::with_cancellation(cancel, || writable_snapshot(&state));
-            (claim, restored)
-        })
-    };
-    tokio::pin!(restoring);
-    let restored = tokio::select! {
-        result = &mut restoring => Some(result.map_err(io::Error::other)?),
-        _ = interrupt.recv() => None,
-        _ = terminate.recv() => None,
-    };
-    let Some((mut claim, restored)) = restored else {
-        cancel.store(true, Ordering::Release);
-        let _ = restoring.await;
-        return Err(io::ErrorKind::Interrupted.into());
-    };
-    restored?;
     vmm::claimed(&claim)?;
     claim.prepare(&state, false, job_images(&state))?;
     // Only a confirmed cleanup removes the record: a VM may hold its images.
@@ -309,7 +281,7 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
     let cleanup = async {
         stopped_proxy?;
         crate::core::runtime::wait_released(&name)?;
-        claim.retire_previous()?;
+        claim.retire()?;
         let writable = tokio::task::spawn_blocking(move || {
             writable_snapshot(&state)?;
             crate::core::absent_ok(fs::remove_dir_all(&state))
@@ -1054,31 +1026,11 @@ async fn clean_cache(
         fs::remove_file(&dirty)?;
         File::open(dirty.parent().expect("cache marker has a parent"))?.sync_all()
     });
-    let result = watch_worker(cleaning, cancel, claim, Some(&mut audit.failure))
+    // The marker goes only after the VM's stop and the cache's sync, so a
+    // failure here leaves a clean cache or its marker; neither needs undoing.
+    watch_worker(cleaning, cancel, claim, Some(&mut audit.failure))
         .await
-        .and_then(|()| check_cancel(cancel));
-    if let Err(error) = result {
-        audit.stop()?;
-        claim.retire_previous()?;
-        // The watcher joined the cleaner. Try restoring the marker or retiring
-        // the cache. A removed marker already followed guest shutdown and host
-        // sync, so two recovery errors cannot expose an active cache writer.
-        let dirty = prepared.dirty.clone();
-        let cache_disk = prepared.cache_disk.clone();
-        tokio::task::spawn_blocking(move || {
-            mark_unclean(&dirty).or_else(|marker_error| {
-                crate::core::absent_ok(fs::remove_file(cache_disk))?;
-                File::open(dirty.parent().expect("cache marker has a parent"))?.sync_all()?;
-                Err(marker_error)
-            })
-        })
-        .await
-        .map_err(io::Error::other)??;
-        return Err(error);
-    }
-    // This watched transition is complete. A later stop need not dirty a
-    // cache that no subsequent job has attached writable.
-    Ok(())
+        .and_then(|()| check_cancel(cancel))
 }
 
 async fn cancelled(cancel: &AtomicBool) {

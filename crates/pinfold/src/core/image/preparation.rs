@@ -55,7 +55,6 @@ pub fn purge_build_cache() -> io::Result<()> {
         return Ok(());
     };
     retire_orphan_job(&name, &idle)?;
-    job::writable_snapshot(&cache.join("job"))?;
     crate::core::absent_ok(fs::remove_dir_all(cache))
 }
 

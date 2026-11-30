@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nix::fcntl::Flock;
 
-use crate::core::image::{ImageInfo, service};
+use crate::core::image::{self, ImageInfo};
 use crate::core::runtime::sockets::Sockets;
 use crate::core::runtime::{BoxInfo, Runtime};
 use crate::core::{artifacts, ownership, runs};
@@ -97,22 +97,12 @@ pub struct Boxes {
     pub running: Vec<(String, Option<u64>)>,
 }
 
-/// Whether `box_` is pinfold's: it carries the owner label. Another
-/// container may carry other `dev.pinfold.` labels, since a runtime copies
-/// an image's labels onto a container a user starts from it.
-pub fn pinfold_box(box_: &BoxInfo) -> bool {
-    box_.labels.contains_key(OWNER_LABEL)
-}
-
 /// Read the runtime's box list once.
 pub fn boxes(runtime: &dyn Runtime) -> io::Result<Boxes> {
     let mut dead = Vec::new();
     let mut live_projects = BTreeSet::new();
     let mut running = Vec::new();
     for box_ in runtime.list()? {
-        if !pinfold_box(&box_) {
-            continue;
-        }
         if box_.running {
             running.push((box_.id.clone(), box_.memory_limit));
         }
@@ -177,16 +167,14 @@ pub fn remove_orphan(
 ) -> io::Result<bool> {
     let mut removed = false;
     if let Some(current) = runtime.inspect(name)? {
-        if !pinfold_box(&current)
-            || current
-                .labels
-                .get(ownership::GENERATION_LABEL)
-                .map(String::as_str)
-                != generation
+        if current
+            .labels
+            .get(ownership::GENERATION_LABEL)
+            .map(String::as_str)
+            != generation
         {
             return Ok(false);
         }
-        runtime.down(name)?;
         removed = true;
     }
     if let Some(record) = ownership::record(name)? {
@@ -247,7 +235,7 @@ pub fn leftover_socket_dirs() -> io::Result<Vec<PathBuf>> {
 }
 
 /// Retire every dead claim no VM holds, then sweep leftover sockets.
-pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
+pub fn prune_leftover_states() -> io::Result<()> {
     for result in ownership::record_results()? {
         let record = match result {
             Ok(record) => record,
@@ -271,7 +259,6 @@ pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
             if !record.images.is_empty() {
                 return crate::core::image::preparation::retire_orphan_job(&record.name, &lock);
             }
-            runtime.down(&record.name)?;
             ownership::remove_record(&record.name, &record.generation)
         })();
         if let Err(error) = result {
@@ -351,7 +338,7 @@ pub fn path_bytes(path: &Path) -> u64 {
 /// retention's one in-use rule. A failing source is reported and the rest
 /// continue.
 pub fn keep_two_images(only: Option<(Option<&str>, &str)>) -> io::Result<()> {
-    let images = service::list_images()?;
+    let images = image::list_images()?;
     let in_use = in_use_images()?;
     let mut references = reference_counts(&images);
     let mut sources: BTreeSet<(Option<&'static str>, String)> = BTreeSet::new();
@@ -467,7 +454,7 @@ fn keep_two_images_from(
             failures.push(format!("{reference}: in use"));
             continue;
         }
-        if let Err(error) = service::remove_image(&reference) {
+        if let Err(error) = image::remove_image(&reference) {
             // Every removal carries its reference in the runtime's error;
             // join them into the one line the caller prints.
             failures.push(error.to_string());
@@ -494,7 +481,7 @@ pub struct Removed {
 /// while a listed box uses it. Return the ids untagged and whose last tag
 /// stayed. Another name's tags on a shared image stay.
 pub fn remove_images(source: &str) -> io::Result<Removed> {
-    let listing = service::list_images()?;
+    let listing = image::list_images()?;
     let in_use = in_use_images()?;
     // Every reference the store lists, so an image's last tag counts
     // another name's and another source's, not only this source's. Two
@@ -508,7 +495,7 @@ pub fn remove_images(source: &str) -> io::Result<Removed> {
             kept.insert(image.id.clone());
             continue;
         }
-        service::remove_image(&image.reference)?;
+        image::remove_image(&image.reference)?;
         *count -= 1;
         untagged.insert(image.id.clone());
     }

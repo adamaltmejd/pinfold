@@ -171,11 +171,7 @@ impl Profile {
                 ),
             ));
         }
-        profile.home = overlay(
-            base.home.clone(),
-            std::mem::take(&mut profile.home),
-            |seed| &seed.path,
-        );
+        profile.home = overlay(base.home.clone(), std::mem::take(&mut profile.home));
         profile.base = Some(Box::new(base));
         Ok(profile)
     }
@@ -272,17 +268,17 @@ pub fn user_dir() -> io::Result<PathBuf> {
 /// `upper`'s files over `lower`'s, sorted by path. An upper path replaces
 /// the lower file at that path and, where one is a directory in the other
 /// link, everything lower beneath it or above it on that path.
-fn overlay<T>(lower: Vec<T>, upper: Vec<T>, path: impl Fn(&T) -> &Path) -> Vec<T> {
-    let mut files: Vec<T> = lower
+fn overlay(lower: Vec<Seed>, upper: Vec<Seed>) -> Vec<Seed> {
+    let mut files: Vec<Seed> = lower
         .into_iter()
         .filter(|low| {
             !upper
                 .iter()
-                .any(|high| path(low).starts_with(path(high)) || path(high).starts_with(path(low)))
+                .any(|high| low.path.starts_with(&high.path) || high.path.starts_with(&low.path))
         })
         .collect();
     files.extend(upper);
-    files.sort_by(|a, b| path(a).cmp(path(b)));
+    files.sort_by(|a, b| a.path.cmp(&b.path));
     files
 }
 
