@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"os/signal"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -279,8 +280,8 @@ func discover() error {
 	attrs["requestid"] = convertllb.RequestConvertLLB
 	attrs["frontend.caps"] = "moby.buildkit.frontend.subrequests"
 	attrs["cmdline"] = ""
-	attrs["platform"] = "linux/amd64"
-	attrs["build-arg:TARGETARCH"] = "amd64"
+	attrs["platform"] = "linux/" + runtime.GOARCH
+	attrs["build-arg:TARGETARCH"] = runtime.GOARCH
 	localMounts, err := buildopts.ParseLocal(locals)
 	if err != nil {
 		return err
