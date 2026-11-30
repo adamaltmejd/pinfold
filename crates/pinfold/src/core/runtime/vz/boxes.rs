@@ -28,7 +28,7 @@ use crate::core::runtime::boot::{self, Boot, Drives};
 use crate::core::runtime::sockets::Sockets;
 use crate::core::runtime::vsock::{self, Dial};
 use crate::core::runtime::{Runtime, create_disk_image, disk_mkfs_options, running, tmp_image};
-use crate::core::{artifacts, pipe};
+use crate::core::{artifacts, pipe, proxy};
 use crate::init::exec_wire::{read_frame, write_frame};
 use crate::init::{CONTROL_PORT, EXEC_PORT, HEARTBEAT};
 
@@ -202,6 +202,16 @@ fn on_apfs(path: &Path) -> io::Result<bool> {
     Ok(kind.to_bytes() == b"apfs")
 }
 
+/// A box's proxy endpoint: VZ's listener for port 3128 hands each
+/// connection to the proxy through it.
+#[derive(Clone)]
+pub struct Proxy(proxy::Handoff);
+
+pub fn proxy(_sockets: &Sockets) -> io::Result<(proxy::Incoming, Proxy)> {
+    let (incoming, handoff) = proxy::handoff();
+    Ok((incoming, Proxy(handoff)))
+}
+
 /// What [`prepare`] made for one start.
 pub struct Prepared {
     state_dir: PathBuf,
@@ -214,8 +224,8 @@ pub struct Prepared {
 }
 
 /// Install the kernel and initramfs, find the root of `image_id` and make
-/// the `/tmp` image in the state directory. Shares, read-only mounts
-/// and egress wait for virtio-fs and the box proxy over vsock.
+/// the `/tmp` image in the state directory. Shares and read-only mounts
+/// wait for virtio-fs.
 pub fn prepare(
     plan: &Plan,
     state_dir: &Path,
@@ -228,9 +238,6 @@ pub fn prepare(
         return Err(io::Error::other(
             "mounts and shares are not yet supported on macOS",
         ));
-    }
-    if plan.egress.is_some() {
-        return Err(io::Error::other("egress is not yet supported on macOS"));
     }
     sockets.validate()?;
     let kernel = artifacts::vmm(Some(cancel))?.kernel;
@@ -306,7 +313,7 @@ impl Box {
         prepared: Prepared,
         plan: &Plan,
         values: &Values,
-        proxy_socket: Option<&Path>,
+        proxy: Option<&Proxy>,
         fills: &[Fill],
         seeding: Option<&Seeding>,
         directories: &[Directory],
@@ -317,7 +324,7 @@ impl Box {
             plan,
             values,
             prepared.image_env,
-            proxy_socket.is_some(),
+            proxy.is_some(),
             &drives,
             fills,
             seeding,
@@ -342,7 +349,7 @@ impl Box {
             memory_mib: boot::memory_mib(plan.memory.as_deref()),
             disks: &disks,
             console: &prepared.state_dir.join("console"),
-            proxy: None,
+            proxy: proxy.map(|proxy| &proxy.0),
             balloon: true,
         })?;
         let connector = vm.connector();

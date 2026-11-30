@@ -43,9 +43,9 @@ pub fn runtime() -> &'static dyn Runtime {
 /// VM it drives through VZ on macOS. Each has `ready`, `wait`, `down` and
 /// `abort`.
 #[cfg(target_os = "linux")]
-pub use firecracker::{Prepared, Vm as Child, prepare};
+pub use firecracker::{Prepared, Proxy, Vm as Child, prepare, proxy};
 #[cfg(target_os = "macos")]
-pub use vz::boxes::{Box as Child, Prepared, prepare};
+pub use vz::boxes::{Box as Child, Prepared, Proxy, prepare, proxy};
 
 /// Start the box: boot applies initial fills before generated mounts and
 /// seeds before ready.
@@ -54,20 +54,12 @@ pub fn start(
     prepared: Prepared,
     plan: &Plan,
     values: &Values,
-    proxy_socket: Option<&Path>,
+    proxy: Option<&Proxy>,
     fills: &[Fill],
     seeding: Option<&Seeding>,
     directories: &[Directory],
 ) -> io::Result<Child> {
-    Child::up(
-        prepared,
-        plan,
-        values,
-        proxy_socket,
-        fills,
-        seeding,
-        directories,
-    )
+    Child::up(prepared, plan, values, proxy, fills, seeding, directories)
 }
 
 /// Turn a failed spawn into pinfold's message. A missing binary is named as

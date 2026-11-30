@@ -8,7 +8,7 @@ pub(crate) mod vm;
 use std::io;
 use std::process::ExitStatus;
 
-pub use vm::{Prepared, Vm, prepare};
+pub use vm::{Prepared, Proxy, Vm, prepare, proxy};
 
 use crate::core::ownership;
 use crate::core::runtime::{Runtime, output, running};
