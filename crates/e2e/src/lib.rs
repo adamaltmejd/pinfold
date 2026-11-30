@@ -865,26 +865,15 @@ fn suite_cache() -> &'static Path {
     })
 }
 
-/// The built-in `default` profile's image, which has curl and perl. On
-/// macOS images live in the runtime's host-wide store: an existing build is
-/// used as it is, since a rebuild would move a shared tag. On Linux images
+/// The built-in `default` profile's image, which has curl and perl. Images
 /// live in the suite cache, so the suite builds it once per run.
 pub fn default_image() -> &'static str {
     const IMAGE: &str = "localhost/pinfold/profile-default:latest";
     static BUILT: OnceLock<Result<(), String>> = OnceLock::new();
     once(&BUILT, || {
-        let present = cfg!(target_os = "macos")
-            && run(
-                Command::new("container").args(["image", "inspect", IMAGE]),
-                COMMAND,
-            )
-            .code
-                == 0;
-        if !present {
-            let env = TestEnv::new("default-image");
-            run(env.command().args(["build", "--profile", "default"]), BUILD)
-                .ok("pinfold build --profile default");
-        }
+        let env = TestEnv::new("default-image");
+        run(env.command().args(["build", "--profile", "default"]), BUILD)
+            .ok("pinfold build --profile default");
     });
     IMAGE
 }
@@ -933,9 +922,9 @@ impl BoxUp {
         (line, exit_code(status))
     }
 
-    /// SIGKILL the owner and reap it. On Apple the guest outlives it. On
-    /// Linux the VM ends with its owner: every host process below the
-    /// owner, the VMM among them, is gone before this returns.
+    /// SIGKILL the owner and reap it. The VM ends with its owner: on Linux
+    /// every host process below the owner, the VMM among them, is gone
+    /// before this returns; on macOS launchd ends VZ's service.
     pub fn kill_owner(mut self) -> Leftover {
         let mut child = self.child.take().expect("a running owner");
         let leftover = Leftover {
@@ -959,7 +948,7 @@ impl BoxUp {
         if self.child.is_none() {
             return;
         }
-        // Never kill the owner: on Apple the guest would outlive it.
+        // Never kill the owner: its disks would be left unclean.
         drop(self.stdin.take());
         if self
             .drain(Instant::now() + Duration::from_secs(120))

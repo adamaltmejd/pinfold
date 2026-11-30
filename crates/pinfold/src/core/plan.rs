@@ -1356,10 +1356,9 @@ impl Plan {
                 )));
             }
         }
-        // The pinned x86_64 VMM supports 17 VirtIO devices. Init, root and
-        // vsock take three. `/tmp`'s scratch image takes one more.
+        // `/tmp`'s scratch image is one more.
         let attachments = guests.len() + 1;
-        if cfg!(target_os = "linux") && attachments > MAX_ATTACHMENTS {
+        if attachments > MAX_ATTACHMENTS {
             return Err(invalid(format!(
                 "a box attaches at most {MAX_ATTACHMENTS} disks and mounts, pinfold's own mounts and /tmp included; this one has {attachments}"
             )));
@@ -1368,8 +1367,9 @@ impl Plan {
     }
 }
 
-/// The disks and mounts one Linux box attaches: what Firecracker's legacy
-/// interrupts leave after its own devices, the balloon included.
+/// The disks and mounts one box attaches: what the pinned x86_64
+/// Firecracker's 17 VirtIO devices leave after init, root, vsock and the
+/// balloon, on both platforms.
 const MAX_ATTACHMENTS: usize = 13;
 
 /// Refuse the first entry under `dir` the user cannot read: a directory

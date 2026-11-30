@@ -479,10 +479,8 @@ fn exec(args: &[String]) -> io::Result<i32> {
     // A TTY only makes sense when both ends are terminals; `--tty` forces it
     // for callers that drive pinfold through their own pty.
     let tty = tty || (io::stdin().is_terminal() && io::stdout().is_terminal());
-    let init = artifacts::init()?;
     let status = runtime.exec(
         &name,
-        &init,
         &crate::core::runtime::ExecContext {
             tty,
             ..Default::default()
@@ -536,7 +534,7 @@ fn list(args: &[String]) -> io::Result<i32> {
                 "owner": owner,
                 "owner_alive": owner_alive,
                 "created": box_.created,
-                "state": if box_.running { "running" } else if box_.stopped { "stopped" } else { "unknown" },
+                "state": if box_.running { "running" } else { "stopped" },
             })
         );
     }
@@ -1470,8 +1468,7 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
             human_size(plan.total())
         ));
     }
-    // The disk measurement's one box list: each listing may wait on Apple's
-    // runtime with no pinfold deadline.
+    // The disk measurement's one box list.
     let boxes = match &disk {
         Some(plan) if ready => plan.boxes.running.clone(),
         _ => Vec::new(),

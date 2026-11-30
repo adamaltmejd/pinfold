@@ -7,23 +7,12 @@ use std::hash::{BuildHasher, Hasher};
 use std::time::Duration;
 
 use e2e::{Exec, Project, TestEnv, run};
-#[cfg(target_os = "macos")]
-use serde_json::Value;
 
 const BUILD: Duration = Duration::from_secs(900);
 
-/// The chain's root `FROM`. On Linux a small public base, built in the
-/// test's own cache root. On macOS images live in the host-wide store, and
-/// a build on a public base re-pulls its shared tag; a pinfold-built base
-/// is never pulled. So there the root builds on the default image, the one
-/// every other Mac test already needs: this test causes no pull of its own.
-fn root_base() -> &'static str {
-    if cfg!(target_os = "macos") {
-        e2e::default_image()
-    } else {
-        "debian:trixie-slim"
-    }
-}
+/// The chain's root `FROM`: a small public base, built in the test's own
+/// cache root.
+const ROOT_BASE: &str = "debian:trixie-slim";
 
 #[test]
 fn a_profile_with_a_base_applies_it_and_is_outdated_when_it_changes() {
@@ -37,8 +26,6 @@ fn a_profile_with_a_base_applies_it_and_is_outdated_when_it_changes() {
     let word = format!("{:08x}", RandomState::new().build_hasher().finish() as u32);
     let prefix = format!("e2e-{}-{word}", std::process::id());
     let [root, mid, top] = ["root", "mid", "top"].map(|link| format!("{prefix}-{link}"));
-    #[cfg(target_os = "macos")]
-    let _tags = Tags::claim(format!("localhost/pinfold/profile-{prefix}-"));
     let profiles = env.config_home().join("pinfold/profiles");
     let link = |name: &str, base: Option<&str>, recipe: String, seeds: &[(&str, &str)]| {
         let dir = profiles.join(name);
@@ -59,7 +46,7 @@ fn a_profile_with_a_base_applies_it_and_is_outdated_when_it_changes() {
         link(
             &root,
             None,
-            recipe(root_base(), "root", text),
+            recipe(ROOT_BASE, "root", text),
             &[("e2e-root-seed", "root-seed"), ("e2e-seed", "root")],
         );
     };
@@ -157,80 +144,4 @@ fn a_profile_with_a_base_applies_it_and_is_outdated_when_it_changes() {
 fn tokens(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| c.is_whitespace() || ",;`'\"()".contains(c))
         .map(|token| token.trim_end_matches(['.', ':']))
-}
-
-/// On macOS, the test's own tags in the host-wide store: none may exist
-/// before it builds, and every one is removed by name afterwards.
-#[cfg(target_os = "macos")]
-struct Tags(String);
-
-#[cfg(target_os = "macos")]
-impl Tags {
-    fn claim(prefix: String) -> Tags {
-        let taken = tagged(&prefix).unwrap_or_else(|error| panic!("{error}"));
-        assert!(taken.is_empty(), "the store already holds {taken:?}");
-        Tags(prefix)
-    }
-}
-
-/// The store's references starting with `prefix`.
-#[cfg(target_os = "macos")]
-fn tagged(prefix: &str) -> Result<Vec<String>, String> {
-    let listed = run(
-        std::process::Command::new("container").args(["image", "list", "--format", "json"]),
-        e2e::COMMAND,
-    );
-    // The listing holds other images' labels and environment: an error
-    // names neither.
-    if listed.code != 0 {
-        return Err(format!("container image list exited {}", listed.code));
-    }
-    let images: Value = serde_json::from_str(&listed.stdout)
-        .map_err(|error| format!("container image list: {error}"))?;
-    let images = images
-        .as_array()
-        .ok_or("container image list: not an array")?;
-    images
-        .iter()
-        .map(|image| {
-            image["configuration"]["name"]
-                .as_str()
-                .map(str::to_string)
-                .ok_or_else(|| "container image list: an image without a name".to_string())
-        })
-        .filter(|name| name.as_ref().map_or(true, |name| name.starts_with(prefix)))
-        .collect()
-}
-
-#[cfg(target_os = "macos")]
-impl Drop for Tags {
-    fn drop(&mut self) {
-        // On its own thread: a panic there never aborts an unwinding test.
-        let prefix = self.0.clone();
-        let removed = e2e::in_drop(move || {
-            let mut left = Vec::new();
-            for reference in tagged(&prefix)? {
-                let deleted = run(
-                    std::process::Command::new("container").args(["image", "delete", &reference]),
-                    e2e::COMMAND,
-                );
-                if deleted.code != 0 {
-                    left.push(format!("{reference}: {deleted:?}"));
-                }
-            }
-            match left.is_empty() {
-                true => Ok(()),
-                false => Err(format!("{left:?}")),
-            }
-        });
-        if let Err(error) = removed {
-            eprintln!(
-                "e2e: TAGS LEFT in the image store under {}: {error}",
-                self.0
-            );
-            if !std::thread::panicking() {
-                panic!("tags left in the image store (see stderr)");
-            }
-        }
-    }
 }

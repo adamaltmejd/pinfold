@@ -10,7 +10,7 @@ use nix::fcntl::Flock;
 
 use crate::core::image::{ImageInfo, service};
 use crate::core::runtime::sockets::Sockets;
-use crate::core::runtime::{BoxInfo, Runtime, runtime, unreachable};
+use crate::core::runtime::{BoxInfo, Runtime, runtime};
 use crate::core::{artifacts, ownership, runs};
 use crate::dirs;
 
@@ -62,16 +62,12 @@ fn maintain_due() -> io::Result<()> {
     );
     report("runs", runs::retired().and_then(remove_paths));
     let runtime = runtime();
-    match boxes(runtime) {
-        // The command's own runtime call, if it makes one, reports it.
-        Err(error) if unreachable(&error) => return Ok(()),
-        listed => report(
-            "boxes",
-            listed.map(|boxes| {
-                prune_boxes(runtime, &boxes);
-            }),
-        ),
-    }
+    report(
+        "boxes",
+        boxes(runtime).map(|boxes| {
+            prune_boxes(runtime, &boxes);
+        }),
+    );
     report("images", keep_two_images(None));
     report("sockets", prune_leftover_states(runtime));
     Ok(())
@@ -203,12 +199,6 @@ pub fn remove_orphan(
     }
     if let Some(record) = ownership::record(name)? {
         if Some(record.generation.as_str()) == generation {
-            // Apple's `/tmp` volume outlives a removal that failed after
-            // the box went, which kept the record; finish it first.
-            #[cfg(not(target_os = "linux"))]
-            if !removed {
-                runtime.down(name)?;
-            }
             ownership::remove_record(name, &record.generation)?;
         }
     } else {
@@ -279,12 +269,9 @@ pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
             let Some(lock) = ownership::try_name_lock(&record.name)? else {
                 return Ok(());
             };
-            // A claim replaced since inventory is never pruned by it. Linux
-            // inventory depends on every record, so check this claim directly
-            // there; elsewhere `remove_orphan` checks a box's.
-            if (cfg!(target_os = "linux") || !record.images.is_empty())
-                && ownership::record(&record.name)?
-                    .is_none_or(|current| current.generation != record.generation)
+            // A claim replaced since inventory is never pruned by it.
+            if ownership::record(&record.name)?
+                .is_none_or(|current| current.generation != record.generation)
             {
                 return Ok(());
             }
@@ -293,13 +280,8 @@ pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
             if !record.images.is_empty() {
                 return crate::core::image::preparation::retire_orphan_job(&record.name, &lock);
             }
-            #[cfg(target_os = "linux")]
-            {
-                runtime.down(&record.name)?;
-                ownership::remove_record(&record.name, &record.generation)
-            }
-            #[cfg(not(target_os = "linux"))]
-            remove_orphan(runtime, &record.name, Some(&record.generation), &lock).map(|_| ())
+            runtime.down(&record.name)?;
+            ownership::remove_record(&record.name, &record.generation)
         })();
         if let Err(error) = result {
             eprintln!("pinfold: prune {:?}: {error}", record.name);
@@ -328,10 +310,6 @@ pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
             if ownership::records()?
                 .iter()
                 .any(|record| record.generation == generation)
-                || runtime
-                    .list()?
-                    .iter()
-                    .any(|box_| box_.labels.get(ownership::GENERATION_LABEL) == Some(&generation))
             {
                 return Ok(());
             }
@@ -384,7 +362,7 @@ pub fn path_bytes(path: &Path) -> u64 {
 /// continue.
 pub fn keep_two_images(only: Option<(Option<&str>, &str)>) -> io::Result<()> {
     let images = service::list_images()?;
-    let in_use = in_use_images(runtime())?;
+    let in_use = in_use_images()?;
     let mut references = reference_counts(&images);
     let mut sources: BTreeSet<(Option<&'static str>, String)> = BTreeSet::new();
     for image in &images {
@@ -409,17 +387,15 @@ pub fn keep_two_images(only: Option<(Option<&str>, &str)>) -> io::Result<()> {
     Ok(())
 }
 
-/// The ids of the images every listed box runs: the one in-use rule
-/// [`keep_two_images`] and [`remove_images`] share. Dead or alive, every
-/// listed box counts.
-fn in_use_images(runtime: &dyn Runtime) -> io::Result<BTreeSet<String>> {
-    let records = ownership::records()?;
-    let mut ids: BTreeSet<String> = runtime
-        .list()?
+/// The ids of the images every claimed box runs, and every image a start
+/// leases: the one in-use rule [`keep_two_images`] and [`remove_images`]
+/// share. Dead or alive, every claim counts.
+fn in_use_images() -> io::Result<BTreeSet<String>> {
+    let mut ids = BTreeSet::new();
+    for record in ownership::records()?
         .into_iter()
-        .map(|box_| box_.image_id)
-        .collect();
-    for record in records.into_iter().filter(|record| !record.retiring) {
+        .filter(|record| !record.retiring)
+    {
         if let Some(described) = record.described {
             ids.insert(described.image_id);
         }
@@ -529,7 +505,7 @@ pub struct Removed {
 /// stayed. Another name's tags on a shared image stay.
 pub fn remove_images(source: &str) -> io::Result<Removed> {
     let listing = service::list_images()?;
-    let in_use = in_use_images(runtime())?;
+    let in_use = in_use_images()?;
     // Every reference the store lists, so an image's last tag counts
     // another name's and another source's, not only this source's. Two
     // builds of unchanged inputs share one image, and two names one by tag.

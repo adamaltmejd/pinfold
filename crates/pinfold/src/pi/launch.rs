@@ -16,7 +16,7 @@ use crate::core::crossing::CrossingError;
 use crate::core::image::{ImageInfo, service};
 use crate::core::plan::{Disk, Egress, Env, Mount, MountKind, Plan};
 use crate::core::runtime::Runtime;
-use crate::core::{artifacts, disk, image, sha256_hex};
+use crate::core::{disk, image, sha256_hex};
 use crate::formatting::terminal_text;
 use crate::pi::context::Context;
 use crate::pi::state::{self, project_id};
@@ -43,7 +43,7 @@ pub(crate) fn require_repo(root: &Path) -> io::Result<()> {
 /// One crossing for the Git remote helper: find the disk project at the
 /// current directory, let CHECK refuse its root, then run WORK against the
 /// box that attaches its project disk, or a transient box on that disk,
-/// without egress, when none does. WORK gets the runtime, init, the box's
+/// without egress, when none does. WORK gets the runtime, the box's
 /// name, the root, its guest path and a flag that a signal, the box's end
 /// or Git closing GIT, the helper's input, sets.
 pub(crate) fn cross<T, W>(
@@ -53,14 +53,7 @@ pub(crate) fn cross<T, W>(
 ) -> io::Result<Result<T, CrossingError>>
 where
     T: Send + 'static,
-    W: FnOnce(
-            &'static dyn Runtime,
-            &Path,
-            &str,
-            &Path,
-            &str,
-            &AtomicBool,
-        ) -> Result<T, CrossingError>
+    W: FnOnce(&'static dyn Runtime, &str, &Path, &str, &AtomicBool) -> Result<T, CrossingError>
         + Send
         + 'static,
 {
@@ -101,7 +94,6 @@ where
             utf8(&root, "project root")?;
             let guest = state::PROJECT.to_string();
             let box_runtime = crate::core::runtime::runtime();
-            let init = artifacts::init_path()?;
             let no_disk = || {
                 io::Error::new(
                     io::ErrorKind::NotFound,
@@ -156,14 +148,11 @@ where
                 };
                 (plan.name, Some(box_))
             };
-            if box_.is_none() {
-                artifacts::init()?;
-            }
             let cancel = std::sync::Arc::new(AtomicBool::new(false));
             let worker_cancel = cancel.clone();
             let target = name.clone();
             let mut worker = tokio::task::spawn_blocking(move || {
-                work(box_runtime, &init, &target, &root, &guest, &worker_cancel)
+                work(box_runtime, &target, &root, &guest, &worker_cancel)
             });
             let (crossed, terminal) = tokio::select! {
                 biased;

@@ -76,6 +76,19 @@ pub fn try_name_lock(name: &str) -> io::Result<Option<Flock<File>>> {
 }
 
 /// Observe an existing lock without creating any host state.
+/// The generations this process claimed. A VM of one is this process's
+/// own, never a dead owner's (`Runtime::down`).
+static CLAIMED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+#[cfg(target_os = "macos")]
+pub(crate) fn claimed_here(generation: &str) -> bool {
+    CLAIMED
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .contains(generation)
+}
+
 pub fn name_alive(name: &str) -> io::Result<bool> {
     lock_alive(&format!("box:{name}"))
 }
@@ -127,7 +140,7 @@ pub struct Record {
     /// pinfold versions wrote.
     #[serde(default)]
     pub images: Vec<PathBuf>,
-    /// The box as `list` reports it, once `up` knows it. Linux's inventory.
+    /// The box as `list` reports it, once `up` knows it: the inventory.
     pub described: Option<Described>,
 }
 
@@ -228,13 +241,10 @@ fn mark_retiring(record: &mut Record) -> io::Result<()> {
 }
 
 /// Authorize orphan mutations while the caller holds this name's lock.
-/// On macOS only a build job uses it, whose VMs the caller saw end
-/// (`preparation::retire_orphan_job`).
 pub fn retire_orphan(name: &str, _lock: &Flock<File>) -> io::Result<Option<Record>> {
     let Some(mut record) = record(name)? else {
         return Ok(None);
     };
-    #[cfg(target_os = "linux")]
     crate::core::runtime::runtime().down(name)?;
     mark_retiring(&mut record)?;
     Ok(Some(record))
@@ -246,7 +256,6 @@ pub fn remove_record(name: &str, generation: &str) -> io::Result<()> {
         && record.generation == generation
     {
         if !record.retiring {
-            #[cfg(target_os = "linux")]
             crate::core::runtime::runtime().down(name)?;
         }
         mark_retiring(&mut record)?;
@@ -314,7 +323,6 @@ impl Claim {
                 }
             }
         } else if let Some(old) = record(&self.name)? {
-            #[cfg(target_os = "linux")]
             crate::core::runtime::runtime().down(&self.name)?;
             if let Err(error) = remove_record(&self.name, &old.generation) {
                 if record(&self.name)?.is_some() {
@@ -327,6 +335,10 @@ impl Claim {
             absent_ok(fs::remove_dir_all(state_dir))?;
         }
         let generation = super::random_hex()?;
+        CLAIMED
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(generation.clone());
         self.record = Some(Record {
             name: self.name.clone(),
             generation,
@@ -399,7 +411,6 @@ impl Claim {
     }
 
     /// Builder recovery must authorize mutations before restoring old state.
-    /// On macOS the caller saw the job's VMs end (`vz::wait_orphan`).
     pub fn retire_previous(&mut self) -> io::Result<()> {
         let old = record(&self.name)?;
         if self.record.as_ref().is_some_and(|held| {
@@ -409,7 +420,6 @@ impl Claim {
             return Err(io::Error::other("the retiring claim no longer matches"));
         }
         if let Some(mut old) = old {
-            #[cfg(target_os = "linux")]
             crate::core::runtime::runtime().down(&self.name)?;
             mark_retiring(&mut old)?;
             if let Some(held) = self.record.as_mut()
@@ -452,11 +462,6 @@ impl Claim {
 
     pub fn starting(&mut self) {
         self.running = true;
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    pub fn preparation_done(&mut self) {
-        self.running = false;
     }
 
     /// Acknowledge only completed teardown. Ownership stays held until Drop.

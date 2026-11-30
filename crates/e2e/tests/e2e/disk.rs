@@ -35,7 +35,8 @@ fn refusal(started: Result<BoxUp, Value>) -> String {
 fn disks_persist_and_attach_exclusively() {
     // Sabotage (run): delete the `disk-unclean` refusal in core/disk.rs's
     // `claim`. The read-only attachment after the prune then comes ready.
-    // Sabotage (run): drop the `discard` drive field in vm.rs's `config`.
+    // Sabotage (run, Linux): drop the `discard` drive field in
+    // firecracker/vm.rs's `config`.
     // The guest's trim at stop then fails, and the image keeps the deleted
     // file's blocks. Sabotage (run): open each writable root in init's
     // `unmount` instead of at mount; PID 1 cannot open the private root.
@@ -107,8 +108,8 @@ fn disks_persist_and_attach_exclusively() {
     let recovery = env.up(&spec(&first, &disk, false));
     assert_eq!(read(&first), marker);
 
-    // On Linux the recovery run writes and deletes a file, then makes the
-    // disk's root private. The image at the spec's path keeps the freed
+    // The recovery run writes and deletes a file, then makes the disk's
+    // root private. The image at the spec's path keeps the freed
     // blocks allocated until the stop.
     let image = env
         .state_home()
@@ -119,7 +120,7 @@ fn disks_persist_and_attach_exclusively() {
     // sixteenth of slack.
     const FILL: u64 = 256 << 20;
     const MOVED: u64 = FILL * 15 / 16;
-    let deleted = cfg!(target_os = "linux").then(|| {
+    let deleted = {
         let base = allocated();
         let out = env.exec(
             &first,
@@ -142,7 +143,7 @@ fn disks_persist_and_attach_exclusively() {
         let deleted = allocated();
         assert!(deleted >= base + MOVED, "{base} -> {deleted}");
         deleted
-    });
+    };
 
     // An attached disk is not removed.
     let rm = |env: &TestEnv| {
@@ -158,17 +159,13 @@ fn disks_persist_and_attach_exclusively() {
         lines[0]
     );
     drop(recovery);
-    if let Some(deleted) = deleted {
-        let stopped = allocated();
-        assert!(stopped + MOVED <= deleted, "{deleted} -> {stopped}");
-    }
+    let stopped = allocated();
+    assert!(stopped + MOVED <= deleted, "{deleted} -> {stopped}");
 
-    // After the writable run ends with `down`, a read-only one comes up;
-    // on Linux it reads the file the trim kept.
+    // After the writable run ends with `down`, a read-only one comes up
+    // and reads the file the trim kept.
     let reading = env.up(&spec(&reader, &disk, true));
-    if deleted.is_some() {
-        assert_eq!(read(&reader), marker);
-    }
+    assert_eq!(read(&reader), marker);
     drop(reading);
     let (code, lines) = rm(&env);
     assert_eq!(code, 0, "{lines:?}");

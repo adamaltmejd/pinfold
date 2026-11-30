@@ -60,11 +60,8 @@ fn host_uid() -> String {
 
 #[test]
 fn nothing_can_gain_privileges() {
-    // Sabotage (run): on Apple, drop `--cap-drop ALL` from `container run`
-    // in runtime/apple.rs. The grandchild's CapBnd is then the runtime's
-    // default set, not 0. On Linux, drop `drop_bounding(0)` from
-    // `become_box_user` in init/firecracker.rs: CapBnd is then PID 1's full
-    // set. Each block below names its own.
+    // Sabotage (run): drop `drop_bounding(0)` from `become_box_user` in
+    // init/firecracker.rs: CapBnd is then PID 1's full set. Each block below names its own.
     // The plain child and unshare(0) are the positive controls.
     let image = default_image();
     let env = TestEnv::new("privilege");
@@ -133,8 +130,7 @@ fn nothing_can_gain_privileges() {
     assert_eq!(scan("/tmp"), "setid /tmp/setid\ndone\n");
 
     // The root refuses a write as read-only; the scratch `/tmp` takes it.
-    // Sabotage: on Apple, drop `--read-only` from `container run`; on Linux,
-    // drop `MS_RDONLY` from the root's remount in init/firecracker.rs. The
+    // Sabotage: drop `MS_RDONLY` from the root's remount in init/firecracker.rs. The
     // first write then fails with EACCES, not EROFS.
     let write = |path: &str| {
         let out = env.exec(

@@ -50,6 +50,8 @@ const SELECTED_BYTES: u64 = {
     (kib + kib / 10 + entries / 4 + 16384).div_ceil(4) * 4096
 };
 const JSON_BYTES: usize = 1 << 20;
+/// The longest a stopped job's VMs may hold their images.
+const STOPPED_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 const LOG_BYTES: usize = 64 << 10;
 const BUILD_HOSTS: &[&str] = &[
     "registry-1.docker.io",
@@ -209,15 +211,16 @@ impl InputBudget {
     }
 }
 
-/// The images a build job's VMM may write, from the job's state directory:
-/// its claim's liveness on Linux (`runtime::firecracker::vmm_alive`).
-pub(crate) fn work_images(state: &Path) -> [PathBuf; 2] {
+/// The work disks a build job's VMs may write, from the job's state
+/// directory.
+fn work_images(state: &Path) -> [PathBuf; 2] {
     let cache = state.parent().unwrap_or(state);
     [cache.join(CACHE_DISK), state.join(CONVERTER_DISK)]
 }
 
 /// Every image a job's VMs may write, the macOS formatter's targets
-/// included. The claim records them before any VM starts (`vz::wait_orphan`).
+/// included. The claim records them before any VM starts, so its liveness
+/// covers them (`runtime::vm_alive`).
 fn job_images(state: &Path) -> Vec<PathBuf> {
     let mut images = work_images(state).to_vec();
     images.extend([
@@ -229,7 +232,7 @@ fn job_images(state: &Path) -> Vec<PathBuf> {
 }
 
 pub fn build(request: BuildRequest) -> io::Result<Result<(), String>> {
-    vmm::preflight()?;
+    crate::core::runtime::runtime().preflight()?;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -303,7 +306,7 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
     // before deleting state.
     let cleanup = async {
         stopped_proxy?;
-        vmm::wait_stopped(&name)?;
+        crate::core::runtime::wait_released(&name, STOPPED_WAIT)?;
         claim.retire_previous()?;
         let writable = tokio::task::spawn_blocking(move || {
             writable_snapshot(&state)?;

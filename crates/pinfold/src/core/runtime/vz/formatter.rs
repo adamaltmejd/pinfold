@@ -62,10 +62,11 @@ pub(crate) fn format(
         disks: &disks,
         console: &console,
         proxy: None,
+        balloon: false,
     })
     .and_then(|vm| {
         let formatted = run(&vm, options, input, deadline, cancel);
-        let stopped = vm.stop();
+        let stopped = vm.stop_clean();
         formatted.and(stopped)?;
         in_time(deadline)
     })

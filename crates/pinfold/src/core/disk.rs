@@ -147,7 +147,6 @@ pub fn claim(
     runtime: &dyn Runtime,
     claim: &mut Claim,
     plan: &Plan,
-    init: &Path,
     existing_only: bool,
     directories: &[Directory],
     cancel: &AtomicBool,
@@ -157,7 +156,7 @@ pub fn claim(
         return Ok(Claimed::default());
     }
     let names: BTreeSet<&str> = disks.iter().map(|disk| disk.name.as_str()).collect();
-    let locks = startup_locks(&names, cancel).map_err(Err)?;
+    let _locks = startup_locks(&names, cancel).map_err(Err)?;
     check_cancel(cancel).map_err(Err)?;
     let existing: BTreeSet<String> = runtime
         .list_disks()
@@ -238,9 +237,18 @@ pub fn claim(
         claimed.created.push(disk.clone());
     }
     let mut created = Vec::new();
-    #[cfg(not(target_os = "linux"))]
-    let mut helper_attempted = false;
     let result = (|| {
+        // The claim records every disk before any is made, so its liveness
+        // covers a formatter VM writing one (Disks).
+        claim.attach(
+            disks
+                .iter()
+                .map(|disk| Attachment {
+                    name: disk.name.clone(),
+                    readonly: disk.readonly,
+                })
+                .collect(),
+        )?;
         for disk in &claimed.created {
             check_cancel(cancel)?;
             if existing.contains(&disk.name)
@@ -266,15 +274,6 @@ pub fn claim(
                 claimed.marked.push(disk.name.clone());
             }
         }
-        claim.attach(
-            disks
-                .iter()
-                .map(|disk| Attachment {
-                    name: disk.name.clone(),
-                    readonly: disk.readonly,
-                })
-                .collect(),
-        )?;
         // Preparation may write reused disks before ordinary startup.
         // A failed or interrupted preparation must not roll their dirty marks back.
         claimed.marked.retain(|name| {
@@ -285,36 +284,10 @@ pub fn claim(
                     })
             })
         });
-        let names: Vec<&str> = created.iter().map(|disk| disk.name.as_str()).collect();
-        #[cfg(not(target_os = "linux"))]
-        {
-            helper_attempted = true;
-            claim.starting();
-        }
-        // Published attachments retain exclusivity while preparation uses IPC.
-        drop(locks);
-        runtime.own_disks(
-            &names,
-            plan,
-            init,
-            claim.generation(),
-            directories,
-            &claimed.fills,
-            cancel,
-        )?;
-        #[cfg(not(target_os = "linux"))]
-        claim.preparation_done();
         Ok(())
     })();
     if let Err(error) = result {
         claimed.created = created;
-        #[cfg(not(target_os = "linux"))]
-        if helper_attempted {
-            if crate::core::runtime::apple::preparation_unremoved(&error) {
-                return Err(Err(error));
-            }
-            claim.preparation_done();
-        }
         match claim.retire() {
             Ok(()) => claimed.undo(runtime, name),
             Err(error) => diagnostic(format_args!("startup cleanup: retirement: {error}")),

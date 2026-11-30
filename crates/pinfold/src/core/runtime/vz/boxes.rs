@@ -1,0 +1,695 @@
+//! A box on macOS: one VZ VM booted from the initramfs with the catalog
+//! root, driven by its `box up` (Transport). A watcher thread owns the VM:
+//! it hands over the boot connection, writes the memory stream, and
+//! classifies an end the owner did not ask for. A broker on the
+//! generation's vsock socket hands other processes exec connections.
+
+use std::collections::BTreeMap;
+use std::ffi::{CString, OsString};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tokio::sync::{oneshot, watch};
+
+use super::{Config, Connector, Disk, Event, State, Vm, formatter};
+use crate::core::disk::{Directory, Fill, Seeding};
+use crate::core::image::preparation;
+use crate::core::ownership;
+use crate::core::plan::{Plan, Values};
+use crate::core::runtime::boot::{self, Boot, Drives};
+use crate::core::runtime::sockets::Sockets;
+use crate::core::runtime::vsock::{self, Dial};
+use crate::core::runtime::{Runtime, create_disk_image, disk_mkfs_options, running, tmp_image};
+use crate::core::{artifacts, pipe};
+use crate::init::exec_wire::{read_frame, write_frame};
+use crate::init::{EXEC_PORT, HEARTBEAT};
+
+/// `psi=1`: the guest reports pressure for the memory controller (Memory).
+const COMMAND_LINE: &str = "console=hvc0 reboot=k panic=1 psi=1 -- init boot";
+/// The memory stream's interval: the owner writes at least this often.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(100);
+/// How long an end in a passing VZ state may take to settle.
+const SETTLE: Duration = Duration::from_secs(10);
+/// How long a dead owner's VM may take to lock its images or end:
+/// launchd ends an orphaned Virtualization service by then.
+const ORPHAN_WAIT: Duration = Duration::from_secs(5);
+/// A broker client's deadline for its request and the guest's connection.
+const BROKER_DEADLINE: Duration = Duration::from_secs(10);
+
+/// VZ, driven by pinfold itself.
+pub struct Vz;
+
+impl Runtime for Vz {
+    fn preflight(&self) -> io::Result<()> {
+        let mut missing = Vec::new();
+        match macos_major() {
+            Ok(major) if major >= 26 => {}
+            Ok(major) => missing.push(format!("macos: macOS {major} is older than 26")),
+            Err(error) => missing.push(format!("macos: {error}")),
+        }
+        match entitled() {
+            Ok(true) => {}
+            Ok(false) => missing.push(
+                "entitlement: pinfold is not signed with com.apple.security.virtualization"
+                    .to_string(),
+            ),
+            Err(error) => missing.push(format!("entitlement: {error}")),
+        }
+        match on_apfs(&crate::dirs::state_dir()?) {
+            Ok(true) => {}
+            Ok(false) => missing
+                .push("apfs: the state root is not on APFS, which /tmp cloning needs".to_string()),
+            Err(error) => missing.push(format!("apfs: {error}")),
+        }
+        if !missing.is_empty() {
+            return Err(io::Error::other(missing.join("; ")));
+        }
+        Ok(())
+    }
+
+    // A dead owner's VM may not hold its image locks yet, so retirement
+    // first waits until ORPHAN_WAIT has passed since this process first
+    // saw the claim's owner dead (Lifecycle). A claim this process made is
+    // its own, and its VMs it saw end.
+    fn down(&self, name: &str) -> io::Result<()> {
+        static SEEN: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+        let Some(record) = ownership::record(name)? else {
+            return Ok(());
+        };
+        if !ownership::claimed_here(&record.generation) {
+            let first = *SEEN
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .entry(record.generation.clone())
+                .or_insert_with(Instant::now);
+            while let Some(left) = (first + ORPHAN_WAIT).checked_duration_since(Instant::now()) {
+                if crate::core::process::is_cancelled() {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                thread::sleep(left.min(Duration::from_millis(50)));
+            }
+        }
+        if running(&record)? == Some(true) {
+            return Err(io::Error::other("a VM still holds the box's images"));
+        }
+        Ok(())
+    }
+
+    fn create_disk(&self, name: &str, bytes: u64) -> io::Result<()> {
+        create_disk_image(name, bytes, |path| {
+            formatter::format(path, &disk_mkfs_options(), None, None)
+        })
+    }
+
+    fn describe(&self) -> &'static str {
+        "Virtualization.framework (one VM per box, pinned guest kernel)"
+    }
+
+    fn version(&self) -> io::Result<String> {
+        sysctl_string(c"kern.osproductversion")
+    }
+}
+
+fn sysctl_string(name: &std::ffi::CStr) -> io::Result<String> {
+    let mut bytes = [0u8; 64];
+    let mut length = bytes.len();
+    // SAFETY: the buffer and its length are valid for the call.
+    let result = unsafe {
+        nix::libc::sysctlbyname(
+            name.as_ptr(),
+            bytes.as_mut_ptr().cast(),
+            &mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let text = bytes[..length]
+        .split(|&byte| byte == 0)
+        .next()
+        .unwrap_or_default();
+    Ok(String::from_utf8_lossy(text).into_owned())
+}
+
+fn macos_major() -> io::Result<u32> {
+    let version = sysctl_string(c"kern.osproductversion")?;
+    version
+        .split('.')
+        .next()
+        .and_then(|major| major.parse().ok())
+        .ok_or_else(|| io::Error::other(format!("unreadable macOS version {version:?}")))
+}
+
+unsafe extern "C" {
+    fn csops(
+        pid: nix::libc::pid_t,
+        ops: u32,
+        useraddr: *mut nix::libc::c_void,
+        usersize: usize,
+    ) -> i32;
+}
+
+/// Whether this process's code signature grants the virtualization
+/// entitlement: its XML entitlements blob, after an 8-byte header.
+fn entitled() -> io::Result<bool> {
+    const CS_OPS_ENTITLEMENTS_BLOB: u32 = 7;
+    let mut blob = vec![0u8; 64 << 10];
+    // SAFETY: the buffer and its length are valid for the call.
+    let result = unsafe {
+        csops(
+            std::process::id() as nix::libc::pid_t,
+            CS_OPS_ENTITLEMENTS_BLOB,
+            blob.as_mut_ptr().cast(),
+            blob.len(),
+        )
+    };
+    if result != 0 {
+        // An unsigned or ad hoc signed executable without entitlements.
+        return Ok(false);
+    }
+    let length = u32::from_be_bytes(blob[4..8].try_into().expect("four bytes")) as usize;
+    let xml = String::from_utf8_lossy(&blob[8..length.clamp(8, blob.len())]);
+    let compact: String = xml.split_whitespace().collect();
+    Ok(compact.contains("<key>com.apple.security.virtualization</key><true/>"))
+}
+
+/// Whether `path`, or its nearest existing ancestor, is on APFS.
+fn on_apfs(path: &Path) -> io::Result<bool> {
+    let existing = path
+        .ancestors()
+        .find(|ancestor| ancestor.exists())
+        .unwrap_or(Path::new("/"));
+    let path = CString::new(existing.as_os_str().as_bytes())?;
+    // SAFETY: zeroed is a valid statfs; the call fills it.
+    let mut stat: nix::libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid path and a valid statfs.
+    if unsafe { nix::libc::statfs(path.as_ptr(), &mut stat) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the kernel fills the name NUL-terminated.
+    let kind = unsafe { std::ffi::CStr::from_ptr(stat.f_fstypename.as_ptr()) };
+    Ok(kind.to_bytes() == b"apfs")
+}
+
+/// What [`prepare`] made for one start.
+pub struct Prepared {
+    state_dir: PathBuf,
+    sockets: Sockets,
+    kernel: PathBuf,
+    initramfs: PathBuf,
+    root_disk: PathBuf,
+    tmp: PathBuf,
+    image_env: Vec<(OsString, OsString)>,
+}
+
+/// Install the kernel and initramfs, find the root of `image_id` and clone
+/// the `/tmp` template into the state directory. Shares, read-only mounts
+/// and egress wait for virtio-fs and the box proxy over vsock.
+pub fn prepare(
+    plan: &Plan,
+    state_dir: &Path,
+    sockets: &Sockets,
+    image_id: &str,
+    cancel: &AtomicBool,
+    generated: &[PathBuf],
+) -> io::Result<Prepared> {
+    if !plan.mounts.is_empty() || !generated.is_empty() {
+        return Err(io::Error::other(
+            "mounts and shares are not yet supported on macOS",
+        ));
+    }
+    if plan.egress.is_some() {
+        return Err(io::Error::other("egress is not yet supported on macOS"));
+    }
+    sockets.validate()?;
+    let kernel = artifacts::vmm(Some(cancel))?.kernel;
+    let initramfs = artifacts::initramfs()?;
+    pipe::check_cancel(cancel)?;
+    let (root_disk, image_env) = preparation::catalog::root(image_id)?;
+    pipe::check_cancel(cancel)?;
+    let template = formatter::tmp_template(Some(cancel))?;
+    let tmp = tmp_image(state_dir);
+    clone(&template, &tmp)?;
+    Ok(Prepared {
+        state_dir: state_dir.to_path_buf(),
+        sockets: sockets.clone(),
+        kernel,
+        initramfs,
+        root_disk,
+        tmp,
+        image_env: image_env
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .collect(),
+    })
+}
+
+/// An APFS clone of `source` at `target`: it shares the template's blocks
+/// until the box writes them (Disks).
+fn clone(source: &Path, target: &Path) -> io::Result<()> {
+    let (source, target) = (
+        CString::new(source.as_os_str().as_bytes())?,
+        CString::new(target.as_os_str().as_bytes())?,
+    );
+    // SAFETY: two valid paths.
+    if unsafe { nix::libc::clonefile(source.as_ptr(), target.as_ptr(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The guest's listeners, reached through VZ.
+struct Guest(Connector);
+
+impl Dial for Guest {
+    fn dial(
+        &self,
+        port: u32,
+        deadline: Instant,
+        cancel: Option<&AtomicBool>,
+        operation: &str,
+    ) -> io::Result<UnixStream> {
+        let stream = self.0.connect(port, || {
+            pipe::remaining(deadline, cancel, operation).map(drop)
+        })?;
+        stream.set_nonblocking(true)?;
+        Ok(stream)
+    }
+}
+
+/// What the owner asks of the watcher.
+enum Request {
+    /// The memory stream, once ready.
+    Heartbeat(UnixStream),
+    /// Teardown began: an end is the owner's now. Answered once the
+    /// watcher stops watching, so the unmount that ends the memory stream
+    /// is never read as a restart.
+    Quiet(oneshot::Sender<()>),
+    /// Stop the VM, unless it already ended, and answer once VZ reports it
+    /// stopped.
+    Stop(oneshot::Sender<io::Result<()>>),
+}
+
+/// A box's VM, owned by its `box up`.
+pub struct Box {
+    connector: Connector,
+    requests: mpsc::Sender<Request>,
+    /// The `exited` detail once the VM ended.
+    ended: watch::Receiver<Option<String>>,
+    booted: Option<(oneshot::Receiver<UnixStream>, Boot)>,
+    handshake: Option<tokio::task::JoinHandle<io::Result<UnixStream>>>,
+    boot_cancel: Arc<AtomicBool>,
+    broker: Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>,
+}
+
+impl Box {
+    /// Start the VM in VZ, its watcher and the exec broker. The guest dials
+    /// the boot listener; [`Box::ready`] answers it.
+    pub fn up(
+        prepared: Prepared,
+        plan: &Plan,
+        values: &Values,
+        proxy_socket: Option<&Path>,
+        fills: &[Fill],
+        seeding: Option<&Seeding>,
+        directories: &[Directory],
+    ) -> io::Result<Box> {
+        // vda is the root disk, then the box's disks and the `/tmp` image.
+        let drives = Drives::new(plan, &[], &[], &prepared.tmp, 0)?;
+        let boot = Boot::new(
+            plan,
+            values,
+            prepared.image_env,
+            proxy_socket.is_some(),
+            &drives,
+            fills,
+            seeding,
+            directories,
+        );
+        let disks: Vec<_> = [(prepared.root_disk.as_path(), false)]
+            .into_iter()
+            .chain(
+                drives
+                    .images
+                    .iter()
+                    .map(|(path, writable)| (path.as_path(), *writable)),
+            )
+            .map(|(path, writable)| Disk { path, writable })
+            .collect();
+        let listener = prepared.sockets.bind_vsock()?;
+        let vm = Vm::start(&Config {
+            kernel: &prepared.kernel,
+            initramfs: &prepared.initramfs,
+            command_line: COMMAND_LINE,
+            cpus: plan.cpus.map_or(boot::DEFAULT_VCPUS, |cpus| cpus as usize),
+            memory_mib: boot::memory_mib(plan.memory.as_deref()),
+            disks: &disks,
+            console: &prepared.state_dir.join("console"),
+            proxy: None,
+            balloon: true,
+        })?;
+        let connector = vm.connector();
+        let (booted, boot_stream) = oneshot::channel();
+        let (ended, ended_receiver) = watch::channel(None);
+        let (requests, received) = mpsc::channel();
+        thread::Builder::new()
+            .name("box-vm".into())
+            .spawn(move || watch_vm(vm, booted, ended, received))?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let broker = {
+            let (stop, connector) = (stop.clone(), connector.clone());
+            thread::Builder::new()
+                .name("box-broker".into())
+                .spawn(move || serve_broker(listener, &connector, &stop))?
+        };
+        Ok(Box {
+            connector,
+            requests,
+            ended: ended_receiver,
+            booted: Some((boot_stream, boot)),
+            handshake: None,
+            boot_cancel: Arc::default(),
+            broker: Some((stop, broker)),
+        })
+    }
+
+    /// Answer the guest's boot: BOOT, the fills' streams, then READY or
+    /// FAILED; then the box's environment and the memory stream over the
+    /// exec port. The boot listener closes at ready.
+    pub async fn ready(&mut self) -> Result<(), String> {
+        let (booted, boot) = self.booted.take().ok_or("the box already booted")?;
+        let stream = tokio::select! {
+            stream = booted => stream.map_err(|_| "box exited before ready".to_string())?,
+            detail = self.ended.wait_for(Option::is_some) => {
+                let detail = detail.map(|detail| detail.clone()).unwrap_or_default();
+                return Err(format!("box exited before ready: {}", detail.unwrap_or_default()));
+            },
+        };
+        let guest = Guest(self.connector.clone());
+        let cancel = self.boot_cancel.clone();
+        self.handshake = Some(tokio::task::spawn_blocking(move || {
+            boot.run(stream, &guest, &cancel)?;
+            memory_stream(&guest, &cancel)
+        }));
+        let joined = tokio::select! {
+            joined = self.handshake.as_mut().expect("retained BOOT worker") => Some(joined),
+            _ = self.ended.wait_for(Option::is_some) => None,
+        };
+        let Some(joined) = joined else {
+            let _ = self.cancel_boot().await;
+            return Err("box exited before ready".to_string());
+        };
+        self.handshake.take();
+        let stream = joined
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        self.requests
+            .send(Request::Heartbeat(stream))
+            .map_err(|_| "the box's watcher ended".to_string())?;
+        self.connector.close_boot();
+        Ok(())
+    }
+
+    pub fn exited(&mut self) -> io::Result<bool> {
+        Ok(self.ended.borrow().is_some())
+    }
+
+    /// Wait until the VM ends on its own or is stopped: the `exited`
+    /// detail.
+    pub async fn wait(&mut self) -> io::Result<String> {
+        let detail = self
+            .ended
+            .wait_for(Option::is_some)
+            .await
+            .map(|detail| detail.clone().unwrap_or_default())
+            .map_err(|_| io::Error::other("the box's watcher ended"));
+        let worker = self.cancel_boot().await;
+        detail.and_then(|detail| worker.map(|()| detail))
+    }
+
+    async fn cancel_boot(&mut self) -> io::Result<()> {
+        self.boot_cancel.store(true, Ordering::Release);
+        self.booted.take();
+        if let Some(worker) = self.handshake.as_mut() {
+            let joined = worker.await;
+            self.handshake.take();
+            let _ = joined.map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
+
+    /// Stop a start that ended before ready, as [`Box::down`].
+    pub async fn abort(mut self, name: &str) -> (io::Result<bool>, io::Result<String>) {
+        let clean = self.down(name).await;
+        (clean, self.wait().await)
+    }
+
+    /// Unmount the box's disks through PID 1, then stop the VM through VZ.
+    /// True when the guest synced and unmounted them. An error leaves the
+    /// VM's state unconfirmed, so the caller keeps the claim.
+    pub async fn down(&mut self, _name: &str) -> io::Result<bool> {
+        let worker = self.cancel_boot().await;
+        let (quiet, quieted) = oneshot::channel();
+        if self.requests.send(Request::Quiet(quiet)).is_ok() {
+            // An error is a watcher that ended, which `ended` shows.
+            let _ = quieted.await;
+        }
+        let clean = if self.ended.borrow().is_some() {
+            false
+        } else {
+            let guest = Guest(self.connector.clone());
+            matches!(
+                tokio::task::spawn_blocking(move || vsock::unmount(&guest)).await,
+                Ok(Ok(()))
+            )
+        };
+        let (answer, answered) = oneshot::channel();
+        let stopped = match self.requests.send(Request::Stop(answer)) {
+            Ok(()) => answered
+                .await
+                .unwrap_or_else(|_| Err(io::Error::other("the box's watcher ended"))),
+            Err(_) => Err(io::Error::other("the box's watcher ended")),
+        };
+        if let Some((stop, broker)) = self.broker.take() {
+            stop.store(true, Ordering::Release);
+            let _ = tokio::task::spawn_blocking(move || broker.join()).await;
+        }
+        stopped.and(worker).map(|()| clean)
+    }
+}
+
+/// Open the memory stream: a HEARTBEAT request the exec service answers,
+/// then reads and discards what follows (Memory).
+fn memory_stream(guest: &Guest, cancel: &AtomicBool) -> io::Result<UnixStream> {
+    let deadline = Instant::now() + BROKER_DEADLINE;
+    let mut stream = guest.dial(EXEC_PORT, deadline, Some(cancel), "memory stream")?;
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(BROKER_DEADLINE))?;
+    write_frame(&mut stream, HEARTBEAT, &[])?;
+    match read_frame(&mut stream)? {
+        (HEARTBEAT, _) => {}
+        (kind, _) => {
+            return Err(io::Error::other(format!(
+                "the box answered the memory stream with frame {kind}"
+            )));
+        }
+    }
+    stream.set_nonblocking(true)?;
+    Ok(stream)
+}
+
+/// Whether the memory stream still stands: one heartbeat written, and no
+/// end read. A full buffer is a busy guest, not an end.
+fn beat(stream: &mut UnixStream) -> bool {
+    match stream.write(&[0]) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+        Err(_) => return false,
+    }
+    let mut byte = [0; 64];
+    match stream.read(&mut byte) {
+        Ok(0) => false,
+        Ok(_) => true,
+        Err(error) => error.kind() == io::ErrorKind::WouldBlock,
+    }
+}
+
+/// The watcher: owns the VM until the owner's stop or its own end.
+fn watch_vm(
+    vm: Vm,
+    booted: oneshot::Sender<UnixStream>,
+    ended: watch::Sender<Option<String>>,
+    requests: mpsc::Receiver<Request>,
+) {
+    let mut vm = Some(vm);
+    let mut booted = Some(booted);
+    let (mut heartbeat, mut quiet) = (None::<UnixStream>, false);
+    // The stop's outcome when the watcher stopped the VM itself.
+    let mut stopped: Option<io::Result<()>> = None;
+    let end = |detail: &str| {
+        ended.send_if_modified(|ended| {
+            ended.get_or_insert_with(|| detail.to_string());
+            true
+        });
+    };
+    loop {
+        let request = match requests.try_recv() {
+            Ok(request) => Some(request),
+            Err(mpsc::TryRecvError::Empty) => None,
+            // The owner is gone: its VM ends with it.
+            Err(mpsc::TryRecvError::Disconnected) => Some(Request::Stop(oneshot::channel().0)),
+        };
+        match request {
+            Some(Request::Heartbeat(stream)) => heartbeat = Some(stream),
+            Some(Request::Quiet(answer)) => {
+                quiet = true;
+                let _ = answer.send(());
+            }
+            Some(Request::Stop(answer)) => {
+                let result = match (vm.take(), stopped.take()) {
+                    (Some(vm), _) => vm.stop().map(drop),
+                    (None, Some(result)) => result,
+                    (None, None) => Ok(()),
+                };
+                end("stopped");
+                let _ = answer.send(result);
+                return;
+            }
+            None => {}
+        }
+        let Some(running) = vm.as_ref() else {
+            thread::sleep(HEARTBEAT_INTERVAL);
+            continue;
+        };
+        let event = running.events().recv_timeout(HEARTBEAT_INTERVAL);
+        if quiet {
+            continue;
+        }
+        let ending = match event {
+            Ok(Event::Boot(stream)) => match booted.take() {
+                Some(booted) => {
+                    let _ = booted.send(stream);
+                    None
+                }
+                None => Some(State::Running),
+            },
+            Ok(Event::Stopped(_)) => Some(running.state()),
+            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => Some(State::Error),
+        }
+        .or_else(|| {
+            let stream = heartbeat.as_mut()?;
+            (!beat(stream)).then(|| settle(running))
+        });
+        let Some(state) = ending else {
+            continue;
+        };
+        heartbeat = None;
+        match state {
+            State::Stopped | State::Error => {
+                end(if state == State::Stopped {
+                    "stopped"
+                } else {
+                    "error"
+                });
+                vm = None;
+                stopped = Some(Ok(()));
+            }
+            State::Running => {
+                end("restarted");
+                stopped = Some(vm.take().expect("a running VM").stop().map(drop));
+            }
+            // Unresolved: stop it, and keep the claim if VZ never confirms.
+            State::Other => {
+                end("error");
+                stopped = Some(vm.take().expect("a running VM").stop().map(drop));
+            }
+        }
+    }
+}
+
+/// VZ's state after the memory stream ended, waiting up to SETTLE for a
+/// passing state to settle.
+fn settle(vm: &Vm) -> State {
+    let deadline = Instant::now() + SETTLE;
+    loop {
+        let state = vm.state();
+        if state != State::Other || Instant::now() >= deadline {
+            return state;
+        }
+        thread::sleep(HEARTBEAT_INTERVAL);
+    }
+}
+
+/// Answer each `CONNECT port` on the generation's vsock socket with a
+/// connection to the guest's exec service, passed with `OK`, until `stop`.
+fn serve_broker(listener: UnixListener, connector: &Connector, stop: &AtomicBool) {
+    if listener.set_nonblocking(true).is_err() {
+        return;
+    }
+    while !stop.load(Ordering::Acquire) {
+        let ready = pipe::wait_ready(
+            Some(listener.as_fd()),
+            nix::poll::PollFlags::POLLIN,
+            Instant::now() + HEARTBEAT_INTERVAL,
+            None,
+            "box broker",
+        );
+        if ready.is_err() {
+            continue;
+        }
+        if let Ok((client, _)) = listener.accept() {
+            let connector = connector.clone();
+            let _ = thread::Builder::new()
+                .name("box-broker-client".into())
+                .spawn(move || {
+                    let _ = broker_client(client, &connector);
+                });
+        }
+    }
+}
+
+fn broker_client(mut client: UnixStream, connector: &Connector) -> io::Result<()> {
+    use nix::sys::socket::{ControlMessage, MsgFlags, sendmsg};
+    let deadline = Instant::now() + BROKER_DEADLINE;
+    client.set_nonblocking(true)?;
+    let mut line = Vec::new();
+    let mut byte = [0];
+    while line.len() < 64 {
+        match pipe::read(&mut client, &mut byte, deadline, None, "box broker")? {
+            0 => break,
+            _ if byte[0] == b'\n' => break,
+            _ => line.push(byte[0]),
+        }
+    }
+    // Only exec: unmount and the boot are the owner's.
+    if line != format!("CONNECT {EXEC_PORT}").as_bytes() {
+        return Err(io::Error::other("the broker serves only exec"));
+    }
+    let guest = Guest(connector.clone()).dial(EXEC_PORT, deadline, None, "box broker")?;
+    let fds = [guest.as_raw_fd()];
+    pipe::wait_ready(
+        Some(client.as_fd()),
+        nix::poll::PollFlags::POLLOUT,
+        deadline,
+        None,
+        "box broker",
+    )?;
+    sendmsg::<()>(
+        client.as_raw_fd(),
+        &[io::IoSlice::new(b"OK\n")],
+        &[ControlMessage::ScmRights(&fds)],
+        MsgFlags::empty(),
+        None,
+    )?;
+    Ok(())
+}

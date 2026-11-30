@@ -180,8 +180,8 @@ impl Connection {
 }
 
 /// Where guest connections arrive: a bound socket (Firecracker's
-/// `v.sock_3128`, Apple's forwarded socket), or VZ's listener handing over
-/// one stream per connection.
+/// `v.sock_3128`), or VZ's listener handing over one stream per
+/// connection.
 pub enum Incoming {
     Listener(UnixListener),
     /// From a [`Handoff`]: its connections, and when it refused others.

@@ -24,7 +24,7 @@ use crate::cli;
 use crate::config::ProjectMount;
 use crate::core::r#box::{Box, RefusalReason, Shutdown, Signals};
 use crate::core::runtime::{ExecContext, runtime, sockets};
-use crate::core::{artifacts, clean, ownership, runs};
+use crate::core::{clean, ownership, runs};
 use crate::formatting::terminal_text;
 use crate::pi::context::Context;
 use crate::pi::session_snapshot::{OpValues, Resolved, Roots, Snapshot};
@@ -1459,14 +1459,13 @@ fn client(args: Option<&[String]>) -> io::Result<i32> {
         let argv = args.expect("join has a command").to_vec();
         let guest = state::guest_root(lease.mount, &root).to_path_buf();
         let name = lease.name.clone();
-        let init = artifacts::init()?;
         let tty = io::stdin().is_terminal() && io::stdout().is_terminal();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let mut exec = tokio::task::spawn_blocking(move || {
             let relative = cwd.strip_prefix(&root)
                 .map_err(|_| io::Error::other("working directory is outside the project"))?;
-            runtime().exec(&name, &init, &ExecContext {
+            runtime().exec(&name, &ExecContext {
                 project_directory: Some((&guest, relative)), tty, agent: Some(&argv[0]), cancel: Some(&worker_cancel),
                 stdio: None,
             }, &argv)
@@ -1608,7 +1607,6 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         locator.publish()?;
         state::record_run(&root)?;
         let (cancel, cancelled) = watch::channel(false);
-        let init = artifacts::init_path()?;
         let image_id = resolved.snapshot.image_id().ok_or_else(unavailable)?.to_string();
         let values = resolved.values;
         let started = {
@@ -1661,7 +1659,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 result = &mut checking => break result.map_err(|_| timed_out()).and_then(|result| result).transpose(),
             }}
         };
-        let relay = rex::Rex::new(&plan.name, init.clone(), &state::project_id(&root));
+        let relay = rex::Rex::new(&plan.name, &state::project_id(&root));
         // A first start's Rex setup yields to stop, box exit, a signal or the client leaving.
         let (stopped, status) = if stopped.is_none() && matches!(intent, Intent::KeepRex) {
             let request = relay.request();

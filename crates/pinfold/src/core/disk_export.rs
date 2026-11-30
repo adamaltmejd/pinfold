@@ -17,7 +17,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use super::r#box::{Box, Shutdown, Signals, UpError};
 use super::plan::{Disk, Plan};
-use super::{artifacts, runtime};
+use super::runtime;
 use crate::init::{
     ABORT, CONTENT_BYTES, ENTRIES, METADATA_BYTES, PATH_BYTES, STREAM_DIR, STREAM_END,
     STREAM_EXECUTABLE, STREAM_FILE, STREAM_SYMLINK,
@@ -49,7 +49,6 @@ pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i3
         }],
         ..Plan::default()
     };
-    let init = artifacts::init_path()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -61,7 +60,7 @@ pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i3
             Err(error) => return Err(error.into()),
         };
         let args = ["/proc/self/exe".to_string(), "init".to_string(), "send".to_string(), "/export".to_string()];
-        let mut command = runtime::runtime().exec_command(&plan.name, &init, &args);
+        let mut command = runtime::runtime().exec_command(&plan.name, &args)?;
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut active_file = None;
         let spawned = {

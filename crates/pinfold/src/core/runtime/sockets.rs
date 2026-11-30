@@ -298,7 +298,13 @@ impl Sockets {
         Ok(&self.vsock)
     }
 
-    #[cfg(target_os = "linux")]
+    /// On macOS the box owner answers here for VZ (`vz::Box`).
+    #[cfg(target_os = "macos")]
+    pub fn bind_vsock(&self) -> io::Result<std::os::unix::net::UnixListener> {
+        self.validate()?;
+        bind_at(&self.vsock, OsStr::new("v.sock"))
+    }
+
     pub fn connect(
         &self,
         deadline: Instant,

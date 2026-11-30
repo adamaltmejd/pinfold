@@ -34,7 +34,9 @@
 //!   The guest sends STDOUT, STDERR and EXIT (i32); output may follow EXIT for
 //!   up to one second. STAT is answered STAT with the
 //!   work cgroup's memory current and peak, pids current and max, and OOM
-//!   kills, each a present u8 and a u64.
+//!   kills, each a present u8 and a u64. HEARTBEAT, a macOS box's memory
+//!   stream, is answered HEARTBEAT; the guest then reads and discards the
+//!   owner's heartbeats until the connection ends.
 //! - Control (host dials guest [`CONTROL_PORT`], PID 1): UNMOUNT kills the
 //!   work cgroup, syncs and trims each writable attachment and unmounts
 //!   every attachment, answered CLEAN or FAILED (text).
@@ -45,7 +47,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::TcpListener;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -62,19 +64,16 @@ use nix::sys::signal::{SigHandler, Signal};
 use nix::sys::socket::{AddressFamily, Backlog, SockFlag, SockType, VsockAddr};
 use nix::unistd::{ForkResult, Gid, Uid};
 
-pub use super::{BOOT, BOOT_PORT, CLEAN, CONTROL_PORT, PROXY_PORT, READY};
-/// The exec service's port. Unprivileged: the service holds no capability.
-pub const EXEC_PORT: u32 = 1024;
+pub use super::{
+    BOOT, BOOT_PORT, CLEAN, CONTROL_PORT, ENV_SET, EXEC_PORT, HEARTBEAT, PROXY_PORT, READY, STAT,
+    UNMOUNT,
+};
 const HOST_CID: u32 = libc::VMADDR_CID_HOST;
 /// The work cgroup's pids cap.
 const PIDS_MAX: u32 = 2048;
 /// The most of the formatter's mkfs stderr its FAILED frame carries.
 const FORMAT_STDERR_BYTES: usize = 64 * 1024;
 const WORK: &str = "/sys/fs/cgroup/work";
-
-pub const ENV_SET: u8 = b'v';
-pub const STAT: u8 = b'S';
-pub const UNMOUNT: u8 = b'U';
 
 /// Where PID 1 builds the box's tree before `pivot_root`. The init disk
 /// is the kernel's root and holds `/pinfold`, `/dev` and `/mnt`.
@@ -1070,6 +1069,10 @@ fn request(mut connection: UnixStream, env: &Env) -> io::Result<()> {
             write_frame(&mut connection, ENV_SET, &[])
         }
         STAT => write_frame(&mut connection, STAT, &stat()),
+        HEARTBEAT => {
+            write_frame(&mut connection, HEARTBEAT, &[])?;
+            io::copy(&mut connection, &mut io::sink()).map(drop)
+        }
         EXEC => {
             let vars = env
                 .set
@@ -1077,7 +1080,7 @@ fn request(mut connection: UnixStream, env: &Env) -> io::Result<()> {
                 .expect("env lock")
                 .clone()
                 .unwrap_or_default();
-            exec(connection, &payload, Some(vars), None)
+            exec(connection, &payload, vars)
         }
         _ => write_frame(
             &mut connection,
@@ -1088,7 +1091,7 @@ fn request(mut connection: UnixStream, env: &Env) -> io::Result<()> {
 }
 
 /// An ENV payload's names and values.
-pub(super) fn decode_env(payload: &[u8]) -> io::Result<Vec<(OsString, OsString)>> {
+fn decode_env(payload: &[u8]) -> io::Result<Vec<(OsString, OsString)>> {
     let mut fields = Fields(payload);
     let vars = (0..fields.u32()?)
         .map(|_| Ok((fields.os()?, fields.os()?)))
@@ -1100,14 +1103,8 @@ pub(super) fn decode_env(payload: &[u8]) -> io::Result<Vec<(OsString, OsString)>
 /// Run one EXEC request in its own session through `init exec`, which sets
 /// `oom_score_adj` 1000, and relay its stdio until it exits and its output
 /// ends. Project commands stop their process group when their client departs.
-/// `vars` is the box's environment for the child; without it (Apple) the
-/// child keeps this process's environment and reads the box's from PID 1.
-pub(super) fn exec(
-    connection: UnixStream,
-    payload: &[u8],
-    vars: Option<Vec<(OsString, OsString)>>,
-    departure: Option<BorrowedFd<'_>>,
-) -> io::Result<()> {
+/// `vars` is the box's environment for the child.
+fn exec(connection: UnixStream, payload: &[u8], vars: Vec<(OsString, OsString)>) -> io::Result<()> {
     let mut fields = Fields(payload);
     let argv: Vec<OsString> = (0..fields.u32()?)
         .map(|_| fields.os())
@@ -1133,28 +1130,15 @@ pub(super) fn exec(
     // init disk holding `/pinfold` is detached, but its magic link execs.
     let mut command = Command::new("/proc/self/exe");
     command.args(["init", "exec"]);
-    match vars {
-        // `init exec` restores the environment from these transport names, so
-        // a name that itself carries the prefix arrives exactly.
-        Some(vars) => {
-            command
-                .env_clear()
-                .envs(vars.into_iter().map(|(name, value)| {
-                    let mut key = OsString::from(super::pid1::BOX_ENV_PREFIX);
-                    key.push(name);
-                    (key, super::hex(value.as_bytes()))
-                }));
-        }
-        None => {
-            command.arg("--box-env");
-            // Apple's own TTY exec defaulted TERM below the image, spec and
-            // host values; public exec keeps that default.
-            if tty && !project && std::env::var_os("TERM").is_none() {
-                command.env("TERM", "xterm");
-            }
-        }
-    }
+    // `init exec` restores the environment from these transport names, so
+    // a name that itself carries the prefix arrives exactly.
     command
+        .env_clear()
+        .envs(vars.into_iter().map(|(name, value)| {
+            let mut key = OsString::from(super::pid1::BOX_ENV_PREFIX);
+            key.push(name);
+            (key, super::hex(value.as_bytes()))
+        }))
         .arg("--")
         .args(&argv)
         .env(super::EXEC_METADATA, metadata.encode());
@@ -1208,7 +1192,7 @@ pub(super) fn exec(
     };
     drop(command);
 
-    super::session_io::relay(connection, child, pty, project, departure)
+    super::session_io::relay(connection, child, pty, project)
 }
 
 fn open_pty(window: Option<(u16, u16)>) -> io::Result<(File, File)> {

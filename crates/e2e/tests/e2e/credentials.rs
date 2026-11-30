@@ -265,37 +265,11 @@ fn scan(
 }
 
 /// A box disk: an `*.ext4` or `*.img` file under one of the box's own
-/// disk roots (Linux's box state and disks, Apple's container directory
-/// and the box's volumes).
+/// disk roots, its state and the disks.
 fn is_box_disk(path: &Path, roots: &[PathBuf]) -> bool {
     path.extension()
         .is_some_and(|extension| extension == "ext4" || extension == "img")
         && roots.iter().any(|root| path.starts_with(root))
-}
-
-/// Apple's volumes, by name, with their image file and labels.
-#[cfg(target_os = "macos")]
-fn volumes() -> std::collections::BTreeMap<String, (PathBuf, serde_json::Value)> {
-    let out = run(
-        Command::new("container").args(["volume", "list", "--format", "json"]),
-        COMMAND,
-    );
-    assert_eq!(out.code, 0, "container volume list: {out:?}");
-    let volumes: serde_json::Value = serde_json::from_str(&out.stdout).expect("volume list JSON");
-    volumes
-        .as_array()
-        .expect("a list")
-        .iter()
-        .filter_map(|volume| {
-            Some((
-                volume["id"].as_str()?.to_string(),
-                (
-                    PathBuf::from(volume["configuration"]["source"].as_str()?),
-                    volume["configuration"]["labels"].clone(),
-                ),
-            ))
-        })
-        .collect()
 }
 
 #[test]
@@ -452,8 +426,6 @@ fn credentials_stay_on_the_host() {
 
     // One session holds the box. Its argv carries the process sweep's
     // canary.
-    #[cfg(target_os = "macos")]
-    let volumes_before = volumes();
     let canary = format!("pfargv{}", random());
     let mut session = Client::spawn(launch(&["--", "sh", "-c", READER, &canary]));
     assert_eq!(session.line(), "started");
@@ -800,86 +772,19 @@ fn credentials_stay_on_the_host() {
     );
 
     // Nor in any file under the state, config or cache roots, the egress
-    // log included, or on Apple in `inspect`, the container's directory or
-    // the box's volumes. One of the box's own disks may hold the `from`,
+    // log included. One of the box's own disks may hold the `from`,
     // `op` and `PINFOLD_ENV_` values, which the box has; it is searched
     // for route credentials. The configuration's literal is found, in its
     // file only.
-    #[cfg(not(target_os = "macos"))]
-    let apple: Vec<PathBuf> = Vec::new();
-    #[cfg(not(target_os = "macos"))]
     let disks = vec![
         env.state_home().join("pinfold/boxes"),
         env.state_home().join("pinfold/disks"),
     ];
-    #[cfg(target_os = "macos")]
-    let apple = {
-        let id = project
-            .config_dir()
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .to_string();
-        let label = format!("dev.pinfold.project={id}");
-        let listed = run(
-            env.command().args(["box", "list", "--label", &label]),
-            COMMAND,
-        );
-        let listed = json_lines(&listed.stdout);
-        assert_eq!(listed.len(), 1, "{listed:?}");
-        let name = listed[0]["name"].as_str().expect("a box name").to_string();
-        let inspect = run(Command::new("container").args(["inspect", &name]), COMMAND);
-        assert_eq!(inspect.code, 0, "container inspect exit {}", inspect.code);
-        assert!(
-            inspect.stdout.contains(&name),
-            "inspect does not name {name}"
-        );
-        assert_eq!(
-            exposed(&inspect.stdout, &secrets),
-            Vec::<String>::new(),
-            "container inspect"
-        );
-        let home = std::env::var_os("HOME").expect("HOME");
-        let dir = PathBuf::from(home)
-            .join("Library/Application Support/com.apple.container/containers")
-            .join(&name);
-        assert!(dir.is_dir(), "{} is missing", dir.display());
-        let mut roots = vec![dir];
-        // Its disks' volumes and its `/tmp` volume, which carries the box's
-        // generation label as the runtime records it (Always applied).
-        let inspected: serde_json::Value =
-            serde_json::from_str(&inspect.stdout).expect("container inspect JSON");
-        let generation = inspected[0]["configuration"]["labels"]["dev.pinfold.generation"]
-            .as_str()
-            .expect("a generation label")
-            .to_string();
-        let tmp = |labels: &serde_json::Value| labels["dev.pinfold.generation"] == generation;
-        let own: Vec<(String, PathBuf, serde_json::Value)> = volumes()
-            .into_iter()
-            .filter(|(volume, (_, labels))| {
-                !volumes_before.contains_key(volume)
-                    && (volume.contains(&format!("-pin-{id}-")) || tmp(labels))
-            })
-            .map(|(volume, (source, labels))| (volume, source, labels))
-            .collect();
-        assert!(
-            own.iter().any(|(volume, ..)| volume.ends_with("-home"))
-                && own.iter().filter(|(.., labels)| tmp(labels)).count() == 1,
-            "the box's new volumes: {own:?}"
-        );
-        roots.extend(own.into_iter().map(|(_, source, _)| source));
-        roots
-    };
-    #[cfg(target_os = "macos")]
-    let disks = apple.clone();
     let roots = [
         env.state_home().to_path_buf(),
         env.config_home().to_path_buf(),
         env.cache_home().to_path_buf(),
-    ]
-    .into_iter()
-    .chain(apple);
+    ];
     let mut needles = Vec::new();
     for (value, label) in secrets {
         needles.push(Needle {

@@ -4,21 +4,19 @@
 //! the job on a guest restart or an unrequested stop, and stops the VM
 //! through VZ when asked, waiting for its stopped state.
 
-use std::fs::File;
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use nix::fcntl::FlockArg;
 use tokio::sync::oneshot;
 
 use super::catalog;
 use crate::core::artifacts;
-use crate::core::ownership::{self, Claim};
+use crate::core::ownership::Claim;
 use crate::core::pipe::check_cancel;
 use crate::core::proxy;
 use crate::core::runtime::{
@@ -41,61 +39,6 @@ const COMMAND_LINE: &str = "console=hvc0 reboot=k panic=1 -- init builder";
 const MKFS: [&str; 4] = ["-q", "-F", "-m", "0"];
 /// How often the watcher looks for a stop request.
 const POLL: Duration = Duration::from_millis(50);
-/// How long a dead owner's VM may take to lock its images or end
-/// (Lifecycle), and the longest a stopped job's VM may hold them.
-const ORPHAN_WAIT: Duration = Duration::from_secs(5);
-
-/// VZ's checks are in its start.
-pub(super) fn preflight() -> io::Result<()> {
-    Ok(())
-}
-
-/// Check that no VM holds an image the dead owner's claim `name` records,
-/// once 5 s have passed since the caller took its name lock. VZ's service
-/// ends with its client, but holds an exclusive `flock` on each until it
-/// has; by then it has taken its locks or is gone.
-pub(super) fn wait_orphan(name: &str) -> io::Result<()> {
-    if ownership::record(name)?.is_none() {
-        return Ok(());
-    }
-    let settled = Instant::now() + ORPHAN_WAIT;
-    while Instant::now() < settled {
-        if crate::core::process::is_cancelled() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        thread::sleep(POLL);
-    }
-    images_released(name, Instant::now())
-}
-
-/// Wait for this owner's stopped VMs to release the images its claim
-/// `name` records.
-pub(super) fn wait_stopped(name: &str) -> io::Result<()> {
-    images_released(name, Instant::now() + ORPHAN_WAIT)
-}
-
-fn images_released(name: &str, deadline: Instant) -> io::Result<()> {
-    let Some(record) = ownership::record(name)? else {
-        return Ok(());
-    };
-    for image in &record.images {
-        loop {
-            let file = match File::open(image) {
-                Ok(file) => file,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
-                Err(error) => return Err(error),
-            };
-            if ownership::try_flock(file, FlockArg::LockSharedNonblock)?.is_some() {
-                break;
-            }
-            if Instant::now() >= deadline || crate::core::process::is_cancelled() {
-                return Err(io::Error::other("the orphan builder VM is still running"));
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-    }
-    Ok(())
-}
 
 pub(super) struct Boot {
     kernel: PathBuf,
@@ -163,6 +106,7 @@ impl Vm {
             disks: &disks,
             console: &state.join("console"),
             proxy: proxy.map(|proxy| &proxy.0),
+            balloon: false,
         })?;
         let (booted, boot) = oneshot::channel();
         let (failed, failure) = oneshot::channel();
@@ -251,7 +195,7 @@ fn watch(
             Err(RecvTimeoutError::Disconnected) => break Some("VZ's events ended".to_owned()),
         }
     };
-    let stopped = vm.stop();
+    let stopped = vm.stop_clean();
     let Some(detail) = failure else {
         return stopped;
     };
