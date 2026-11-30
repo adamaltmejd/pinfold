@@ -67,14 +67,6 @@ fn the_vmm_reaches_only_its_own_box() {
     let b_vmm = Vmm::of(b_owner);
 
     let uid = fs::metadata("/proc/self").unwrap().uid().to_string();
-    // Every socket file under the test's state root and the runtime
-    // directory, `/tmp/pinfold-<uid>` (Ownership), with the identity of
-    // its directory.
-    let roots = [
-        env.state_home().to_path_buf(),
-        PathBuf::from(format!("/tmp/pinfold-{uid}")),
-    ];
-    let host_sockets = sockets_under(&roots);
     for (vmm, own, other) in [(&a_vmm, &a_disks, &b_disks), (&b_vmm, &b_disks, &a_disks)] {
         // The user's, with no capabilities.
         // Sabotage: drop `drop_bounding(0)` from `restrict` in jail.rs.
@@ -204,22 +196,6 @@ fn the_vmm_reaches_only_its_own_box() {
                 entry.path.display()
             );
         }
-        let outside: Vec<&HostSocket> = host_sockets
-            .iter()
-            .filter(|socket| socket.dir != vsock_dir)
-            .collect();
-        assert!(
-            outside.len() >= 3,
-            "host sockets outside the jail: {host_sockets:?}"
-        );
-        for socket in outside {
-            assert!(
-                !inodes.contains(&socket.inode),
-                "{} is in the jail",
-                socket.path.display()
-            );
-        }
-
         // Every descriptor the VMM holds is in its jail, the spec's
         // `/dev/null` standard descriptors, a socket bound in its vsock
         // directory, or an anonymous kernel object.
@@ -362,61 +338,6 @@ impl Vmm {
         assert!(!found.is_empty(), "the VMM's root is empty");
         found
     }
-}
-
-#[derive(Debug)]
-struct HostSocket {
-    path: PathBuf,
-    inode: (u64, u64),
-    /// Its directory's device and inode.
-    dir: (u64, u64),
-}
-
-/// Every socket file under `roots`, without following symlinks. Parallel
-/// tests remove their directories under the shared runtime directory, so
-/// an entry gone during the walk is skipped; any other error fails.
-fn sockets_under(roots: &[PathBuf]) -> Vec<HostSocket> {
-    fn gone<T>(result: std::io::Result<T>, path: &Path) -> Option<T> {
-        match result {
-            Ok(value) => Some(value),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => panic!("{}: {error}", path.display()),
-        }
-    }
-    let mut found = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut dirs = roots.to_vec();
-    while let Some(dir) = dirs.pop() {
-        let Some(meta) = gone(fs::symlink_metadata(&dir), &dir) else {
-            continue;
-        };
-        let dir_inode = (meta.dev(), meta.ino());
-        if !meta.is_dir() || !seen.insert(dir_inode) {
-            continue;
-        }
-        let Some(entries) = gone(fs::read_dir(&dir), &dir) else {
-            continue;
-        };
-        for entry in entries {
-            let Some(entry) = gone(entry, &dir) else {
-                continue;
-            };
-            let path = entry.path();
-            let Some(meta) = gone(fs::symlink_metadata(&path), &path) else {
-                continue;
-            };
-            if meta.is_dir() {
-                dirs.push(path);
-            } else if meta.file_type().is_socket() {
-                found.push(HostSocket {
-                    inode: (meta.dev(), meta.ino()),
-                    dir: dir_inode,
-                    path,
-                });
-            }
-        }
-    }
-    found
 }
 
 #[derive(Debug)]

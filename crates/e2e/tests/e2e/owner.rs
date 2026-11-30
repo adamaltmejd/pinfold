@@ -61,6 +61,8 @@ fn losing_the_owner_fails_closed() {
     let leftover = up.kill_owner();
 
     // Another state root sees the owner dead and the box unclean.
+    // Sabotage (not run): in core/clean.rs's `owner`, report `alive` true.
+    // The other root then lists the owner alive and the box `running`.
     let listed = other.listed(leftover.run_id());
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!(
@@ -80,6 +82,8 @@ fn losing_the_owner_fails_closed() {
         listed[0]
     );
     // A restart of the name is refused until a prune.
+    // Sabotage (not run): in core/box.rs, skip the `NameInUse` refusal for
+    // an existing ownership record. The restart then comes ready.
     match env.start(&spec) {
         Ok(up) => panic!("came ready over an unclean claim: {}", up.ready()),
         Err(line) => assert_eq!(

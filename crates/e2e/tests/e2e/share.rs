@@ -201,6 +201,9 @@ fn read_only_folder(env: &TestEnv, project: &Project) {
 
 /// In a running share, an outward symlink and paths outside it reach no
 /// host file; shared edits and a box commit land on the host's branch.
+// Sabotage (not run): in core/runtime/vz/mod.rs, pass the share source's
+// parent as the `VZSharedDirectory` URL. `../outside/secret` is then
+// readable and its line reads `0 secret`, not `2`.
 #[cfg(target_os = "macos")]
 fn share_reaches_only_its_folder(env: &TestEnv, project: &Project) {
     let outside = env.root().join("outside");

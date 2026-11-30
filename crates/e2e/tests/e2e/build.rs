@@ -82,6 +82,10 @@ fn image_work_stays_in_its_own_vm() {
         (log, results(&env, &name))
     };
 
+    // Sabotage (not run): in core/image/preparation/vz.rs (macOS) or
+    // firecracker.rs (Linux), add a network device to the builder VM's
+    // configuration. The direct connection then succeeds and `no_route`
+    // fails.
     // The RUN step has no route of its own: bash exits 1,
     // not timeout's 124, with the kernel's ENETUNREACH text. Through the
     // proxy GitHub answers its plain HTTP redirect, and example.com gets

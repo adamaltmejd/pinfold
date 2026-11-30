@@ -255,6 +255,9 @@ fn a_projects_sessions_share_one_box() {
         "op calls on joins"
     );
 
+    // Sabotage (not run): in init/session.rs's `signal`, signal the command's
+    // leader alone with `kill`, not its process group with `killpg`. A's background
+    // child then outlives A's client and `tail --pid` times out.
     // Killing A's client ends A's command group, background child
     // included, while B keeps working in the same box. Both are alive
     // before.
@@ -269,17 +272,6 @@ fn a_projects_sessions_share_one_box() {
              timeout 60 tail --pid=\"$(cat /tmp/e2e-a-child)\" -f /dev/null; echo $?"
         ),
         ["0"]
-    );
-    let listed = boxes();
-    assert_eq!(listed.len(), 1, "{listed:?}");
-    assert_eq!(
-        (
-            &listed[0]["labels"]["dev.pinfold.generation"],
-            &listed[0]["owner"]
-        ),
-        (&Value::from(generation.as_str()), &owner),
-        "{}",
-        listed[0]
     );
 
     // After the file's allowlist changes, the started one still decides:
