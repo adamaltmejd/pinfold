@@ -224,7 +224,9 @@ impl Vm {
         &self.events
     }
 
-    /// Stop the VM through VZ and wait for its stopped state.
+    /// Stop the VM through VZ and wait for its stopped state. A guest
+    /// restart or an unrequested stop not yet taken from [`Vm::events`],
+    /// and VZ's error state, fail it.
     pub(crate) fn stop(self) -> io::Result<()> {
         let (machine, sender) = (Arc::clone(&self.machine), self.sender.clone());
         self.queue.exec_async(move || {
@@ -232,10 +234,7 @@ impl Vm {
             let vm = &guard.0.as_ref().expect("the VM is built").vm;
             // SAFETY: on the VM's queue.
             unsafe {
-                if matches!(
-                    vm.state(),
-                    VZVirtualMachineState::Stopped | VZVirtualMachineState::Error
-                ) {
+                if vm.state() == VZVirtualMachineState::Stopped {
                     let _ = sender.send(Event::StopDone(Ok(())));
                 } else if vm.canStop() {
                     let done = sender.clone();
@@ -257,16 +256,28 @@ impl Vm {
             }
         });
         let deadline = Instant::now() + STOP_TIMEOUT;
+        let mut unexpected = None;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             match self.events.recv_timeout(remaining) {
                 Ok(Event::StopDone(Ok(()))) => break,
                 Ok(Event::StopDone(Err(error))) => {
-                    return Err(io::Error::other(format!("VZ stop: {error}")));
+                    return Err(io::Error::other(
+                        unexpected.unwrap_or(format!("VZ stop: {error}")),
+                    ));
                 }
-                Ok(_) => {}
+                Ok(Event::Boot(_)) => {
+                    unexpected.get_or_insert_with(|| "the guest restarted".to_owned());
+                }
+                Ok(Event::Stopped(detail)) => {
+                    unexpected.get_or_insert(detail);
+                }
+                Ok(Event::Started(_)) => {}
                 Err(_) => return Err(io::Error::other("VZ stop timed out")),
             }
+        }
+        if let Some(detail) = unexpected {
+            return Err(io::Error::other(detail));
         }
         let mut state = None;
         let machine = &self.machine;
@@ -276,7 +287,7 @@ impl Vm {
             state = Some(unsafe { guard.0.as_ref().expect("the VM is built").vm.state() });
         });
         match state.expect("the queue ran") {
-            VZVirtualMachineState::Stopped | VZVirtualMachineState::Error => Ok(()),
+            VZVirtualMachineState::Stopped => Ok(()),
             other => Err(io::Error::other(format!(
                 "VZ reports the VM in state {} after its stop",
                 other.0

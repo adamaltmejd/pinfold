@@ -72,6 +72,8 @@ pub(super) const PROXY_PORT: u32 = 3128;
 const HOST_CID: u32 = libc::VMADDR_CID_HOST;
 /// The work cgroup's pids cap.
 const PIDS_MAX: u32 = 2048;
+/// The most of the formatter's mkfs stderr its FAILED frame carries.
+const FORMAT_STDERR_BYTES: usize = 64 * 1024;
 const WORK: &str = "/sys/fs/cgroup/work";
 
 pub const READY: u8 = b'R';
@@ -183,19 +185,24 @@ pub fn format() -> ! {
             options.push(fields.os()?);
         }
         fields.end()?;
-        let output = Command::new("/usr/sbin/mkfs.ext4")
+        image_job_capabilities()?;
+        let mut mkfs = Command::new("/usr/sbin/mkfs.ext4")
             .args(options)
             .arg(device)
             .stdin(Stdio::null())
-            .output()?;
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let stderr = stderr_tail(mkfs.stderr.take().expect("stderr is piped"));
+        let status = mkfs.wait()?;
         nix::unistd::sync();
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(io::Error::other(format!(
-                "mkfs.ext4: {}: {}",
-                output.status,
-                stderr.trim()
-            )));
+        if !status.success() {
+            // Lossy decoding can grow the bytes; bound the text too.
+            let text = String::from_utf8_lossy(&stderr?).into_owned();
+            let text = text.trim();
+            let text =
+                &text[text.ceil_char_boundary(text.len().saturating_sub(FORMAT_STDERR_BYTES))..];
+            return Err(io::Error::other(format!("mkfs.ext4: {status}: {text}")));
         }
         Ok(())
     });
@@ -205,6 +212,23 @@ pub fn format() -> ! {
     };
     loop {
         nix::unistd::pause();
+    }
+}
+
+/// The last [`FORMAT_STDERR_BYTES`] of a tool's stderr, bounded while
+/// reading.
+fn stderr_tail(mut stderr: impl Read) -> io::Result<Vec<u8>> {
+    let mut tail = Vec::new();
+    let mut chunk = [0; 8192];
+    loop {
+        let read = match stderr.read(&mut chunk) {
+            Ok(0) => return Ok(tail),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        tail.extend_from_slice(&chunk[..read]);
+        tail.drain(..tail.len().saturating_sub(FORMAT_STDERR_BYTES));
     }
 }
 
@@ -665,6 +689,17 @@ fn loopback_up() -> io::Result<()> {
 }
 
 const CAP_SYS_ADMIN: u32 = 21;
+/// An image job's capability bound (Image preparation).
+const IMAGE_JOB_CAPABILITIES: u64 = 0xa82425fb;
+
+/// Limit this process to an image job's capabilities, with `no_new_privs`.
+/// The role keeps mount privileges; agent work uses the empty bound.
+pub(super) fn image_job_capabilities() -> io::Result<()> {
+    drop_bounding(IMAGE_JOB_CAPABILITIES)?;
+    clear_ambient()?;
+    nix::sys::prctl::set_no_new_privs()?;
+    capset(IMAGE_JOB_CAPABILITIES)
+}
 
 /// Drop every capability outside the `keep` mask from the bounding set. Needs
 /// `CAP_SETPCAP`, so it comes before [`set_capabilities`]. Only system
@@ -706,7 +741,7 @@ pub(crate) fn set_capabilities(keep: Option<u32>) -> io::Result<()> {
     capset(keep.map_or(0, |capability| 1_u64 << capability))
 }
 
-pub(super) fn clear_ambient() -> io::Result<()> {
+fn clear_ambient() -> io::Result<()> {
     // Safety: prctl with integer arguments, as unsigned longs.
     if unsafe {
         libc::prctl(
@@ -725,7 +760,7 @@ pub(super) fn clear_ambient() -> io::Result<()> {
 
 /// Set effective and permitted capabilities to `keep`, with no inheritable
 /// capabilities. Only system calls, like [`drop_bounding`].
-pub(super) fn capset(keep: u64) -> io::Result<()> {
+fn capset(keep: u64) -> io::Result<()> {
     #[repr(C)]
     struct Header {
         version: u32,

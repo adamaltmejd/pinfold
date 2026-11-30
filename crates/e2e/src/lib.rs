@@ -63,9 +63,9 @@ pub fn pinfold() -> &'static Path {
             .expect("cargo build reported the pinfold executable");
         // VZ needs the entitlement, and Cargo links unsigned.
         if cfg!(target_os = "macos") {
-            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/sign-dev.sh");
+            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/sign.sh");
             let output = run(Command::new(script).arg(&binary), COMMAND);
-            assert_eq!(output.code, 0, "sign-dev.sh: {}", output.stderr);
+            assert_eq!(output.code, 0, "sign.sh: {}", output.stderr);
         }
         binary
     })

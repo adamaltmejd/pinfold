@@ -18,7 +18,7 @@ use crate::init::{BOOT, CLEAN, FORMAT};
 
 const COMMAND_LINE: &str = "console=hvc0 reboot=k panic=1 -- init format";
 const MEMORY_MIB: u64 = 256;
-/// The whole job's deadline, from boot to VZ's stopped state.
+/// The job's deadline, from the VM's start to VZ's stopped state.
 const DEADLINE: Duration = Duration::from_secs(120);
 /// How often the owner looks at cancellation while it waits.
 const POLL: Duration = Duration::from_millis(50);
@@ -31,7 +31,6 @@ pub(crate) fn format(
     options: &[impl AsRef<str>],
     cancel: Option<&AtomicBool>,
 ) -> io::Result<()> {
-    let deadline = Instant::now() + DEADLINE;
     let kernel = artifacts::vmm(cancel)?.kernel;
     let root = artifacts::builder(cancel)?;
     let initramfs = artifacts::initramfs()?;
@@ -46,6 +45,7 @@ pub(crate) fn format(
             writable: true,
         },
     ];
+    let deadline = Instant::now() + DEADLINE;
     let result = Vm::start(&Config {
         kernel: &kernel,
         initramfs: &initramfs,
