@@ -28,7 +28,7 @@ use crate::core::plan::{Plan, Values};
 use crate::core::runtime::boot::{self, Boot, Drives};
 use crate::core::runtime::sockets::Sockets;
 use crate::core::runtime::vsock::{self, Dial};
-use crate::core::runtime::{Runtime, create_disk_image, disk_mkfs_options, running, tmp_image};
+use crate::core::runtime::{Runtime, running, tmp_image};
 use crate::core::{artifacts, pipe, proxy};
 use crate::init::exec_wire::{FrameReader, read_frame, write_frame};
 use crate::init::{CONTROL_PORT, EXEC_PORT, HEARTBEAT};
@@ -103,12 +103,6 @@ impl Runtime for Vz {
             return Err(io::Error::other("a VM still holds the box's images"));
         }
         Ok(())
-    }
-
-    fn create_disk(&self, name: &str, bytes: u64) -> io::Result<()> {
-        create_disk_image(name, bytes, |path| {
-            formatter::format(path, &disk_mkfs_options(), None, None)
-        })
     }
 
     fn describe(&self) -> &'static str {
@@ -468,18 +462,12 @@ impl Box {
         Ok(())
     }
 
-    /// Stop a start that ended before ready, as [`Box::down`].
-    pub async fn abort(mut self, name: &str) -> (io::Result<bool>, io::Result<String>) {
-        let clean = self.down(name).await;
-        (clean, self.wait().await)
-    }
-
     /// Unmount the box's disks through PID 1, end the broker's relays,
     /// then stop the VM through VZ. True when the guest synced and
     /// unmounted them. An error leaves the VM's state unconfirmed, so the
     /// caller keeps the claim. The watcher classifies an end until the
     /// stop: the memory stream outlives the unmount.
-    pub async fn down(&mut self, _name: &str) -> io::Result<bool> {
+    pub async fn down(&mut self) -> io::Result<bool> {
         let worker = self.cancel_boot().await;
         let clean = if self.ended.borrow().is_some() {
             false

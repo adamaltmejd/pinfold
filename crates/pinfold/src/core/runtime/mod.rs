@@ -25,7 +25,6 @@ use std::time::{Duration, Instant};
 
 use nix::fcntl::FlockArg;
 
-use crate::core::disk::{Directory, Fill, Seeding};
 use crate::core::ownership;
 use crate::core::plan::{Env, Plan, Values};
 use crate::core::proxy::{NO_PROXY, PROXY_URL};
@@ -40,61 +39,17 @@ pub fn runtime() -> &'static dyn Runtime {
 }
 
 /// What `box up` holds for its box: the VM it runs itself on Linux, the
-/// VM it drives through VZ on macOS. Each has `ready`, `wait`, `down` and
-/// `abort`.
+/// VM it drives through VZ on macOS. Each has `up`, `ready`, `wait` and
+/// `down`.
 #[cfg(target_os = "linux")]
 pub use firecracker::{Prepared, Proxy, Vm as Child, prepare, proxy};
 #[cfg(target_os = "macos")]
 pub use vz::boxes::{Box as Child, Prepared, Proxy, prepare, proxy};
 
-/// Start the box: boot applies initial fills before generated mounts and
-/// seeds before ready.
-#[allow(clippy::too_many_arguments)]
-pub fn start(
-    prepared: Prepared,
-    plan: &Plan,
-    values: &Values,
-    proxy: Option<&Proxy>,
-    fills: &[Fill],
-    seeding: Option<&Seeding>,
-    directories: &[Directory],
-) -> io::Result<Child> {
-    Child::up(prepared, plan, values, proxy, fills, seeding, directories)
-}
-
-/// Turn a failed spawn into pinfold's message. A missing binary is named as
-/// missing; any other failure names the program and keeps the OS text.
-#[cfg(target_os = "linux")]
-pub(crate) fn spawn_error(program: &str, error: io::Error) -> io::Error {
-    if error.kind() == io::ErrorKind::NotFound {
-        io::Error::new(
-            error.kind(),
-            format!("{program} is not installed or not on PATH"),
-        )
-    } else {
-        io::Error::new(error.kind(), format!("{program}: {error}"))
-    }
-}
-
-/// Run `argv` with stdin closed and return its stdout. A failed run's error
-/// names the command and carries its stderr; a failed spawn keeps its kind.
-#[cfg(target_os = "linux")]
-pub(crate) fn output(argv: &[&str]) -> io::Result<Vec<u8>> {
-    use crate::core::process::CommandGuard;
-    let (program, arguments) = argv.split_first().expect("argv is never empty");
-    let output = std::process::Command::new(program)
-        .args(arguments)
-        .stdin(std::process::Stdio::null())
-        .output_guarded()
-        .map_err(|error| spawn_error(program, error))?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!(
-            "{}: {}",
-            argv.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    Ok(output.stdout)
+/// An exit code, or `128+n` for signal `n`, as an exit status: a SIGKILLed
+/// VMM's is 137.
+pub(crate) fn exit_status(code: i32) -> ExitStatus {
+    <ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw((code & 0xff) << 8)
 }
 
 /// One box, from its claim.
@@ -259,12 +214,36 @@ pub trait Runtime: Sync {
     /// creates any state.
     fn preflight(&self) -> io::Result<()>;
 
-    /// Refuse, without waiting, while a VM of the claim `name` holds its
-    /// images: its claim is then not retired.
+    /// Refuse while a VM of the claim `name` holds its images, after the
+    /// wait a dead owner's VM gets (Lifecycle): its claim is then not
+    /// retired.
     fn down(&self, name: &str) -> io::Result<()>;
 
-    /// Create an empty disk of `bytes`.
-    fn create_disk(&self, name: &str, bytes: u64) -> io::Result<()>;
+    /// Create an empty disk of `bytes`: a new sparse image, mode 0600,
+    /// formatted with its root the user's. The image is closed before it
+    /// is formatted, and removed if that fails: a formatter VM that still
+    /// holds it keeps writing an unlinked file.
+    fn create_disk(&self, name: &str, bytes: u64) -> io::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = disk_path(name)?;
+        std::fs::create_dir_all(path.parent().expect("a disk path has a directory"))?;
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)?
+            .set_len(bytes)
+            .and_then(|()| {
+                #[cfg(target_os = "linux")]
+                return firecracker::vm::format(&path, &disk_mkfs_options(), None);
+                #[cfg(target_os = "macos")]
+                return vz::formatter::format(&path, &disk_mkfs_options(), None, None);
+            });
+        if made.is_err() {
+            let _ = std::fs::remove_file(&path);
+        }
+        made
+    }
 
     /// The runtime's name and the isolation it gives each box, for `doctor`.
     fn describe(&self) -> &'static str;
@@ -297,8 +276,7 @@ pub trait Runtime: Sync {
         argv: &[String],
     ) -> io::Result<ExitStatus> {
         let sockets = sockets::Sockets::open(&record(name)?.generation)?;
-        let code = vsock::exec(&sockets, context, argv)?;
-        Ok(<ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw((code & 0xff) << 8))
+        vsock::exec(&sockets, context, argv).map(exit_status)
     }
 
     /// `box exec` of this executable, for a caller that pipes its stdio.
@@ -442,30 +420,6 @@ fn list_disk_images() -> io::Result<Vec<DiskInfo>> {
         });
     }
     Ok(disks)
-}
-
-/// A new sparse image of `bytes`, mode 0600, that `format` makes ext4. The
-/// image is closed before `format` runs, and removed if it fails: a
-/// formatter VM that still holds it keeps writing an unlinked file.
-fn create_disk_image(
-    name: &str,
-    bytes: u64,
-    format: impl FnOnce(&Path) -> io::Result<()>,
-) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let path = disk_path(name)?;
-    std::fs::create_dir_all(path.parent().expect("a disk path has a directory"))?;
-    let made = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)?
-        .set_len(bytes)
-        .and_then(|()| format(&path));
-    if made.is_err() {
-        let _ = std::fs::remove_file(&path);
-    }
-    made
 }
 
 /// The box's environment in order, a later entry winning: the spec's, a
