@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -13,7 +13,7 @@ use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, openat};
 use nix::sys::stat::{Mode, fchmod, fstatat, mkdirat};
 use nix::unistd::symlinkat;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::r#box::{Box, Shutdown, Signals, UpError};
 use super::plan::{Disk, Plan};
@@ -62,7 +62,6 @@ pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i3
         let args = ["/proc/self/exe".to_string(), "init".to_string(), "send".to_string(), "/export".to_string()];
         let mut command = runtime::runtime().exec_command(&plan.name, &args)?;
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut active_file = None;
         let spawned = {
             let _guard = crate::core::process::fork_guard();
             tokio::process::Command::from(command).kill_on_drop(true).spawn()
@@ -72,7 +71,7 @@ pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i3
             Ok(mut child) => {
                 let mut output = child.stdout.take().expect("piped export stdout");
                 let transfer = async {
-                    receive(&staging.root, &mut output, &mut active_file).await?;
+                    receive(&staging.root, &mut output).await?;
                     if !child.wait().await?.success() {
                         return Err(io::Error::other("failed: disk export helper failed"));
                     }
@@ -92,9 +91,6 @@ pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i3
             }
         };
         let down = box_.down(Some(Shutdown::Signal.terminal())).await;
-        // A cancelled async file operation can leave a blocking-pool write in
-        // flight. Reclaim and close it before removing staging or publishing.
-        if let Some(file) = active_file.take() { drop(file.into_std().await); }
         if copied.is_err() && let Err(error) = &down {
             eprintln!("pinfold disk export: teardown failed: {error}");
         }
@@ -251,11 +247,7 @@ async fn bytes(input: &mut (impl AsyncRead + Unpin), length: usize) -> io::Resul
     Ok(bytes)
 }
 
-async fn receive(
-    root: &File,
-    input: &mut (impl AsyncRead + Unpin),
-    active_file: &mut Option<tokio::fs::File>,
-) -> io::Result<()> {
+async fn receive(root: &File, input: &mut (impl AsyncRead + Unpin)) -> io::Result<()> {
     let mut seen = BTreeSet::new();
     let mut directories = BTreeSet::new();
     let (mut metadata, mut content) = (0u64, 0u64);
@@ -329,31 +321,18 @@ async fn receive(
                     | OFlag::O_EXCL
                     | OFlag::O_NOFOLLOW
                     | OFlag::O_CLOEXEC;
-                let file = File::from(openat(&parent, name.as_c_str(), flags, mode)?);
+                let mut file = File::from(openat(&parent, name.as_c_str(), flags, mode)?);
                 fchmod(&file, mode)?;
-                *active_file = Some(tokio::fs::File::from_std(file));
+                // Local writes block the transfer briefly; publication
+                // promises atomic visibility, not durability, so no sync.
                 let mut remaining = size;
                 let mut buffer = [0; 16384];
                 while remaining > 0 {
                     let length = remaining.min(buffer.len() as u64) as usize;
                     input.read_exact(&mut buffer[..length]).await?;
-                    active_file
-                        .as_mut()
-                        .expect("active export file")
-                        .write_all(&buffer[..length])
-                        .await?;
+                    file.write_all(&buffer[..length])?;
                     remaining -= length as u64;
                 }
-                let file = active_file.as_mut().expect("active export file");
-                file.flush().await?;
-                file.sync_all().await?;
-                drop(
-                    active_file
-                        .take()
-                        .expect("active export file")
-                        .into_std()
-                        .await,
-                );
             }
         }
     }
