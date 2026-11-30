@@ -483,19 +483,26 @@ impl Box {
             stop = claim.stop_requested() => match stop { Ok(()) => Err(Stop::Control), Err(error) => Err(Stop::Failed(error)) },
             started = starting => started,
         };
-        let started = started.and_then(|result| {
-            // The watcher may already have classified the start as failed.
-            if let Some(child) = progress.child.as_mut()
-                && child.exited()?
-            {
-                return Err(Stop::NotReady("box exited before ready".to_string()));
+        let started = match started {
+            Ok(result) => {
+                async {
+                    // The final admission: the runtime confirms the VM runs now.
+                    if let Some(child) = progress.child.as_mut()
+                        && child.exited_now().await.map_err(Stop::Failed)?
+                    {
+                        return Err(Stop::NotReady("box exited before ready".to_string()));
+                    }
+                    // A new disk holds its `from` now, so it stays even if ready
+                    // fails; a start that ended before this leaves it unfilled.
+                    disk::filled(runtime, &progress.claimed.created).map_err(Stop::Failed)?;
+                    progress.claimed.created.clear();
+                    claim.ready().map_err(Stop::Failed)?;
+                    Ok(result)
+                }
+                .await
             }
-            claim.ready().map_err(Stop::Failed)?;
-            // Only a committed ready fills a new disk: a failed start's stays
-            // unfilled, so a retry fills it again.
-            disk::filled(runtime, &progress.claimed.created).map_err(Stop::Failed)?;
-            Ok(result)
-        });
+            Err(stop) => Err(stop),
+        };
         let (labels, egress_log) = match started {
             Ok(started) => started,
             Err(stop) => {

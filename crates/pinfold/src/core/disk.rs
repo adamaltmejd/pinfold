@@ -1,7 +1,7 @@
 //! Disks: named images that outlive boxes. Attachments are recorded under
 //! each box's claim; a writable attachment marks the disk unclean until
 //! `down` confirms it. A disk pinfold creates is marked unfilled until its
-//! box comes ready; an unfilled disk counts as absent.
+//! box is admitted; an unfilled disk counts as absent.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -377,7 +377,7 @@ fn record_attachments(
 
 /// Written before a writable attachment; only a confirmed `down` removes it.
 const UNCLEAN: &str = "unclean";
-/// Written before pinfold creates a disk; removed once its box is ready.
+/// Written before pinfold creates a disk; removed once its box is admitted.
 const UNFILLED: &str = "unfilled";
 
 fn marker(name: &str, kind: &str) -> io::Result<PathBuf> {
@@ -410,8 +410,8 @@ fn unmark(name: &str, kind: &str) -> io::Result<()> {
     crate::core::absent_ok(fs::remove_file(marker(name, kind)?))
 }
 
-/// Once the box is ready, its new disks hold their `from`, synced in the
-/// guest. Each is made durable before its mark goes, and the removal is
+/// Once the box is admitted, its new disks hold their `from`, synced in
+/// the guest. Each is made durable before its mark goes, and the removal is
 /// durable too: a mark that came back after a crash would have the next
 /// `up` replace a disk that holds work.
 pub fn filled(runtime: &dyn Runtime, created: &[Disk]) -> io::Result<()> {

@@ -254,7 +254,8 @@ pub fn prepare(
     })
 }
 
-/// The guest's listeners, reached through VZ.
+/// The guest's listeners, reached through VZ. The owner's own
+/// connections are held for the VM's life.
 struct Guest(Connector);
 
 impl Dial for Guest {
@@ -265,9 +266,10 @@ impl Dial for Guest {
         cancel: Option<&AtomicBool>,
         operation: &str,
     ) -> io::Result<UnixStream> {
-        let stream = self.0.connect(port, || {
+        let (stream, held) = self.0.connect(port, || {
             pipe::remaining(deadline, cancel, operation).map(drop)
         })?;
+        held.keep();
         stream.set_nonblocking(true)?;
         Ok(stream)
     }
@@ -275,9 +277,11 @@ impl Dial for Guest {
 
 /// What the owner asks of the watcher.
 enum Request {
-    /// The memory stream, once ready. The answer comes once the stream
-    /// stood with no VZ event pending, or after the VM's end.
-    Heartbeat(UnixStream, oneshot::Sender<()>),
+    /// The memory stream, once ready.
+    Heartbeat(UnixStream),
+    /// Answer once the memory stream stood with no VZ event pending, or
+    /// after the VM's end.
+    Check(oneshot::Sender<()>),
     /// Stop the VM, unless it already ended, and answer once VZ reports it
     /// stopped.
     Stop(oneshot::Sender<io::Result<()>>),
@@ -396,12 +400,10 @@ impl Box {
         let stream = joined
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
-        let (checked, check) = oneshot::channel();
         self.requests
-            .send(Request::Heartbeat(stream, checked))
+            .send(Request::Heartbeat(stream))
             .map_err(|_| "the box's watcher ended".to_string())?;
-        let _ = check.await;
-        if let Some(detail) = self.ended.borrow().clone() {
+        if let Some(detail) = self.check().await {
             return Err(format!("box exited before ready: {detail}"));
         }
         self.connector.close_boot();
@@ -410,6 +412,28 @@ impl Box {
 
     pub fn exited(&mut self) -> io::Result<bool> {
         Ok(self.ended.borrow().is_some())
+    }
+
+    /// Whether the VM ended, asked of the watcher now: the final
+    /// admission's check.
+    pub async fn exited_now(&mut self) -> io::Result<bool> {
+        Ok(self.check().await.is_some())
+    }
+
+    /// The `exited` detail once the watcher drained VZ's pending events
+    /// and beat the memory stream, or `None` while the VM runs.
+    async fn check(&self) -> Option<String> {
+        let gone = || Some("the box's watcher ended".to_string());
+        let (answer, answered) = oneshot::channel();
+        if self.requests.send(Request::Check(answer)).is_err() {
+            return gone();
+        }
+        let answered = answered.await;
+        let ended = self.ended.borrow().clone();
+        match answered {
+            Ok(()) => ended,
+            Err(_) => ended.or_else(gone),
+        }
     }
 
     /// Wait until the VM ends on its own or is stopped: the `exited`
@@ -537,10 +561,8 @@ fn watch_vm(
             Err(mpsc::TryRecvError::Disconnected) => Some(Request::Stop(oneshot::channel().0)),
         };
         match request {
-            Some(Request::Heartbeat(stream, answer)) => {
-                heartbeat = Some(stream);
-                checked = Some(answer);
-            }
+            Some(Request::Heartbeat(stream)) => heartbeat = Some(stream),
+            Some(Request::Check(answer)) => checked = Some(answer),
             Some(Request::Stop(answer)) => {
                 let result = match (vm.take(), stopped.take()) {
                     (Some(vm), _) => vm.stop().map(drop),
@@ -558,8 +580,8 @@ fn watch_vm(
             thread::sleep(HEARTBEAT_INTERVAL);
             continue;
         };
-        // A readiness check drains VZ's pending events, beating the stream
-        // after each, before it answers.
+        // A check drains VZ's pending events, beating the stream after
+        // each, before it answers.
         let wait = match checked {
             Some(_) => Duration::ZERO,
             None => HEARTBEAT_INTERVAL,
@@ -707,7 +729,10 @@ fn broker_client(
     if line != format!("CONNECT {EXEC_PORT}").as_bytes() {
         return Err(io::Error::other("the broker serves only exec"));
     }
-    let guest = Guest(connector.clone()).dial(EXEC_PORT, deadline, Some(stop), "box broker")?;
+    // Released when the relay ends: VZ holds the connection until then.
+    let (guest, _held) = connector.connect(EXEC_PORT, || {
+        pipe::remaining(deadline, Some(stop), "box broker").map(drop)
+    })?;
     let set_up = (|| {
         sockets
             .lock()
@@ -724,11 +749,7 @@ fn broker_client(
         client.set_nonblocking(false)?;
         guest.set_nonblocking(false)
     })();
-    if let Err(error) = set_up {
-        // The owner holds the VZ connection: only this ends the guest's.
-        let _ = guest.shutdown(Shutdown::Both);
-        return Err(error);
-    }
+    set_up?;
     relay(&client, &guest);
     Ok(())
 }
@@ -736,8 +757,8 @@ fn broker_client(
 /// Copy each way until the client or the guest ends, then close both. A
 /// client that departs, killed or not, reaches the guest as a hangup on the
 /// exec connection (Process supervision); the host never half-closes one
-/// (Transport). The owner holds the VZ connection, so only this shutdown
-/// ends it before the guest does. A failed write to the guest leaves the
+/// (Transport). The broker holds the VZ connection until the relay ends,
+/// so only this shutdown ends it before the guest does. A failed write to the guest leaves the
 /// guest's side to the other copy, which first relays what the guest sent
 /// before it ended: its EXIT among it. A client's hangup is watched apart
 /// from the copies: the copy up may block on a guest that stopped reading.

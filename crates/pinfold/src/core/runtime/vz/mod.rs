@@ -12,6 +12,8 @@ pub(crate) mod formatter;
 pub(crate) mod initramfs;
 pub(crate) mod tar;
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::io;
 use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixStream;
@@ -121,28 +123,48 @@ struct Machine {
     _boot: Retained<BootListener>,
     _proxy: Option<(Retained<VZVirtioSocketListener>, Retained<ProxyListener>)>,
     _delegate: Retained<Delegate>,
-    /// The connections the owner opened that are still open. Releasing a
-    /// connection shuts its socket down, every duplicate's included.
-    connections: std::cell::RefCell<Vec<Retained<VZVirtioSocketConnection>>>,
+    /// The connections the owner opened, each until its [`Held`] drops.
+    /// Releasing a connection shuts its socket down, every duplicate's
+    /// included.
+    connections: RefCell<HashMap<u64, Retained<VZVirtioSocketConnection>>>,
+    next: Cell<u64>,
 }
 
 impl Machine {
-    /// Hold `connection` until VZ's side of it hangs up, and release the
-    /// ones that did.
-    fn hold(&self, connection: &VZVirtioSocketConnection) {
-        let mut connections = self.connections.borrow_mut();
-        connections.retain(|held| {
-            let mut fd = [nix::libc::pollfd {
-                // SAFETY: the connection's open socket.
-                fd: unsafe { held.fileDescriptor() },
-                events: 0,
-                revents: 0,
-            }];
-            // SAFETY: one valid pollfd.
-            let polled = unsafe { nix::libc::poll(fd.as_mut_ptr(), 1, 0) };
-            polled == 0
+    fn hold(&self, connection: &VZVirtioSocketConnection) -> u64 {
+        let key = self.next.get();
+        self.next.set(key + 1);
+        self.connections
+            .borrow_mut()
+            .insert(key, connection.retain());
+        key
+    }
+}
+
+/// A guest connection's VZ side, released when this drops.
+pub(crate) struct Held {
+    connector: Connector,
+    key: Option<u64>,
+}
+
+impl Held {
+    /// Hold the connection for the VM's life: the owner's own few.
+    pub(crate) fn keep(mut self) {
+        self.key = None;
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let Some(key) = self.key else { return };
+        let machine = Arc::clone(&self.connector.machine);
+        // Async: the last holder may drop this on the VM's queue.
+        self.connector.queue.exec_async(move || {
+            let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(machine) = guard.0.as_ref() {
+                machine.connections.borrow_mut().remove(&key);
+            }
         });
-        connections.push(connection.retain());
     }
 }
 
@@ -303,13 +325,16 @@ impl Vm {
     }
 
     /// Connect to the guest's listener on `port`, while `check`, the
-    /// caller's deadline and cancellation, passes.
+    /// caller's deadline and cancellation, passes. VZ holds the connection
+    /// for the VM's life.
     pub(crate) fn connect(
         &self,
         port: u32,
         check: impl Fn() -> io::Result<()>,
     ) -> io::Result<UnixStream> {
-        self.connector.connect(port, check)
+        let (stream, held) = self.connector.connect(port, check)?;
+        held.keep();
+        Ok(stream)
     }
 
     pub(crate) fn connector(&self) -> Connector {
@@ -413,19 +438,20 @@ impl Vm {
 
 impl Connector {
     /// Connect to the guest's listener on `port`, while `check`, the
-    /// caller's deadline and cancellation, passes.
+    /// caller's deadline and cancellation, passes. The connection stays
+    /// open until its [`Held`] drops.
     pub(crate) fn connect(
         &self,
         port: u32,
         check: impl Fn() -> io::Result<()>,
-    ) -> io::Result<UnixStream> {
+    ) -> io::Result<(UnixStream, Held)> {
         let (sender, connected) = mpsc::channel();
         // Taken when the caller gives up, so a later connection is not
         // held. Only VZ's side holds it strongly: a handler VZ drops
         // uncalled disconnects the caller.
         let answer = Arc::new(Mutex::new(Some(sender)));
         let waiting = Arc::downgrade(&answer);
-        let machine = Arc::clone(&self.machine);
+        let (machine, connector) = (Arc::clone(&self.machine), self.clone());
         self.queue.exec_async(move || {
             let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
             // A broker client may outlive the VM.
@@ -445,16 +471,22 @@ impl Connector {
                         (Some(_), _) if caller.is_none() => return,
                         (Some(connection), _) => {
                             let stream = adopt(connection).ok_or_else(|| "dup failed".to_owned());
-                            if stream.is_ok()
-                                && let Some(machine) = held
-                                    .lock()
-                                    .unwrap_or_else(|error| error.into_inner())
-                                    .0
-                                    .as_ref()
-                            {
-                                machine.hold(connection);
-                            }
-                            stream
+                            let key = held
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .0
+                                .as_ref()
+                                .filter(|_| stream.is_ok())
+                                .map(|machine| machine.hold(connection));
+                            stream.map(|stream| {
+                                (
+                                    stream,
+                                    Held {
+                                        connector: connector.clone(),
+                                        key,
+                                    },
+                                )
+                            })
                         }
                         (None, Some(error)) => Err(described(error)),
                         (None, None) => Err("no connection".to_owned()),
@@ -479,10 +511,8 @@ impl Connector {
                         if let Some(answer) = waiting.upgrade() {
                             answer.lock().unwrap_or_else(|e| e.into_inner()).take();
                         }
-                        // A connection that came first is held: shut it.
-                        if let Ok(Ok(stream)) = connected.try_recv() {
-                            let _ = stream.shutdown(std::net::Shutdown::Both);
-                        }
+                        // A connection that came first is released.
+                        drop(connected.try_recv());
                         return Err(error);
                     }
                 }
@@ -642,7 +672,8 @@ fn build(
             _boot: boot_listener,
             _proxy: proxy,
             _delegate: delegate,
-            connections: std::cell::RefCell::default(),
+            connections: RefCell::default(),
+            next: Cell::default(),
         });
     }
     Ok(())
