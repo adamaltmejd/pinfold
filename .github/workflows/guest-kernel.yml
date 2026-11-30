@@ -103,7 +103,7 @@ jobs:
               exit 1
             fi
           done
-          if release=$(gh release view "$tag" --json isDraft,assets); then
+          if release=$(gh release view "$tag" --json isDraft,assets 2>"$RUNNER_TEMP/view"); then
             # A draft or a failed upload's placeholder needs an operator.
             unfinished=$(printf '%s' "$release" | jq -r \
               'if .isDraft then "the release is a draft" else (.assets[] | select(.state != "uploaded") | .name) end')
@@ -123,6 +123,9 @@ jobs:
               echo "$tag already holds every kernel" >&2
               exit 1
             fi
+          elif ! grep -qx 'release not found' "$RUNNER_TEMP/view"; then
+            cat "$RUNNER_TEMP/view" >&2
+            exit 1
           else
             printf 'Guest kernel %s from Firecracker %s guest configs: vmlinux for Firecracker on x86_64, Image for Virtualization.framework on aarch64.\n\n## Caller changes\n\nNone\n' \
               "$KERNEL" "$firecracker" >"$RUNNER_TEMP/notes"
