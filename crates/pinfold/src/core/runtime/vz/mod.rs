@@ -389,20 +389,10 @@ impl Vm {
         });
     }
 
-    /// [`Vm::stop`], where a guest restart or an unrequested stop fails it.
-    pub(crate) fn stop_clean(self) -> io::Result<()> {
-        match self.stop()? {
-            None => Ok(()),
-            Some(detail) => Err(io::Error::other(detail)),
-        }
-    }
-
     /// Stop the VM through VZ and wait for its stopped state. A VM
-    /// already stopped, and VZ's error state, fail it. A confirmed stop
-    /// returns what came first of a guest restart or an unrequested stop
-    /// not yet taken from [`Vm::events`]. A stop it cannot confirm ends
-    /// the process ([`unconfirmed`]).
-    pub(crate) fn stop(self) -> io::Result<Option<String>> {
+    /// already stopped, and VZ's error state, fail it. A stop it cannot
+    /// confirm ends the process ([`unconfirmed`]).
+    pub(crate) fn stop(self) -> io::Result<()> {
         let (machine, sender) = (Arc::clone(&self.connector.machine), self.sender.clone());
         self.connector.queue.exec_async(move || {
             let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
@@ -433,32 +423,16 @@ impl Vm {
             }
         });
         let deadline = Instant::now() + STOP_TIMEOUT;
-        let mut unexpected = None;
-        let mut note = |event| match event {
-            Event::Boot(_) => {
-                unexpected.get_or_insert_with(|| "the guest restarted".to_owned());
-            }
-            Event::Stopped(detail) => {
-                unexpected.get_or_insert(detail);
-            }
-            Event::Started(_) | Event::StopDone(_) => {}
-        };
         let done = loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             match self.events.recv_timeout(remaining) {
                 Ok(Event::StopDone(result)) => break result,
-                Ok(event) => note(event),
+                Ok(_) => {}
                 Err(_) => unconfirmed("VZ stop timed out"),
             }
         };
-        let state = self.state();
-        // VZ sends every event from the queue, so all that came before the
-        // state check are in the channel now.
-        while let Ok(event) = self.events.try_recv() {
-            note(event);
-        }
-        match (done, state) {
-            (Ok(()), State::Stopped) => Ok(unexpected),
+        match (done, self.state()) {
+            (Ok(()), State::Stopped) => Ok(()),
             (Err(error), State::Stopped | State::Error) => {
                 Err(io::Error::other(format!("VZ stop: {error}")))
             }

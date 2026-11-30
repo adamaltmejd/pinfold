@@ -277,9 +277,6 @@ impl Dial for Guest {
 enum Request {
     /// The memory stream, once ready.
     Heartbeat(UnixStream),
-    /// Answer once the memory stream stood with no VZ event pending, or
-    /// after the VM's end.
-    Check(oneshot::Sender<()>),
     /// Stop the VM, unless it already ended, and answer once VZ reports it
     /// stopped.
     Stop(oneshot::Sender<io::Result<()>>),
@@ -389,8 +386,9 @@ impl Box {
             memory_stream(&guest, &cancel)
         }));
         let joined = tokio::select! {
-            joined = self.handshake.as_mut().expect("retained BOOT worker") => Some(joined),
+            biased;
             _ = self.ended.wait_for(Option::is_some) => None,
+            joined = self.handshake.as_mut().expect("retained BOOT worker") => Some(joined),
         };
         let Some(joined) = joined else {
             let _ = self.cancel_boot().await;
@@ -403,37 +401,12 @@ impl Box {
         self.requests
             .send(Request::Heartbeat(stream))
             .map_err(|_| "the box's watcher ended".to_string())?;
-        if let Some(detail) = self.check().await {
-            return Err(format!("box exited before ready: {detail}"));
-        }
         self.connector.close_boot();
         Ok(())
     }
 
     pub fn exited(&mut self) -> io::Result<bool> {
         Ok(self.ended.borrow().is_some())
-    }
-
-    /// Whether the VM ended, asked of the watcher now: the final
-    /// admission's check.
-    pub async fn exited_now(&mut self) -> io::Result<bool> {
-        Ok(self.check().await.is_some())
-    }
-
-    /// The `exited` detail once the watcher drained VZ's pending events
-    /// and beat the memory stream, or `None` while the VM runs.
-    async fn check(&self) -> Option<String> {
-        let gone = || Some("the box's watcher ended".to_string());
-        let (answer, answered) = oneshot::channel();
-        if self.requests.send(Request::Check(answer)).is_err() {
-            return gone();
-        }
-        let answered = answered.await;
-        let ended = self.ended.borrow().clone();
-        match answered {
-            Ok(()) => ended,
-            Err(_) => ended.or_else(gone),
-        }
     }
 
     /// Wait until the VM ends on its own or is stopped: the `exited`
@@ -546,7 +519,6 @@ fn watch_vm(
     let mut booted = Some(booted);
     let mut heartbeat = None::<(UnixStream, FrameReader)>;
     let mut controller = Controller::new(memory_mib);
-    let mut checked = None::<oneshot::Sender<()>>;
     // The stop's outcome when the watcher stopped the VM itself.
     let mut stopped: Option<io::Result<()>> = None;
     let end = |detail: &str| {
@@ -564,10 +536,9 @@ fn watch_vm(
         };
         match request {
             Some(Request::Heartbeat(stream)) => heartbeat = Some((stream, FrameReader::default())),
-            Some(Request::Check(answer)) => checked = Some(answer),
             Some(Request::Stop(answer)) => {
                 let result = match (vm.take(), stopped.take()) {
-                    (Some(vm), _) => vm.stop().map(drop),
+                    (Some(vm), _) => vm.stop(),
                     (None, Some(result)) => result,
                     (None, None) => Ok(()),
                 };
@@ -578,18 +549,10 @@ fn watch_vm(
             None => {}
         }
         let Some(running) = vm.as_ref() else {
-            checked.take();
             thread::sleep(HEARTBEAT_INTERVAL);
             continue;
         };
-        // A check drains VZ's pending events, beating the stream after
-        // each, before it answers.
-        let wait = match checked {
-            Some(_) => Duration::ZERO,
-            None => HEARTBEAT_INTERVAL,
-        };
-        let mut drained = false;
-        let ending = match running.events().recv_timeout(wait) {
+        let ending = match running.events().recv_timeout(HEARTBEAT_INTERVAL) {
             Ok(Event::Boot(stream)) => match booted.take() {
                 Some(booted) => {
                     let _ = booted.send(stream);
@@ -599,10 +562,7 @@ fn watch_vm(
             },
             Ok(Event::Stopped(_)) => Some(running.state()),
             Ok(_) => None,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                drained = true;
-                None
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => Some(State::Error),
         }
         .or_else(|| {
@@ -618,9 +578,6 @@ fn watch_vm(
             (!standing).then(|| settle(running))
         });
         let Some(state) = ending else {
-            if drained && let Some(answer) = checked.take() {
-                let _ = answer.send(());
-            }
             continue;
         };
         heartbeat = None;
@@ -636,12 +593,12 @@ fn watch_vm(
             }
             State::Running => {
                 end("restarted");
-                stopped = Some(vm.take().expect("a running VM").stop().map(drop));
+                stopped = Some(vm.take().expect("a running VM").stop());
             }
             // Unresolved: stop it, and keep the claim if VZ never confirms.
             State::Other => {
                 end("error");
-                stopped = Some(vm.take().expect("a running VM").stop().map(drop));
+                stopped = Some(vm.take().expect("a running VM").stop());
             }
         }
     }

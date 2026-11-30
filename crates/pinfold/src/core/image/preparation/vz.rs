@@ -196,7 +196,7 @@ fn watch(
             Err(RecvTimeoutError::Disconnected) => break Some("VZ's events ended".to_owned()),
         }
     };
-    let stopped = vm.stop_clean();
+    let stopped = vm.stop();
     let Some(detail) = failure else {
         return stopped;
     };

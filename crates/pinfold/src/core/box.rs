@@ -452,37 +452,8 @@ impl Box {
             stop = claim.stop_requested() => match stop { Ok(()) => Err(Stop::Control), Err(error) => Err(Stop::Failed(error)) },
             started = starting => started,
         };
-        // A new disk holds its `from` now, so it stays even if ready fails;
-        // a start that ended before this leaves it unfilled. Its syncs come
-        // before the final admission, which then sees any exit during them.
-        let started = started.and_then(|result| {
-            disk::filled(runtime, &progress.claimed.created).map_err(Stop::Failed)?;
-            progress.claimed.created.clear();
-            Ok(result)
-        });
-        let started = match started {
-            Ok(result) => {
-                // The final admission: the runtime confirms the VM runs now.
-                let exited = async {
-                    match progress.child.as_mut() {
-                        Some(child) => child.exited_now().await,
-                        None => Ok(false),
-                    }
-                };
-                tokio::select! {
-                    biased;
-                    _ = signals.recv() => Err(Stop::Signal),
-                    _ = cancelled(&mut cancel_start) => Err(Stop::Control),
-                    stop = claim.stop_requested() => match stop { Ok(()) => Err(Stop::Control), Err(error) => Err(Stop::Failed(error)) },
-                    exited = exited => match exited {
-                        Ok(true) => Err(Stop::NotReady("box exited before ready".to_string())),
-                        Ok(false) => claim.ready().map(|()| result).map_err(Stop::Failed),
-                        Err(error) => Err(Stop::Failed(error)),
-                    },
-                }
-            }
-            Err(stop) => Err(stop),
-        };
+        let started =
+            started.and_then(|result| claim.ready().map(|()| result).map_err(Stop::Failed));
         let (labels, egress_log) = match started {
             Ok(started) => started,
             Err(stop) => {
@@ -893,6 +864,10 @@ async fn start(
         _ = audit_failure(&mut progress.proxy, &mut progress.audit_done) => return Err(Stop::Failed(io::Error::other("audit-log: egress logging failed"))),
         ready = child.ready() => ready.map_err(Stop::NotReady)?,
     }
+    // A new disk holds its `from` once the guest is ready, so it stays
+    // even if a later step fails.
+    disk::filled(runtime, &progress.claimed.created).map_err(Stop::Failed)?;
+    progress.claimed.created.clear();
     let actual = runtime.finish_start(&plan.name)?;
     Ok((actual, egress_log))
 }

@@ -69,7 +69,7 @@ pub(crate) fn format(
     })
     .and_then(|vm| {
         let formatted = run(&vm, options, input, deadline, cancel);
-        formatted.and(vm.stop_clean())?;
+        formatted.and(vm.stop())?;
         in_time(deadline)
     })
     .map_err(|error| {
