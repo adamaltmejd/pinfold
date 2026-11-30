@@ -25,31 +25,15 @@ impl Runtime for Firecracker {
         Ok(())
     }
 
-    // An orphan is not our child to reap. Confirm its VMM ended before
-    // removing the files it could still use. A VMM killed with its owner
-    // keeps its image locks until the kernel has torn down its guest memory,
-    // which can take a moment after the owner is gone. One 5 s budget,
-    // started by the first wait, covers every orphan this process meets, so
-    // a maintenance sweep adds at most that much to a command.
+    // An orphan is not our child to reap. A VMM killed with its owner keeps
+    // its image locks until the kernel has torn down its guest memory.
     fn down(&self, name: &str) -> io::Result<()> {
-        static BUDGET: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        let Some(record) = ownership::record(name)? else {
-            return Ok(());
-        };
-        let mut waited = false;
-        while running(&record)? == Some(true) {
-            waited = true;
-            let deadline = *BUDGET
-                .get_or_init(|| std::time::Instant::now() + std::time::Duration::from_secs(5));
-            if crate::core::process::is_cancelled() || std::time::Instant::now() >= deadline {
-                return Err(io::Error::other("the orphan VMM is still running"));
+        match ownership::record(name)? {
+            Some(record) if running(&record)? == Some(true) => {
+                Err(io::Error::other("a VMM still holds the box's images"))
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            _ => Ok(()),
         }
-        if waited && crate::core::process::is_cancelled() {
-            return Err(io::Error::other("cancelled while the orphan VMM ended"));
-        }
-        Ok(())
     }
 
     // `root_owner` gives the new disk's root to the box user.

@@ -8,8 +8,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use e2e::{
-    COMMAND, Client, Project, READER, TestEnv, default_image, first_on_path, hold_maintenance,
-    json_lines, op_calls, run, spawn, stand_in_op, tree,
+    COMMAND, Client, Project, READER, TestEnv, default_image, first_on_path, json_lines, op_calls,
+    run, spawn, stand_in_op, tree,
 };
 use serde_json::Value;
 
@@ -87,7 +87,6 @@ fn a_projects_sessions_share_one_box() {
     )
     .unwrap();
     {
-        let _hold = hold_maintenance();
         let config = tree(env.config_home());
         let fetched = fetch_fresh(&project);
         assert_eq!(fetched.code, 128, "{fetched:?}");

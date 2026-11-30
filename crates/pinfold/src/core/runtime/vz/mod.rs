@@ -41,7 +41,6 @@ use objc2_virtualization::{
 };
 
 use crate::core::proxy::Handoff;
-use crate::core::runtime::Unconfirmed;
 use crate::init::{BOOT_PORT, PROXY_PORT};
 
 /// VZ's limit on a VM's virtio devices, of every kind together. Its
@@ -334,7 +333,7 @@ impl Vm {
                     return Err(io::Error::other(format!("VZ start: {detail}")));
                 }
                 Ok(_) => {}
-                Err(_) => return Err(io::Error::other(Unconfirmed("VZ start timed out".into()))),
+                Err(_) => return Err(io::Error::other("VZ start timed out")),
             }
         }
     }
@@ -401,8 +400,8 @@ impl Vm {
     /// Stop the VM through VZ and wait for its stopped state. A VM
     /// already stopped, and VZ's error state, fail it. A confirmed stop
     /// returns what came first of a guest restart or an unrequested stop
-    /// not yet taken from [`Vm::events`]. A failure after which the VM may
-    /// still run is [`Unconfirmed`].
+    /// not yet taken from [`Vm::events`]. After a failure the VM may still
+    /// run.
     pub(crate) fn stop(self) -> io::Result<Option<String>> {
         let (machine, sender) = (Arc::clone(&self.connector.machine), self.sender.clone());
         self.connector.queue.exec_async(move || {
@@ -449,7 +448,7 @@ impl Vm {
             match self.events.recv_timeout(remaining) {
                 Ok(Event::StopDone(result)) => break result,
                 Ok(event) => note(event),
-                Err(_) => return Err(io::Error::other(Unconfirmed("VZ stop timed out".into()))),
+                Err(_) => return Err(io::Error::other("VZ stop timed out")),
             }
         };
         let state = self.state();
@@ -458,15 +457,11 @@ impl Vm {
         while let Ok(event) = self.events.try_recv() {
             note(event);
         }
-        let failed = match (done, state) {
+        Err(io::Error::other(match (done, state) {
             (Ok(()), State::Stopped) => return Ok(unexpected),
             (Err(error), _) => format!("VZ stop: {error}"),
             (Ok(()), other) => format!("VZ reports the VM in state {other:?} after its stop"),
-        };
-        match state {
-            State::Stopped | State::Error => Err(io::Error::other(failed)),
-            _ => Err(io::Error::other(Unconfirmed(failed))),
-        }
+        }))
     }
 }
 

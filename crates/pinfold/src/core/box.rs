@@ -356,6 +356,13 @@ impl Box {
             None => take_claim(&plan, signals, &mut cancel_start).await?,
         };
         if !prepared_early {
+            if ownership::record(&plan.name)?.is_some() {
+                return Err(refused(
+                    &plan,
+                    RefusalReason::NameInUse,
+                    "the box's last owner ended uncleanly; `pinfold box prune` or `pinfold clean` resolves it".to_string(),
+                ));
+            }
             claim
                 .prepare(&state_dir, false, Vec::new())
                 .map_err(|error| ownership_error(&plan, error))?;
@@ -380,7 +387,7 @@ impl Box {
         let mut control = claim.take_startup_control();
         let disk_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancel = disk_cancel.clone();
-        let (disk_plan, disk_directories) = (plan.clone(), directories.clone());
+        let disk_plan = plan.clone();
         let mut preparing_disks = tokio::task::spawn_blocking(move || {
             let result = crate::core::process::with_cancellation(worker_cancel.clone(), || {
                 disk::claim(
@@ -388,7 +395,6 @@ impl Box {
                     &mut claim,
                     &disk_plan,
                     existing_only,
-                    &disk_directories,
                     &worker_cancel,
                 )
             });
@@ -414,25 +420,16 @@ impl Box {
         let (mut claim, claimed) =
             prepared_disks.map_err(|_| io::Error::other("disk preparation worker failed"))?;
         claim.restore_startup_control(control);
-        // A formatter VM that may still run keeps the claim: dropped, it
-        // leaves its record.
-        let kept = matches!(&claimed, Err(Err(error)) if runtime::unconfirmed(error));
-        if kept {
+        if stopped.is_some() || claimed.is_err() {
+            // A formatter VM that still holds a disk keeps the claim.
             claim.starting();
+            let released = runtime::wait_released(&plan.name);
+            if let Err(error) = claim.finish(released.is_ok()).await {
+                crate::core::process::diagnostic(format_args!("startup cleanup: {error}"));
+            }
         }
         if let Some(stopped) = stopped {
-            let error = match claimed {
-                Ok(claimed) => {
-                    claim.retire()?;
-                    claimed.undo(runtime, &plan.name);
-                    stopped
-                }
-                // A formatter VZ never confirmed stopped is the failure.
-                Err(Err(error)) if kept => error.into(),
-                Err(_) => stopped,
-            };
-            claim.finish(!kept).await?;
-            return Err(error);
+            return Err(stopped);
         }
         let claimed = match claimed {
             Ok(claimed) => claimed,
@@ -518,63 +515,35 @@ impl Box {
                 progress
                     .cancel
                     .store(true, std::sync::atomic::Ordering::Relaxed);
-                // A VM whose start or formatter stop VZ never confirmed may
-                // still run: the claim, state and disks stay for recovery,
-                // and a cancelled worker's such failure is the cleanup's.
-                let failed = matches!(&stop, Stop::Failed(error) if runtime::unconfirmed(error));
-                let mut unconfirmed = None;
-                if let Some(preparing) = progress.preparing.take()
-                    && let Ok(Err(Stop::Failed(error))) = preparing.await
-                    && runtime::unconfirmed(&error)
-                {
-                    unconfirmed = Some(error);
+                if let Some(preparing) = progress.preparing.take() {
+                    let _ = preparing.await;
                 }
-                if let Some(booting) = progress.booting.take() {
-                    match booting.await {
-                        Ok(Ok(child)) => progress.child = Some(child),
-                        Ok(Err(error)) if runtime::unconfirmed(&error) => unconfirmed = Some(error),
-                        _ => {}
-                    }
+                if let Some(booting) = progress.booting.take()
+                    && let Ok(Ok(child)) = booting.await
+                {
+                    progress.child = Some(child);
                 }
                 if let Some(finishing) = progress.finishing.take() {
                     let _ = finishing.await;
                 }
-                let ran = progress.child.is_some();
+                // A start leaves its writable disks unclean. Its claim is
+                // retired only once no VM of it holds an image.
                 let (removed, status) = match progress.child.take() {
                     Some(child) => {
                         let (removed, status) = child.abort(&plan.name).await;
-                        (removed, Some(status))
+                        (removed.map(drop), Some(status))
                     }
-                    None => match unconfirmed {
-                        Some(error) => (Err(error), None),
-                        None if failed => (Err(io::Error::other("unconfirmed")), None),
-                        None => (runtime.down(&plan.name).map(|()| false), None),
-                    },
+                    None => (runtime::wait_released(&plan.name), None),
                 };
                 let workers = stop_proxy(&mut progress.proxy);
-                let removed = removed
-                    .and_then(|synced| workers.map(|()| synced))
-                    .and_then(|synced| claim.retire().map(|()| synced));
-                if let Ok(synced) = removed {
-                    // Only a stop pinfold asked of a running box synced its
-                    // disks; a box that failed readiness ended, or may have,
-                    // on its own. Even then, a disk unclean before this `up`
-                    // stays so: an aborted start is no recovery.
-                    if ran && (matches!(stop, Stop::NotReady(_)) || !synced) {
-                        progress.claimed.marked.clear();
-                    }
-                    progress.claimed.undo(runtime, &plan.name);
-                }
-                let removed = removed.map(drop);
+                let removed = removed.and(workers);
                 if let Err(error) = runs::remove(&run_id) {
                     crate::core::process::diagnostic(format_args!("startup cleanup: {error}"));
                 }
                 if let Err(error) = claim.finish(removed.is_ok()).await {
                     crate::core::process::diagnostic(format_args!("startup cleanup: {error}"));
                 }
-                if !failed {
-                    removed?;
-                }
+                removed?;
                 return Err(match stop {
                     Stop::Signal => UpError::Signal,
                     Stop::Control => UpError::Control,

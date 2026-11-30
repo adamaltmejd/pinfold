@@ -191,8 +191,7 @@ budget fails as a lookup timeout does. A slot remains held until its worker
 exits. Cancellation discards its result without dialing. An abandoned lookup
 holds nothing of pinfold's: no credential, socket, lock or policy reference.
 Teardown may finish without joining a lookup still in the system resolver;
-all other workers are joined. Disk undo has a 300-second deadline.
-Unmount has a 30-second absolute deadline.
+all other workers are joined. Unmount has a 30-second absolute deadline.
 
 Preflight refuses box startup on a macOS older than 26. Inventory and
 cleanup remain available there.
@@ -244,8 +243,8 @@ sysctl rather than the failing call.
    mount, before deeper attachments. Then create missing generated-mount
    parents as the box user, without changing existing ownership, and only
    then attach generated configuration. Preparation never marks a disk clean. A
-   failed start may retain a reused disk’s unclean mark before BOOT even when
-   no disk was written. An ordinary
+   failed start rolls no disk back: a disk it created stays unfilled and a
+   writable disk it claimed stays unclean. An ordinary
    directory population already created is retained; a symlink or non-directory
    anywhere along the generated path fails startup.
 3. Runtime sockets use a checked private generation directory under the
@@ -277,11 +276,22 @@ The box owner does steps 1–5, holds the proxy, and does step 7 on shutdown.
 Public `box exec` and project commands are admitted only after steps 1–5
 complete. Public `pinfold box up` ends on `down`, stdin EOF or SIGTERM. If
 the owner dies, its VM ends with it and the box has no way out (fails
-closed); `box prune` removes leftovers host-wide. On macOS, retiring a
-dead owner's claim first waits until 5 s have passed since the pruner
-first saw the owner dead, then tests its image locks (Transport).
-launchd ends the Virtualization service by then, so it has either taken
-its locks or is gone. A detached project owner uses the same lifecycle.
+closed).
+
+An abnormal end leaves its claim in place, and pinfold recovers nothing
+on its own: an owner's death, a VM stop or start the VMM never confirms,
+a failed start or teardown whose VM may still hold an image. The claim
+keeps its disks attached and their unclean marks, `box list` shows the
+box `unclean` once its owner is gone, and a start of its name, a
+project launch or a build on that cache is refused until the claim is
+retired. Only `box prune`, `clean`, `box down NAME` and `pinfold stop`
+retire a dead owner's claim, each once no VM holds an image the claim
+records (Transport); while one does, they report it and keep the claim.
+On macOS, retiring a dead owner's claim first waits until 5 s have
+passed since the pruner first saw the owner dead, then tests its image
+locks. launchd ends the Virtualization service by then, so it has either
+taken its locks or is gone. A detached project owner uses the same
+lifecycle.
 
 ### Process interface
 
@@ -398,12 +408,11 @@ When `up` refuses, it prints one JSON line instead of `ready` and exits 1:
 a string `name`, else null.
 Early refusals create no box, box state, disk, seeds or extracted profile
 resources. `disk-in-use`, `disk-unclean` and `limit` are decided after
-the claim; they release it and leave no state. Failed-start cleanup removes
-claimed state and any disk this `up` created when no runtime was created or
-its removal is confirmed, subject to the disk deletion checks below. If stop
-or removal cannot confirm an existing runtime is gone, or VZ never completes
-a VM's start, the claim, state and disks remain for checked recovery. Fetched artifacts and ordinary home seeds
-may already exist and are not rolled back.
+the claim; they release it and leave no state. Failed-start cleanup
+retires the claim and removes its state once no VM of it holds an image
+(Transport); otherwise the claim, state and disks remain unclean
+(Lifecycle). It rolls back no disk or seed, and fetched artifacts may
+already exist.
 Stable coordination lock files may remain. `up` resolves `image` in the
 local image catalog (Image preparation); `image-missing` means it could
 not.
@@ -447,15 +456,16 @@ runtime.
 lists them all. Each line carries the box's labels and its
 image, then its `dev.pinfold.owner` pid (or null), whether its
 generation owns the lifetime lock, its claim's RFC 3339 `created` time,
-and `state` (`running` or `stopped`), whether its VM process
-still runs (Transport):
+and `state`: `unclean` when its owner is gone (Lifecycle), else
+`running` or `stopped`, whether its VM process still runs (Transport):
 
 ```json
 {"name":NAME,"labels":{…},"image":{"id":ID,"ref":REF},"owner":PID,"owner_alive":true,"created":RFC3339,"state":"running"}
 ```
 
-`prune` removes every pinfold box on the host whose `up` is gone and prints one line per
-removed box, nothing when there was none:
+`prune` removes every pinfold box on the host whose `up` is gone and no
+VM holds, reports on stderr each one a VM still holds, and prints one line
+per removed box, nothing when there was none:
 
 ```json
 {"event":"pruned","box":NAME,"owner":PID}
@@ -948,9 +958,9 @@ process. Getting further needs a host kernel bug.
   errored one is `exited`, detail `error`; a running one is a guest
   restart, `exited`, detail `restarted`, and the owner then stops it. In
   any other state the owner waits up to 10 s for one of these three, then
-  applies the same rule. If none comes, it requests a stop; while VM exit
-  is unconfirmed, the claim and its disks stay held and the box ends as
-  `exited`, detail `error`. Either event before `ready` follows the
+  applies the same rule. If none comes, it requests a stop and the box
+  ends as `exited`, detail `error`; if VZ never confirms that stop, the
+  claim stays unclean (Lifecycle). Either event before `ready` follows the
   `failed` contract (Process interface).
 - **Both:** the host listens for init's boot connection only until the
   box is ready, and closes that listener then. No other host port has a
@@ -1374,7 +1384,10 @@ Only the pinned immutable bootstrap, this binary's init (a read-only disk on
 Linux, an initramfs on macOS), host-written
 read-only inputs and owned writable storage attach. No host bind, agent home,
 host auth, registry credential, agent disk or unrelated device enters any
-role, except as the formatter's rules below state. A builder exclusively owns one version-keyed cache. A converter gets a
+role, except as the formatter's rules below state. A builder exclusively owns one version-keyed cache.
+A build that ends abnormally leaves its claim (Lifecycle): the next build
+on that cache root is refused `builder-in-use` until `clean` or `box
+prune` retires it. A converter gets a
 fresh work disk and never attaches that cache. A job stops and reaps its VMM
 before releasing ownership. On macOS, where the VM process is not the
 owner's child, the owner stops the VM through VZ once it has the job's
@@ -1867,13 +1880,12 @@ Automatic, never prompting:
   project or a caller image name), ordered by
   their tags. Remove older builds' tags; an image goes with its last tag,
   and its dangling layers with it. An image a box still uses keeps its
-  last tag, and pins only itself; which boxes use an image is read after
-  dead boxes are pruned, from every box claim. A caller build
+  last tag, and pins only itself; which boxes use an image is read from
+  every box claim, a dead owner's included. A caller build
   in the last hour stays, so the ref its `built` line named still comes
   up; past the hour the newest two rule applies.
 - At most once a day, at the start of a working command (except the deferred
-  cases below, and not `--version`, `--help`, `doctor`, `config`, `profile`, `profile list`, `update`, `apparmor-profile`, `box list`, `box down`, `box inspect`, `box events`, `box prune`, `clean`, `stop`, the private owner entrypoint or `init`): prune boxes whose owner
-  is gone (nothing owns its generation's lifetime lock), leftover sockets,
+  cases below, and not `--version`, `--help`, `doctor`, `config`, `profile`, `profile list`, `update`, `apparmor-profile`, `box list`, `box down`, `box inspect`, `box events`, `box prune`, `clean`, `stop`, the private owner entrypoint or `init`): prune leftover sockets no claim names,
   artifact `<name>/<version>` directories no pin names (`init/` aside),
   builds beyond each source's newest two (the after-build rule, applied
   even when no build follows), and inactive runs' records (below).
@@ -1895,7 +1907,8 @@ are never removed or truncated.
 of NAME, whatever its age, and no other name's.
 
 `pinfold clean` lists sizes, then removes:
-- everything automatic, now
+- everything automatic, now, and every dead owner's claim as `box prune`
+  does
 - the unused build cache (remove only an exclusively claimed idle owned
   builder cache)
 - with `--idle AGE` (a whole number followed by `s`, `m`, `h` or `d`), state and disks of the current folder's project
@@ -2497,7 +2510,7 @@ cut rows.
 | 1 | **No network but loopback.** The box has no interface but loopback. Its only way out is its own proxy; without `egress` it has none. | In a box with a route, only `lo` exists and the documentation address `192.0.2.1` is unreachable. A box without `egress` connects to the proxy's port and is refused. Vsock connections to CID 2 on every port from 1 to 4096 are reset at once, not timed out: all of them in the box without `egress`, all but 3128 in the box with a route. Control: the same image with a route reaches the host fixture through the proxy; in that box, CID 2 port 3128 reaches the proxy. |
 | 2 | **Only allowlisted hosts get through.** The proxy lets out only allowlisted names, never an IP literal or a name resolving to a refused address (Egress proxy). A route reaches exactly its one host service, and its log line names the method, the path without its query and the upstream status. The proxy answers `Expect: 100-continue` itself and refuses any other expectation. A refusal's response names the reason its log line records. | `localhost` and the host's own address are put on the allowlist and requested; each gets a 403, logged `loopback` and `ip literal`. A CONNECT to an allowlisted name whose ClientHello SNI names another host is accepted, then refused and logged `sni mismatch`. `example.com` gets a 403 logged `not allowlisted`, over CONNECT and plain HTTP. For each of these 403s, the `Proxy-Status` `details` curl shows in the box equals the logged reason. Control: in the same box, `api.github.com` answers, and a route reaches the host fixture with the Host header rewritten; its log line names the method, the path without its query and the upstream status. A POST to the route with `Expect: 100-continue`, from a curl that waits longer for `100 Continue` than its own bound, reaches a second host fixture that answers 200 only to the body the box sent, and that fixture receives no `Expect`; one with another expectation gets 417 logged `expectation unsupported`, whose `Proxy-Status` `details` equals that reason, and reaches no fixture. |
 | 5 | **Nothing can gain privileges.** Box work runs as the host uid with no capabilities and cannot regain privileges, in a VM with its own kernel. | In a box on the built-in `default` image, a grandchild of an exec'd command (fork then exec) has the host uid, `CapBnd` 0 and `NoNewPrivs` 1, and its `unshare -U` fails with `ENOSPC`. Box work can reach no image-provided setuid or setgid file: there is none in any directory it can enter, and each directory it cannot enter refuses it. The box's root is not writable. PID 1 keeps only `CAP_SYS_ADMIN` and has `NoNewPrivs` 1 in `/proc/1/status`, read through `box exec`, and the exec service is the host uid with every capability set empty. Control: a plain child runs in the same box, and the grandchild's `unshare(0)` succeeds. Two boxes report different `/proc/sys/kernel/random/boot_id` values, and on Linux each differs from the host's, so each box boots its own kernel. |
-| 8 | **Losing the owner fails closed.** If the owner dies, the VM ends with it, so the box loses its way out, and the leftover can be removed once the VM is gone. | SIGKILL of `box up`; another state root sees the owner dead, `box prune` from a state root whose daily pass is due retires the claim, and the name is reusable. SIGKILL of a detached project owner while a session runs makes the client exit 125; on Linux no host process is left below the owner, the VMM included. Control: before the kill, another state root lists the owner alive, and the box reads back a file it wrote in `/tmp`. |
+| 8 | **Losing the owner fails closed.** If the owner dies, the VM ends with it, so the box loses its way out. Its claim stays unclean, refusing its name, until a prune retires it once the VM is gone. | SIGKILL of `box up`; another state root sees the owner dead and the box `unclean`, a restart of the name is refused `name-in-use`, `box prune` retires the claim, and the name is reusable. SIGKILL of a detached project owner while a session runs makes the client exit 125; on Linux no host process is left below the owner, the VMM included. Control: before the kill, another state root lists the owner alive, and the box reads back a file it wrote in `/tmp`. |
 | 10 | **Disk-project branches and tags cross only through the Git remote.** A fetch writes box branches only under `refs/remotes/box/*` and adds only new tags; it never moves or deletes the host's own branches or tags, except as the threat model lists. A push lands only in the box's `refs/remotes/host/*` and its tags. Crossing carries no hook or configuration. | (a) A box that writes its own listing names a branch at a host-only commit. `git fetch box` fails naming that branch, no ref under `refs/remotes/box/` changes, and `.git/objects` is unchanged. So does a bundle whose pack also carries an unreachable tag of a tag of a missing commit, failing naming that commit; and, with the host a partial clone of a local promisor, a listing that names the branch at a commit only the promisor holds and a bundle naming it as a prerequisite. (b) Separately, a valid listing carries a tag named like a host tag at another object. After `git fetch --force --tags --prune --prune-tags box`, every host tag is where it was. The box then commits hooks under every client-side name, `core.hooksPath`, `.husky/` and `.githooks/`; the host fetches, merges and checks out twice, and nothing planted runs. With `push.followTags`, `git push box main` lands main only in the box's `refs/remotes/host/main` and its annotated tags as box tags, and changes no box working-tree file; after it and after a repeat, the host's `refs/remotes/box/main` is the box's own main. A fresh start leaves the project disk empty and the host's `.git/config` byte-identical; the first push creates the box repository. Control: a host hook runs, and a legitimate branch and new tag land under `refs/remotes/box/*` and `refs/tags/*`. |
 | 11 | **Disks persist and attach exclusively.** A disk outlives its box. One box at a time writes it, and a disk left unclean is not read until a writable run recovers it. Free extents of at least 1 MiB inside a disk are returned to the host by the next stop. | Two writable `up`s race for one new disk: exactly one runs, and the other is refused `disk-in-use`. After the writer's owner is SIGKILLed, a read-only attachment is refused `disk-in-use` while the dead box's claim stands; once `box prune` retires it, the same attachment is refused `disk-unclean` until a writable run ends. `disk rm` of an attached disk is refused `disk-in-use`. The writable run that recovers the disk writes a 256 MiB file, deletes it and makes the disk's root mode 0700; the image's allocated bytes on the host are still at least 240 MiB above the start, and after the stop at least 240 MiB below that. Control: a file one box writes is read by the next box that attaches the disk and, after that trim, by the read-only box; the image grew by at least 240 MiB when the file was written. |
 | 15 | **Cleanup removes only what pinfold made, and never a live project.** `clean` never removes a live project's state or disks, or host files; `clean --idle` without `--all-projects` removes only the current folder's project; and `clean --dry-run` removes nothing. | A kept project with a live box and no clients, beside an idle project, and an artifact version no pin names. `clean --dry-run` from a state root whose daily pass is due keeps that version. `clean --idle 0s` from the live project's folder keeps the idle project's state and disks. Then `clean --idle 0s --all-projects` keeps the live project's: a write still reads back through its box. The idle project's checkout tree and configuration file are unchanged. Control: `clean --idle 0s` from the idle project's own folder removes its state and disks and the unpinned version. |

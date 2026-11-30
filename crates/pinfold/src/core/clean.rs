@@ -10,7 +10,7 @@ use nix::fcntl::Flock;
 
 use crate::core::image::{ImageInfo, service};
 use crate::core::runtime::sockets::Sockets;
-use crate::core::runtime::{BoxInfo, Runtime, runtime};
+use crate::core::runtime::{BoxInfo, Runtime};
 use crate::core::{artifacts, ownership, runs};
 use crate::dirs;
 
@@ -53,23 +53,15 @@ fn maintain_due() -> io::Result<()> {
     fs::create_dir_all(&state)?;
     fs::write(&stamp, [])?;
     // Every step is attempted; a failure is reported and the rest continue.
-    // One box list serves the boxes step; retention lists the boxes again
-    // after pruning, so a box started meanwhile or a dead box a failed
-    // prune left behind still pins its image.
+    // A dead box's claim stays until `clean`, `box prune` or `box down`
+    // retires it, and pins its image meanwhile.
     report(
         "artifacts",
         artifacts::unpinned_versions().and_then(remove_paths),
     );
     report("runs", runs::retired().and_then(remove_paths));
-    let runtime = runtime();
-    report(
-        "boxes",
-        boxes(runtime).map(|boxes| {
-            prune_boxes(runtime, &boxes);
-        }),
-    );
     report("images", keep_two_images(None));
-    report("sockets", prune_leftover_states(runtime));
+    report("sockets", sweep_sockets());
     Ok(())
 }
 
@@ -254,13 +246,12 @@ pub fn leftover_socket_dirs() -> io::Result<Vec<PathBuf>> {
         .collect())
 }
 
+/// Retire every dead claim no VM holds, then sweep leftover sockets.
 pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
-    let mut corrupt = false;
     for result in ownership::record_results()? {
         let record = match result {
             Ok(record) => record,
             Err(error) => {
-                corrupt = true;
                 eprintln!("pinfold: prune: {error}");
                 continue;
             }
@@ -287,12 +278,11 @@ pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
             eprintln!("pinfold: prune {:?}: {error}", record.name);
         }
     }
-    if corrupt {
-        eprintln!(
-            "pinfold: socket cleanup: recordless sweep skipped because an ownership record is unreadable"
-        );
-        return Ok(());
-    }
+    sweep_sockets()
+}
+
+/// Remove generation socket directories no claim names.
+fn sweep_sockets() -> io::Result<()> {
     let protected = match ownership::records() {
         Ok(records) => records
             .into_iter()
