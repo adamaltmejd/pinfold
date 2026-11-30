@@ -1946,8 +1946,7 @@ excludes a disk a live box attaches.
 `clean --dry-run` above 20 GiB. `doctor` runs no maintenance and changes no pinfold
 state or artifacts. It reports allocated backing-file bytes without
 booting or reading a cache filesystem; catalog inspection needs no runtime.
-When runtime checks fail, it skips runtime-dependent image and disk
-probes. On Linux, failed preflight also reports missing host requirements
+On Linux, failed preflight reports missing host requirements
 independently of each other: `root` names a run as uid 0, `kvm` an
 inaccessible `/dev/kvm`, `mkfs` a missing `mkfs.ext4`, `userns`
 unprivileged user namespaces turned off, `userns-apparmor` them restricted
