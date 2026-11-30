@@ -757,8 +757,9 @@ run ...` (or `events`); it may never have existed or have been removed
   value, fails startup. It forks the
   exec service as the host uid with every capability set empty, in a
   root-owned work cgroup that holds the pids cap and that box work cannot
-  leave, and keeps only `CAP_SYS_ADMIN` itself. PID 1 then only reaps and
-  answers Lifecycle step 7's unmount; it handles no workload bytes. All
+  leave, and keeps only `CAP_SYS_ADMIN` itself. PID 1 then only reaps,
+  answers Lifecycle step 7's unmount and, on macOS, holds the memory
+  stream; it handles no workload bytes. All
   agent boxes disable nested user namespaces; workloads requiring them are
   unsupported.
 - PID 1 never powers the VM off. On macOS, after init answers the
@@ -804,8 +805,8 @@ Builder, converter and formatter VMs carry none.
   - It acts only under host memory pressure. It polls
     `kern.memorystatus_vm_pressure_level` each second; the dispatch
     memory-pressure source only wakes it.
-  - Init streams MemAvailable and PSI to the owner over the box's vsock,
-    on a connection the owner opens (Transport). The owner's heartbeat
+  - PID 1 streams MemAvailable and PSI to the owner over the box's
+    vsock, on a connection the owner opens (Transport). The owner's heartbeat
     on it carries nothing init uses. The guest boots with `psi=1`.
   - On warn or critical, the target becomes the guest's use plus a
     margin, applied only after the memory the guest freed has been idle
