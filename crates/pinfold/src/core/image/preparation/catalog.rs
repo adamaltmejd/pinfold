@@ -1,4 +1,4 @@
-//! Verified OCI receipt and the Linux image store. Guest bytes supply no host paths.
+//! Verified OCI receipt and the image store. Guest bytes supply no host paths.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -26,6 +26,13 @@ const INDEX: &str = "application/vnd.oci.image.index.v1+json";
 const MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 const CONFIG: &str = "application/vnd.oci.image.config.v1+json";
 const IMAGE_OWNER: &str = ".pinfold-image";
+/// The one OCI architecture images have here: the host's own, which its
+/// guest kernel runs.
+pub(super) const ARCHITECTURE: &str = if cfg!(target_os = "macos") {
+    "arm64"
+} else {
+    "amd64"
+};
 
 fn check_cancel(cancel: Option<&AtomicBool>) -> io::Result<()> {
     if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
@@ -76,7 +83,7 @@ pub(super) fn canonical_index(digest: &str, size: u64) -> io::Result<Vec<u8>> {
         "mediaType": INDEX,
         "manifests": [{
             "mediaType": MANIFEST, "digest": digest, "size": size,
-            "platform": { "os": "linux", "architecture": "amd64" }
+            "platform": { "os": "linux", "architecture": ARCHITECTURE }
         }]
     }))?)
 }
@@ -104,8 +111,11 @@ fn frame_header(stream: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
     Ok((prefix[0], bytes))
 }
 
-fn success(stream: &mut impl Read, bytes: &[u8]) -> io::Result<()> {
+/// After E, `end` lets the VMM end the stream: under VZ the guest waits
+/// for the owner to stop the VM instead of exiting.
+fn success(stream: &mut impl Read, bytes: &[u8], end: &dyn Fn()) -> io::Result<()> {
     serde_json::from_slice::<Success>(bytes).map_err(invalid_json)?;
+    end();
     let mut trailing = [0];
     if stream.read(&mut trailing)? != 0 {
         return Err(invalid("image-output: trailing bytes"));
@@ -114,12 +124,12 @@ fn success(stream: &mut impl Read, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// A handled job failure is clean only after its final empty end frame and EOF.
-pub(super) fn receive_failure_end(stream: &mut impl Read) -> io::Result<()> {
+pub(super) fn receive_failure_end(stream: &mut impl Read, end: &dyn Fn()) -> io::Result<()> {
     let (kind, bytes) = frame_header(stream)?;
     if kind != b'E' || bytes.as_slice() != b"{}" {
         return Err(invalid("image-output: missing clean failure end"));
     }
-    success(stream, &bytes)
+    success(stream, &bytes, end)
 }
 
 /// The native frontend's external metadata receipt has the original JSON bounds.
@@ -172,7 +182,11 @@ pub struct Resolution {
 
 /// A converter emits one `D` frame with digest/size and opaque root bytes,
 /// then `E {}` and EOF. No guest filesystem is read or mounted on the host.
-pub fn receive_root(stream: &mut impl Read, path: &Path) -> io::Result<(String, u64)> {
+pub fn receive_root(
+    stream: &mut impl Read,
+    path: &Path,
+    end: &dyn Fn(),
+) -> io::Result<(String, u64)> {
     let mut file = new_file(path)?;
     let received = (|| {
         let (kind, bytes) = frame_header(stream)?;
@@ -185,7 +199,7 @@ pub fn receive_root(stream: &mut impl Read, path: &Path) -> io::Result<(String, 
         if kind != b'E' {
             return Err(invalid("image-output: missing root success"));
         }
-        success(stream, &bytes)?;
+        success(stream, &bytes, end)?;
         file.sync_all()?;
         Ok((header.digest, header.size))
     })();
@@ -195,7 +209,8 @@ pub fn receive_root(stream: &mut impl Read, path: &Path) -> io::Result<(String, 
     received
 }
 
-/// An admitted single linux/amd64 runnable manifest and its complete OCI layout.
+/// An admitted single runnable manifest for the native platform and its
+/// complete OCI layout.
 pub struct Verified {
     pub id: String,
     pub labels: BTreeMap<String, String>,
@@ -219,6 +234,7 @@ pub fn receive(
     stream: &mut impl Read,
     staging: &Path,
     expected: &BTreeMap<String, String>,
+    end: &dyn Fn(),
 ) -> io::Result<Verified> {
     fs::DirBuilder::new().mode(0o700).create(staging)?;
     let received = (|| {
@@ -229,7 +245,7 @@ pub fn receive(
         loop {
             let (kind, bytes) = frame_header(stream)?;
             if kind == b'E' {
-                success(stream, &bytes)?;
+                success(stream, &bytes, end)?;
                 break;
             }
             let header: Header = serde_json::from_slice(&bytes).map_err(invalid_json)?;
@@ -392,7 +408,7 @@ struct Rootfs {
 
 fn native(platform: &Platform) -> bool {
     platform.os == "linux"
-        && platform.architecture == "amd64"
+        && platform.architecture == ARCHITECTURE
         && platform.variant.as_deref().is_none_or(str::is_empty)
 }
 
@@ -454,7 +470,7 @@ fn validate(
     let mut referenced = BTreeSet::new();
     let runnable = &index.manifests[0];
     // Single-platform OCI export may omit descriptor.platform. The config
-    // below always supplies the required linux/amd64 platform check.
+    // below always supplies the required native platform check.
     if runnable.media_type != MANIFEST {
         return Err(invalid("image-output: unsupported manifest media"));
     }
@@ -672,6 +688,8 @@ pub fn resolve(reference: &str) -> io::Result<Option<ImageInfo>> {
         .map(|image| info(id, reference, image)))
 }
 
+// Box starts read these; macOS boxes do not use the catalog yet.
+#[cfg(target_os = "linux")]
 fn startup_lock(key: &str, operation: FlockArg) -> io::Result<Flock<File>> {
     let mut file = ownership::open_lock(key)?;
     loop {
@@ -691,6 +709,7 @@ fn startup_lock(key: &str, operation: FlockArg) -> io::Result<Flock<File>> {
 }
 
 /// Resolve and protect the same generation before starting a box.
+#[cfg(target_os = "linux")]
 pub fn resolve_leased(reference: &str) -> io::Result<Result<(ImageInfo, Flock<File>), String>> {
     let _lock = startup_lock(&key("catalog")?, FlockArg::LockExclusiveNonblock)?;
     Ok(match resolve(reference)? {
@@ -707,6 +726,7 @@ pub fn resolve_leased(reference: &str) -> io::Result<Result<(ImageInfo, Flock<Fi
 }
 
 /// The completed opaque root and image environment. This never converts.
+#[cfg(target_os = "linux")]
 pub fn root(id: &str) -> io::Result<(PathBuf, Vec<(String, String)>)> {
     let catalog = read_catalog()?;
     let image = catalog

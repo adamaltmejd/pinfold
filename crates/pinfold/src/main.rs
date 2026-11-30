@@ -3,7 +3,6 @@ mod config;
 mod core;
 mod dirs;
 use crate::init::formatting;
-#[cfg(target_os = "linux")]
 mod image_limits;
 mod init;
 mod pi;

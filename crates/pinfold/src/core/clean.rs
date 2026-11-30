@@ -291,6 +291,12 @@ pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
                 runtime.down(&record.name)?;
                 ownership::remove_record(&record.name, &record.generation)
             }
+            // A builder's claim is no Apple box: the next build or `clean`
+            // retires it (`preparation::wait_orphan`).
+            #[cfg(not(target_os = "linux"))]
+            if record.name == crate::core::image::preparation::cache_name()? {
+                return Ok(());
+            }
             #[cfg(not(target_os = "linux"))]
             remove_orphan(runtime, &record.name, Some(&record.generation), &_lock).map(|_| ())
         })();
@@ -417,9 +423,8 @@ fn in_use_images(runtime: &dyn Runtime) -> io::Result<BTreeSet<String>> {
             ids.insert(described.image_id);
         }
     }
-    #[cfg(target_os = "linux")]
-    for image in crate::core::image::linux::catalog::list()? {
-        if crate::core::image::linux::catalog::leased(&image.id)? {
+    for image in crate::core::image::preparation::catalog::list()? {
+        if crate::core::image::preparation::catalog::leased(&image.id)? {
             ids.insert(image.id);
         }
     }

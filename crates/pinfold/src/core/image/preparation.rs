@@ -1,7 +1,18 @@
-//! Linux builds and completed image representations, owned by pinfold.
+//! Image preparation (builds) and completed image representations, owned
+//! by pinfold. The job flow is shared; `firecracker` and `vz` start, watch
+//! and stop its VMs and make their disks.
 
 pub(crate) mod catalog;
+#[cfg(target_os = "linux")]
+mod firecracker;
 mod job;
+#[cfg(target_os = "macos")]
+mod vz;
+
+#[cfg(target_os = "linux")]
+use firecracker as vmm;
+#[cfg(target_os = "macos")]
+use vz as vmm;
 
 use std::fs;
 use std::io;
@@ -40,8 +51,9 @@ pub fn purge_build_cache() -> io::Result<()> {
     let Some(idle) = ownership::try_name_lock(&name)? else {
         return Ok(());
     };
-    let retired = ownership::retire_orphan(&name, &idle)?;
     let cache = cache_dir()?;
+    vmm::wait_orphan(&cache.join("job"))?;
+    let retired = ownership::retire_orphan(&name, &idle)?;
     job::writable_snapshot(&cache.join("job"))?;
     crate::core::absent_ok(fs::remove_dir_all(cache))?;
     if let Some(record) = retired {

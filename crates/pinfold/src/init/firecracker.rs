@@ -62,13 +62,9 @@ use nix::sys::signal::{SigHandler, Signal};
 use nix::sys::socket::{AddressFamily, Backlog, SockFlag, SockType, VsockAddr};
 use nix::unistd::{ForkResult, Gid, Uid};
 
-pub use super::{BOOT, BOOT_PORT, CLEAN};
+pub use super::{BOOT, BOOT_PORT, CLEAN, CONTROL_PORT, PROXY_PORT, READY};
 /// The exec service's port. Unprivileged: the service holds no capability.
 pub const EXEC_PORT: u32 = 1024;
-/// PID 1's port for the unmount at `down`.
-pub const CONTROL_PORT: u32 = 1025;
-/// The host port of the box's proxy socket.
-pub(super) const PROXY_PORT: u32 = 3128;
 const HOST_CID: u32 = libc::VMADDR_CID_HOST;
 /// The work cgroup's pids cap.
 const PIDS_MAX: u32 = 2048;
@@ -76,7 +72,6 @@ const PIDS_MAX: u32 = 2048;
 const FORMAT_STDERR_BYTES: usize = 64 * 1024;
 const WORK: &str = "/sys/fs/cgroup/work";
 
-pub const READY: u8 = b'R';
 pub const ENV_SET: u8 = b'v';
 pub const STAT: u8 = b'S';
 pub const UNMOUNT: u8 = b'U';
@@ -132,12 +127,13 @@ pub fn boot() -> ! {
 /// kernel and whose root `pivot_root` cannot move. Bind the root, move the
 /// bind over `/` and chroot into it, so [`prepare`] can leave it as it
 /// leaves an init disk. An init disk's root is ext4, and this does nothing.
-fn leave_initramfs() -> io::Result<()> {
+/// Returns whether init ran from an initramfs, as it does only under VZ.
+pub(super) fn leave_initramfs() -> io::Result<bool> {
     // ramfs's magic, and tmpfs's, which an initramfs is with CONFIG_TMPFS.
     const ROOTFS: [i64; 2] = [0x8584_58f6, 0x0102_1994];
     let kind = nix::sys::statfs::statfs("/")?.filesystem_type().0;
     if !ROOTFS.contains(&(kind as i64)) {
-        return Ok(());
+        return Ok(false);
     }
     nix::mount::mount(
         Some("/"),
@@ -156,13 +152,15 @@ fn leave_initramfs() -> io::Result<()> {
         "devtmpfs",
         MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
         None,
-    )
+    )?;
+    Ok(true)
 }
 
 /// Run as PID 1 of the macOS formatter: mount the builder root as a box
-/// root, run its `mkfs.ext4` on the one device FORMAT names, sync, answer,
-/// then wait for the host to stop the VM. PID 1 never exits after BOOT:
-/// its exit would restart the guest.
+/// root, run its `mkfs.ext4` on the one device FORMAT names, unpack the
+/// owner's input onto it if FORMAT asks, sync, answer, then wait for the
+/// host to stop the VM. PID 1 never exits after BOOT: its exit would
+/// restart the guest.
 pub fn format() -> ! {
     if process::id() != 1 {
         die("init format runs only as PID 1")
@@ -171,7 +169,7 @@ pub fn format() -> ! {
     let mut host = vsock_connect(BOOT_PORT)
         .unwrap_or_else(|error| die(&format!("connect to the host: {error}")));
     let answer = prepare(&mut host, false).and_then(|(_, control, trims)| {
-        drop((control, trims));
+        drop(trims);
         let (kind, payload) = read_frame(&mut host)?;
         if kind != super::FORMAT {
             return Err(io::Error::other(format!(
@@ -184,11 +182,12 @@ pub fn format() -> ! {
         for _ in 0..fields.u32()? {
             options.push(fields.os()?);
         }
+        let input = fields.u8()? != 0;
         fields.end()?;
         image_job_capabilities()?;
         let mut mkfs = Command::new("/usr/sbin/mkfs.ext4")
             .args(options)
-            .arg(device)
+            .arg(&device)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -204,6 +203,9 @@ pub fn format() -> ! {
                 &text[text.ceil_char_boundary(text.len().saturating_sub(FORMAT_STDERR_BYTES))..];
             return Err(io::Error::other(format!("mkfs.ext4: {status}: {text}")));
         }
+        if input {
+            receive_input(&mut host, &control, &device)?;
+        }
         Ok(())
     });
     let _ = match answer {
@@ -213,6 +215,31 @@ pub fn format() -> ! {
     loop {
         nix::unistd::pause();
     }
+}
+
+/// Mount the formatted `device`, unpack the owner's tar stream onto it,
+/// then sync and unmount it.
+fn receive_input(host: &mut UnixStream, control: &OwnedFd, device: &str) -> io::Result<()> {
+    let target = Path::new("/mnt");
+    mount(
+        device,
+        target,
+        "ext4",
+        MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
+        None,
+    )?;
+    write_frame(host, READY, &[])?;
+    let mut input = loop {
+        if let Some(input) = accept_host(control) {
+            break input;
+        }
+    };
+    super::unpack::unpack(&mut BufReader::new(&mut input), target)
+        .map_err(|error| io::Error::other(format!("unpack the input: {error}")))?;
+    nix::unistd::sync();
+    nix::mount::umount(target)?;
+    nix::unistd::sync();
+    Ok(())
 }
 
 /// The last [`FORMAT_STDERR_BYTES`] of a tool's stderr, bounded while
@@ -523,8 +550,8 @@ fn prepare(host: &mut UnixStream, builder: bool) -> io::Result<(Request, OwnedFd
 
 /// The trusted image job uses the same mount setup, with fixed devices and
 /// no agent state or execution service. The agent entry point stays separate.
-#[cfg(target_arch = "x86_64")]
-pub(super) fn prepare_builder(host: &mut UnixStream) -> io::Result<bool> {
+/// Returns whether the job has a proxy, and the `/selected` device.
+pub(super) fn prepare_builder(host: &mut UnixStream) -> io::Result<(bool, Option<String>)> {
     let (request, control, trims) = prepare(host, true)?;
     drop((control, trims));
     mount(
@@ -537,21 +564,25 @@ pub(super) fn prepare_builder(host: &mut UnixStream) -> io::Result<bool> {
     fs::write(format!("{WORK}/cgroup.subtree_control"), "+pids +memory")?;
     fs::create_dir(format!("{WORK}/service"))?;
     fs::create_dir(format!("{WORK}/jobs"))?;
-    Ok(request.relay)
+    let selected = request
+        .attachments
+        .iter()
+        .find(|attachment| attachment.guest == Path::new("/selected"))
+        .map(|attachment| attachment.device.clone());
+    Ok((request.relay, selected))
 }
 
-#[cfg(target_arch = "x86_64")]
-pub(super) fn mount_builder_input() -> io::Result<()> {
-    let device = File::open("/dev/vde")?;
+pub(super) fn mount_builder_input(device: &str) -> io::Result<()> {
+    let file = File::open(device)?;
     // BLKFLSBUF is permitted on a read-only FD with the trusted service's
     // existing SYS_ADMIN. Init leaves this device unopened until host handoff.
     // SAFETY: this no-argument block-device ioctl reads no userspace memory.
-    if unsafe { libc::ioctl(device.as_raw_fd(), 0x1261) } < 0 {
+    if unsafe { libc::ioctl(file.as_raw_fd(), 0x1261) } < 0 {
         return Err(io::Error::last_os_error());
     }
-    drop(device);
+    drop(file);
     mount(
-        "/dev/vde",
+        device,
         Path::new("/selected"),
         "ext4",
         MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_RDONLY,

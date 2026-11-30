@@ -11,8 +11,7 @@ use crate::core::r#box::RefusalReason;
 use crate::core::clean;
 use crate::core::plan;
 use crate::core::profile;
-#[cfg(target_os = "linux")]
-pub(crate) mod linux;
+pub(crate) mod preparation;
 pub(crate) mod service;
 
 use crate::dirs;
@@ -198,15 +197,8 @@ pub fn build_image(request: ImageRequest) -> Result<Built, ImageError> {
             request.containerfile.display()
         ))
     })?;
-    // Linux's outer error is admission; running job errors are inner results.
-    // A missing Apple runtime binary shows first as a failed spawn.
-    let failed = |error: io::Error| {
-        if cfg!(target_os = "linux") || error.kind() == io::ErrorKind::NotFound {
-            ImageError::Refused(RefusalReason::Runtime, error.to_string())
-        } else {
-            ImageError::Failed(error.to_string())
-        }
-    };
+    // The outer error is admission; running job errors are inner results.
+    let failed = |error: io::Error| ImageError::Refused(RefusalReason::Runtime, error.to_string());
     eprintln!("pinfold: building image {}", request.name);
     build(Build {
         label: None,
@@ -225,9 +217,6 @@ pub fn build_image(request: ImageRequest) -> Result<Built, ImageError> {
 
 /// Build egress has exact DNS hosts only, independently of box egress.
 pub(crate) fn check_build_allow(hosts: &[String]) -> Result<(), String> {
-    if cfg!(target_os = "macos") && !hosts.is_empty() {
-        return Err("build-allow-unsupported: --allow is supported only for Linux builds".into());
-    }
     for host in hosts {
         if host.starts_with('.') || rustls::pki_types::DnsName::try_from(host.as_str()).is_err() {
             return Err(format!(

@@ -1,10 +1,11 @@
 //! The formatter (Image preparation): a VM that makes an ext4 image with
-//! the builder root's `mkfs.ext4`. Its attachments are exactly the builder
-//! root, read-only, and the one empty image it formats. It has no network
-//! device, proxy or workload.
+//! the builder root's `mkfs.ext4`, and for an image preparation input
+//! unpacks a host tree onto it from a tar stream. Its attachments are
+//! exactly the builder root, read-only, and the one empty image it
+//! formats. It has no network device, proxy or workload.
 
 use std::fs;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +18,7 @@ use nix::fcntl::FlockArg;
 use super::{Config, Disk, Event, Vm};
 use crate::core::{artifacts, ownership};
 use crate::init::exec_wire::{FAILED, FrameReader, write_frame};
-use crate::init::{BOOT, CLEAN, FORMAT};
+use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY};
 
 const COMMAND_LINE: &str = "console=hvc0 reboot=k panic=1 -- init format";
 const MEMORY_MIB: u64 = 256;
@@ -28,10 +29,12 @@ const POLL: Duration = Duration::from_millis(50);
 /// The most of the guest's console a failure reports.
 const CONSOLE_TAIL: u64 = 64 * 1024;
 
-/// Format `image`, an empty file, as ext4 with `mkfs.ext4`'s `options`.
+/// Format `image`, an empty file, as ext4 with `mkfs.ext4`'s `options`,
+/// then unpack `input`, a tree pinfold made, onto it.
 pub(crate) fn format(
     image: &Path,
     options: &[impl AsRef<str>],
+    input: Option<&Path>,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<()> {
     let kernel = artifacts::vmm(cancel)?.kernel;
@@ -57,9 +60,10 @@ pub(crate) fn format(
         memory_mib: MEMORY_MIB,
         disks: &disks,
         console: &console,
+        proxy: None,
     })
     .and_then(|vm| {
-        let formatted = run(&vm, options, deadline, cancel);
+        let formatted = run(&vm, options, input, deadline, cancel);
         let stopped = vm.stop();
         formatted.and(stopped)?;
         in_time(deadline)
@@ -109,7 +113,7 @@ pub(crate) fn tmp_template(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
         .mode(0o600)
         .open(&staging)?
         .set_len(super::super::TMP_BYTES)
-        .and_then(|()| format(&staging, &super::super::TMP_MKFS_OPTIONS, cancel))
+        .and_then(|()| format(&staging, &super::super::TMP_MKFS_OPTIONS, None, cancel))
         .and_then(|()| fs::rename(&staging, &template));
     if let Err(error) = made {
         let _ = fs::remove_file(&staging);
@@ -118,11 +122,13 @@ pub(crate) fn tmp_template(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
     Ok(template)
 }
 
-/// Answer the guest's boot with BOOT and FORMAT and wait for its answer.
-/// A second boot connection is a guest restart.
+/// Answer the guest's boot with BOOT and FORMAT, write the input when it
+/// asks, and wait for its answer. A second boot connection is a guest
+/// restart.
 fn run(
     vm: &Vm,
     options: &[impl AsRef<str>],
+    input: Option<&Path>,
     deadline: Instant,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<()> {
@@ -141,13 +147,31 @@ fn run(
     for option in options {
         put(&mut request, option.as_ref().as_bytes());
     }
+    request.push(u8::from(input.is_some()));
     write_frame(&mut boot, FORMAT, &request)?;
     boot.set_read_timeout(Some(POLL))?;
     let mut reader = FrameReader::default();
+    let mut input = input;
+    // Held open until the answer: the guest reads it to the archive's end.
+    let mut _connection = None;
     loop {
         if let Some((kind, payload)) = reader.read(&mut boot)? {
+            if kind == READY
+                && payload.is_empty()
+                && let Some(tree) = input.take()
+            {
+                let mut connection = vm.connect(CONTROL_PORT)?;
+                connection
+                    .set_write_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
+                let mut writer = io::BufWriter::new(&mut connection);
+                super::tar::write(&mut writer, tree, cancel)?;
+                writer.flush()?;
+                drop(writer);
+                _connection = Some(connection);
+                continue;
+            }
             return match kind {
-                CLEAN if payload.is_empty() => Ok(()),
+                CLEAN if payload.is_empty() && input.is_none() => Ok(()),
                 FAILED => Err(io::Error::other(crate::formatting::terminal_text(
                     &String::from_utf8_lossy(&payload),
                 ))),

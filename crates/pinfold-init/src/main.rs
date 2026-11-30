@@ -1,4 +1,4 @@
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[path = "../../pinfold/src/image_limits.rs"]
 mod image_limits;
 #[cfg(target_os = "linux")]

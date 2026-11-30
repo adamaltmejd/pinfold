@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
@@ -29,14 +28,6 @@ use crate::core::runtime::{
 use crate::core::{clean, ownership};
 use crate::dirs;
 use crate::formatting::terminal_text;
-
-// Linux compiles Apple but never calls its image functions.
-#[cfg_attr(target_os = "linux", expect(dead_code))]
-mod image;
-#[cfg_attr(target_os = "linux", expect(unused_imports))]
-pub use image::{
-    build, build_cache_bytes, list_images, purge_build_cache, remove_image, resolve_image,
-};
 
 /// A failed `container` run's `error`, or the unreachable error when it
 /// carries the CLI's hint. The CLI adds the hint to any XPC connection
@@ -917,7 +908,7 @@ impl Runtime for Apple {
     fn create_disk(&self, name: &str, bytes: u64) -> io::Result<()> {
         super::create_disk_image(name, bytes, |path| {
             #[cfg(target_os = "macos")]
-            return super::vz::formatter::format(path, &super::disk_mkfs_options(), None);
+            return super::vz::formatter::format(path, &super::disk_mkfs_options(), None, None);
             // Linux builds this module only for its lints.
             #[cfg(not(target_os = "macos"))]
             unreachable!("no formatter for {}", path.display())
@@ -1230,24 +1221,6 @@ struct ListedConfiguration {
     #[serde(rename = "creationDate")]
     created: String,
     resources: ListedResources,
-    mounts: Vec<ListedMount>,
-}
-
-#[derive(Deserialize)]
-struct ListedMount {
-    source: String,
-    destination: String,
-}
-
-fn allocated_bytes(path: &Path) -> io::Result<u64> {
-    let metadata = std::fs::symlink_metadata(path)?;
-    let mut bytes = metadata.blocks() * 512;
-    if metadata.is_dir() {
-        for entry in std::fs::read_dir(path)? {
-            bytes += allocated_bytes(&entry?.path())?;
-        }
-    }
-    Ok(bytes)
 }
 
 /// The image a box runs, as the runtime records it.

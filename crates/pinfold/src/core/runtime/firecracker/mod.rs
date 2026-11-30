@@ -261,10 +261,9 @@ fn vmm_alive(record: &ownership::Record) -> io::Result<bool> {
         .iter()
         .filter(|disk| !disk.readonly)
         .filter_map(|disk| Some(root?.join("disks").join(format!("{}.ext4", disk.name))));
-    for image in disks
-        .chain([vm::tmp_image(&record.state_dir)])
-        .chain(crate::core::image::linux::work_images(&record.state_dir))
-    {
+    for image in disks.chain([vm::tmp_image(&record.state_dir)]).chain(
+        crate::core::image::preparation::work_images(&record.state_dir),
+    ) {
         let file = match fs::File::open(&image) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,

@@ -444,3 +444,23 @@ fn guest_vars(plan: &Plan, values: &Values) -> Vec<(String, OsString)> {
     }
     vars
 }
+
+/// A tree's KiB in 4 KiB blocks, and its entries.
+pub(crate) fn tree_size(dir: &Path, cancel: Option<&AtomicBool>) -> io::Result<(u64, u64)> {
+    cancel.map_or(Ok(()), crate::core::pipe::check_cancel)?;
+    let (mut kib, mut entries) = (4, 1);
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let metadata = entry.metadata()?;
+        if metadata.is_dir() {
+            let (inner_kib, inner_entries) = tree_size(&entry.path(), cancel)?;
+            kib += inner_kib;
+            entries += inner_entries;
+        } else {
+            kib += metadata.len().div_ceil(4096) * 4;
+            entries += 1;
+        }
+        cancel.map_or(Ok(()), crate::core::pipe::check_cancel)?;
+    }
+    Ok((kib, entries))
+}

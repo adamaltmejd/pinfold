@@ -152,11 +152,54 @@ impl Connection {
     }
 }
 
-/// Serve the bound box socket and create its log. All request workers,
+/// Where guest connections arrive: a bound socket (Firecracker's
+/// `v.sock_3128`, Apple's forwarded socket), or VZ's listener handing over
+/// one stream per connection.
+pub enum Incoming {
+    Listener(UnixListener),
+    #[cfg(target_os = "macos")]
+    Handed(mpsc::Receiver<UnixStream>),
+}
+
+impl Incoming {
+    /// The next connection, or `None` after 100 ms without one.
+    fn next(&self) -> io::Result<Option<UnixStream>> {
+        let listener = match self {
+            Self::Listener(listener) => listener,
+            #[cfg(target_os = "macos")]
+            Self::Handed(handed) => {
+                return match handed.recv_timeout(Duration::from_millis(100)) {
+                    Ok(client) => Ok(Some(client)),
+                    Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        Err(io::Error::other("the proxy's connection source closed"))
+                    }
+                };
+            }
+        };
+        let mut ready = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
+        match poll(&mut ready, 100u16) {
+            Ok(0) | Err(nix::errno::Errno::EINTR) => return Ok(None),
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
+        let accepted = {
+            let _guard = crate::core::process::fork_guard();
+            listener.accept()
+        };
+        match accepted {
+            Ok((client, _)) => Ok(Some(client)),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// Serve the guest's connections and create its log. All request workers,
 /// including a synchronous token refresh, are joined by `Server::stop`.
 /// `issued` is the leaf routed hosts are served with.
 pub fn start(
-    listener: UnixListener,
+    listener: Incoming,
     egress: &Egress,
     values: &Values,
     codex: Option<login::Token>,
@@ -165,7 +208,11 @@ pub fn start(
 ) -> io::Result<Server> {
     let rules = Arc::new(Rules::new(egress, values, codex, issued)?);
     runs::open_log(&log)?;
-    listener.set_nonblocking(true)?;
+    match &listener {
+        Incoming::Listener(listener) => listener.set_nonblocking(true)?,
+        #[cfg(target_os = "macos")]
+        Incoming::Handed(_) => {}
+    }
     let (failure, failed) = oneshot::channel();
     let log = Arc::new(AuditLog {
         path: log,
@@ -339,7 +386,7 @@ fn tls_config() -> Arc<ClientConfig> {
 }
 
 fn serve(
-    listener: UnixListener,
+    listener: Incoming,
     rules: Arc<Rules>,
     log: Arc<AuditLog>,
     control: Arc<Control>,
@@ -352,20 +399,8 @@ fn serve(
                     .join()
                     .map_err(|_| io::Error::other("proxy request worker panicked"))?;
             }
-            let mut ready = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
-            match poll(&mut ready, 100u16) {
-                Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
-                Err(error) => return Err(error.into()),
-                Ok(_) => {}
-            }
-            let accepted = {
-                let _guard = crate::core::process::fork_guard();
-                listener.accept()
-            };
-            let (mut client, _) = match accepted {
-                Ok(client) => client,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                Err(error) => return Err(error),
+            let Some(mut client) = listener.next()? else {
+                continue;
             };
             // Darwin may inherit the listener's nonblocking flag.
             client.set_nonblocking(false)?;

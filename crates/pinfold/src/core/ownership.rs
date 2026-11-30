@@ -223,11 +223,13 @@ fn mark_retiring(record: &mut Record) -> io::Result<()> {
 }
 
 /// Authorize orphan mutations while the caller holds this name's lock.
-#[cfg(target_os = "linux")]
+/// On macOS only a build job uses it, whose VM the caller saw end
+/// (`preparation::wait_orphan`).
 pub fn retire_orphan(name: &str, _lock: &Flock<File>) -> io::Result<Option<Record>> {
     let Some(mut record) = record(name)? else {
         return Ok(None);
     };
+    #[cfg(target_os = "linux")]
     crate::core::runtime::runtime().down(name)?;
     mark_retiring(&mut record)?;
     Ok(Some(record))
@@ -386,7 +388,7 @@ impl Claim {
     }
 
     /// Builder recovery must authorize mutations before restoring old state.
-    #[cfg(target_os = "linux")]
+    /// On macOS the caller saw the job's VM end (`preparation::wait_orphan`).
     pub fn retire_previous(&mut self) -> io::Result<()> {
         let old = record(&self.name)?;
         if self.record.as_ref().is_some_and(|held| {
@@ -396,6 +398,7 @@ impl Claim {
             return Err(io::Error::other("the retiring claim no longer matches"));
         }
         if let Some(mut old) = old {
+            #[cfg(target_os = "linux")]
             crate::core::runtime::runtime().down(&self.name)?;
             mark_retiring(&mut old)?;
             if let Some(held) = self.record.as_mut()
