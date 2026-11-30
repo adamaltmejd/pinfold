@@ -4,8 +4,10 @@
 //! exactly the builder root, read-only, and the one empty image it
 //! formats. It has no network device, proxy or workload.
 
+use std::ffi::CString;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -17,6 +19,7 @@ use std::time::{Duration, Instant};
 use nix::fcntl::FlockArg;
 
 use super::{Config, Disk, Event, Vm};
+use crate::core::runtime::{Unconfirmed, unconfirmed};
 use crate::core::{artifacts, ownership, pipe};
 use crate::init::exec_wire::{FAILED, FrameReader, write_frame};
 use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY};
@@ -31,7 +34,8 @@ const POLL: Duration = Duration::from_millis(50);
 const CONSOLE_TAIL: u64 = 64 * 1024;
 
 /// Format `image`, an empty file, as ext4 with `mkfs.ext4`'s `options`,
-/// then unpack `input`, a tree pinfold made, onto it.
+/// then unpack `input`, a tree pinfold made, onto it. A failure after which
+/// the VM may still hold `image` is [`Unconfirmed`].
 pub(crate) fn format(
     image: &Path,
     options: &[impl AsRef<str>],
@@ -62,34 +66,43 @@ pub(crate) fn format(
         disks: &disks,
         console: &console,
         proxy: None,
+        balloon: false,
     })
     .and_then(|vm| {
         let formatted = run(&vm, options, input, deadline, cancel);
-        let stopped = vm.stop();
-        formatted.and(stopped)?;
+        match vm.stop_clean() {
+            Err(error) if unconfirmed(&error) => return Err(error),
+            stopped => formatted.and(stopped)?,
+        }
         in_time(deadline)
     })
-    .map_err(|error| match console_tail(&console) {
-        Some(tail) if !tail.trim().is_empty() => io::Error::new(
-            error.kind(),
-            format!(
+    .map_err(|error| {
+        let text = match console_tail(&console) {
+            Some(tail) if !tail.trim().is_empty() => format!(
                 "formatter: {error}\nguest console:\n{}",
                 crate::formatting::terminal_text(&tail)
             ),
-        ),
-        _ => io::Error::new(error.kind(), format!("formatter: {error}")),
+            _ => format!("formatter: {error}"),
+        };
+        if unconfirmed(&error) {
+            io::Error::other(Unconfirmed(text))
+        } else {
+            io::Error::new(error.kind(), text)
+        }
     });
     let _ = fs::remove_file(&console);
     result
 }
 
-/// The `/tmp` template in the state root, which each start clones. It is
-/// formatted once, on first use, under the state root's template lock, and
-/// published by rename.
-pub(crate) fn tmp_template(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
+/// Make `image`, a box's `/tmp` image, an APFS clone of the state root's
+/// template (Disks). On first use, under the state root's template lock,
+/// the formatter formats `image` itself, which the box's claim records, so
+/// recovery can probe a formatter that may still hold it; the template is
+/// then its clone, published by rename.
+pub(crate) fn tmp_image(image: &Path, cancel: Option<&AtomicBool>) -> io::Result<()> {
     let template = crate::dirs::state_dir()?.join("tmp-template.ext4");
     if template.is_file() {
-        return Ok(template);
+        return clone(&template, image);
     }
     let key = format!("tmp-template:{}", crate::dirs::state_root_key()?);
     let _lock = loop {
@@ -103,24 +116,37 @@ pub(crate) fn tmp_template(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
         }
     };
     if template.is_file() {
-        return Ok(template);
+        return clone(&template, image);
     }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(image)?
+        .set_len(super::super::TMP_BYTES)?;
+    format(image, &super::super::TMP_MKFS_OPTIONS, None, cancel)?;
     fs::create_dir_all(template.parent().expect("the template has a directory"))?;
     let staging = template.with_extension(format!("ext4.{}", std::process::id()));
-    let made = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&staging)?
-        .set_len(super::super::TMP_BYTES)
-        .and_then(|()| format(&staging, &super::super::TMP_MKFS_OPTIONS, None, cancel))
-        .and_then(|()| fs::rename(&staging, &template));
-    if let Err(error) = made {
+    let _ = fs::remove_file(&staging);
+    let published = clone(image, &staging).and_then(|()| fs::rename(&staging, &template));
+    if published.is_err() {
         let _ = fs::remove_file(&staging);
-        return Err(error);
     }
-    Ok(template)
+    published
+}
+
+/// An APFS clone of `source` at `target`: it shares the source's blocks
+/// until either is written.
+fn clone(source: &Path, target: &Path) -> io::Result<()> {
+    let (source, target) = (
+        CString::new(source.as_os_str().as_bytes())?,
+        CString::new(target.as_os_str().as_bytes())?,
+    );
+    // SAFETY: two valid paths.
+    if unsafe { nix::libc::clonefile(source.as_ptr(), target.as_ptr(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Answer the guest's boot with BOOT and FORMAT, write the input when it

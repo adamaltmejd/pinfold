@@ -693,8 +693,6 @@ pub fn resolve(reference: &str) -> io::Result<Option<ImageInfo>> {
         .map(|image| info(id, reference, image)))
 }
 
-// Box starts read these; macOS boxes do not use the catalog yet.
-#[cfg(target_os = "linux")]
 fn startup_lock(key: &str, operation: FlockArg) -> io::Result<Flock<File>> {
     let mut file = ownership::open_lock(key)?;
     loop {
@@ -714,7 +712,6 @@ fn startup_lock(key: &str, operation: FlockArg) -> io::Result<Flock<File>> {
 }
 
 /// Resolve and protect the same generation before starting a box.
-#[cfg(target_os = "linux")]
 pub fn resolve_leased(reference: &str) -> io::Result<Result<(ImageInfo, Flock<File>), String>> {
     let _lock = startup_lock(&key("catalog")?, FlockArg::LockExclusiveNonblock)?;
     Ok(match resolve(reference)? {
@@ -731,7 +728,6 @@ pub fn resolve_leased(reference: &str) -> io::Result<Result<(ImageInfo, Flock<Fi
 }
 
 /// The completed opaque root and image environment. This never converts.
-#[cfg(target_os = "linux")]
 pub fn root(id: &str) -> io::Result<(PathBuf, Vec<(String, String)>)> {
     let catalog = read_catalog()?;
     let image = catalog

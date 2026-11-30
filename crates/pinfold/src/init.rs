@@ -41,17 +41,28 @@ mod unpack;
 pub use pid1::run;
 
 /// Private exec metadata is removed before restoring caller-named variables.
+#[cfg(target_os = "linux")]
 pub const EXEC_METADATA: &str = "PINFOLD_EXEC_METADATA";
 
 /// The host port PID 1 dials for its boot request.
 pub const BOOT_PORT: u32 = 1000;
-/// PID 1's own port: a box's unmount at `down`, the formatter's input.
+/// The exec service's port. Unprivileged: the service holds no capability.
+pub const EXEC_PORT: u32 = 1024;
+/// PID 1's own port: a box's unmount at `down` and memory stream, the
+/// formatter's input.
 pub const CONTROL_PORT: u32 = 1025;
 /// The host port of a box's or a build's proxy.
 pub const PROXY_PORT: u32 = 3128;
 pub const BOOT: u8 = b'B';
 pub const CLEAN: u8 = b'C';
 pub const READY: u8 = b'R';
+pub const ENV_SET: u8 = b'v';
+pub const STAT: u8 = b'S';
+pub const UNMOUNT: u8 = b'U';
+/// On a macOS box, the owner's memory stream (Memory), on
+/// [`CONTROL_PORT`]: PID 1 reads and discards what follows on the
+/// connection until it ends.
+pub const HEARTBEAT: u8 = b'H';
 /// The formatter's one request, after BOOT: the device to format,
 /// `mkfs.ext4`'s options (count u32, strings), then input u8. With input
 /// the guest mounts the new filesystem, answers READY, accepts one
@@ -120,6 +131,7 @@ pub(crate) fn decode_hex(value: &[u8]) -> io::Result<Vec<u8>> {
 pub const BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 
 /// The most of an image's bundle pinfold copies; Debian's is about 220 KiB.
+#[cfg(target_os = "linux")]
 pub const MAX_BUNDLE: usize = 4 * 1024 * 1024;
 
 /// One entry of a `from` copy stream: a tag byte, the relative path as a

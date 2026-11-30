@@ -1,7 +1,7 @@
 //! Disks: named images that outlive boxes. Attachments are recorded under
 //! each box's claim; a writable attachment marks the disk unclean until
 //! `down` confirms it. A disk pinfold creates is marked unfilled until its
-//! box comes ready; an unfilled disk counts as absent.
+//! box is admitted; an unfilled disk counts as absent.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -81,43 +81,46 @@ impl Claimed {
         with_deadline(
             std::time::Duration::from_secs(300),
             |cancel| match startup_locks(&names, cancel) {
-                Ok(_locks) => {
-                    let attached = match complete_attachments(Some(name)) {
-                        Ok(attached) => attached,
-                        Err(error) => {
-                            diagnostic(format_args!("startup cleanup: disk attachments: {error}"));
-                            return;
-                        }
-                    };
-                    for disk in self
-                        .created
-                        .iter()
-                        .filter(|disk| !attached.contains_key(&disk.name))
-                    {
-                        let result = runtime
-                            .remove_disk(&disk.name)
-                            .and_then(|()| unmark(&disk.name, UNCLEAN))
-                            .and_then(|()| unmark(&disk.name, UNFILLED));
-                        if let Err(error) = result {
-                            diagnostic(format_args!(
-                                "startup cleanup: disk {:?}: {error}",
-                                disk.name
-                            ));
-                        }
-                    }
-                    for disk in self
-                        .marked
-                        .iter()
-                        .filter(|disk| !attached.contains_key(*disk))
-                    {
-                        if let Err(error) = unmark(disk, UNCLEAN) {
-                            diagnostic(format_args!("startup cleanup: disk {disk:?}: {error}"));
-                        }
-                    }
-                }
+                Ok(_locks) => self.undo_locked(runtime, name),
                 Err(error) => diagnostic(format_args!("startup cleanup: disk locks: {error}")),
             },
         );
+    }
+
+    /// [`Claimed::undo`], for a caller that holds its disks' locks.
+    fn undo_locked(&self, runtime: &dyn Runtime, name: &str) {
+        let attached = match complete_attachments(Some(name)) {
+            Ok(attached) => attached,
+            Err(error) => {
+                diagnostic(format_args!("startup cleanup: disk attachments: {error}"));
+                return;
+            }
+        };
+        for disk in self
+            .created
+            .iter()
+            .filter(|disk| !attached.contains_key(&disk.name))
+        {
+            let result = runtime
+                .remove_disk(&disk.name)
+                .and_then(|()| unmark(&disk.name, UNCLEAN))
+                .and_then(|()| unmark(&disk.name, UNFILLED));
+            if let Err(error) = result {
+                diagnostic(format_args!(
+                    "startup cleanup: disk {:?}: {error}",
+                    disk.name
+                ));
+            }
+        }
+        for disk in self
+            .marked
+            .iter()
+            .filter(|disk| !attached.contains_key(*disk))
+        {
+            if let Err(error) = unmark(disk, UNCLEAN) {
+                diagnostic(format_args!("startup cleanup: disk {disk:?}: {error}"));
+            }
+        }
     }
 }
 
@@ -147,7 +150,6 @@ pub fn claim(
     runtime: &dyn Runtime,
     claim: &mut Claim,
     plan: &Plan,
-    init: &Path,
     existing_only: bool,
     directories: &[Directory],
     cancel: &AtomicBool,
@@ -157,7 +159,7 @@ pub fn claim(
         return Ok(Claimed::default());
     }
     let names: BTreeSet<&str> = disks.iter().map(|disk| disk.name.as_str()).collect();
-    let locks = startup_locks(&names, cancel).map_err(Err)?;
+    let _locks = startup_locks(&names, cancel).map_err(Err)?;
     check_cancel(cancel).map_err(Err)?;
     let existing: BTreeSet<String> = runtime
         .list_disks()
@@ -238,9 +240,25 @@ pub fn claim(
         claimed.created.push(disk.clone());
     }
     let mut created = Vec::new();
-    #[cfg(not(target_os = "linux"))]
-    let mut helper_attempted = false;
+    let new: BTreeSet<String> = claimed
+        .created
+        .iter()
+        .map(|disk| disk.name.clone())
+        .collect();
+    let attachments = |formatting: bool| {
+        disks
+            .iter()
+            .map(|disk| Attachment {
+                name: disk.name.clone(),
+                readonly: disk.readonly && !(formatting && new.contains(&disk.name)),
+            })
+            .collect()
+    };
     let result = (|| {
+        // The claim records every disk before any is made, and a new one
+        // as written, so its liveness covers a formatter VM writing one
+        // (Disks).
+        claim.attach(attachments(true))?;
         for disk in &claimed.created {
             check_cancel(cancel)?;
             if existing.contains(&disk.name)
@@ -259,6 +277,7 @@ pub fn claim(
             runtime.create_disk(&disk.name, disk.bytes())?;
             created.push(disk.clone());
         }
+        claim.attach(attachments(false))?;
         check_cancel(cancel)?;
         for disk in disks.iter().filter(|disk| !disk.readonly) {
             if !unclean(&disk.name)? {
@@ -266,15 +285,6 @@ pub fn claim(
                 claimed.marked.push(disk.name.clone());
             }
         }
-        claim.attach(
-            disks
-                .iter()
-                .map(|disk| Attachment {
-                    name: disk.name.clone(),
-                    readonly: disk.readonly,
-                })
-                .collect(),
-        )?;
         // Preparation may write reused disks before ordinary startup.
         // A failed or interrupted preparation must not roll their dirty marks back.
         claimed.marked.retain(|name| {
@@ -285,38 +295,17 @@ pub fn claim(
                     })
             })
         });
-        let names: Vec<&str> = created.iter().map(|disk| disk.name.as_str()).collect();
-        #[cfg(not(target_os = "linux"))]
-        {
-            helper_attempted = true;
-            claim.starting();
-        }
-        // Published attachments retain exclusivity while preparation uses IPC.
-        drop(locks);
-        runtime.own_disks(
-            &names,
-            plan,
-            init,
-            claim.generation(),
-            directories,
-            &claimed.fills,
-            cancel,
-        )?;
-        #[cfg(not(target_os = "linux"))]
-        claim.preparation_done();
         Ok(())
     })();
     if let Err(error) = result {
-        claimed.created = created;
-        #[cfg(not(target_os = "linux"))]
-        if helper_attempted {
-            if crate::core::runtime::apple::preparation_unremoved(&error) {
-                return Err(Err(error));
-            }
-            claim.preparation_done();
+        // A formatter VM that may still write its disk keeps the claim
+        // and the disk, so recovery can probe it.
+        if crate::core::runtime::unconfirmed(&error) {
+            return Err(Err(error));
         }
+        claimed.created = created;
         match claim.retire() {
-            Ok(()) => claimed.undo(runtime, name),
+            Ok(()) => claimed.undo_locked(runtime, name),
             Err(error) => diagnostic(format_args!("startup cleanup: retirement: {error}")),
         }
         return Err(Err(error));
@@ -388,7 +377,7 @@ fn record_attachments(
 
 /// Written before a writable attachment; only a confirmed `down` removes it.
 const UNCLEAN: &str = "unclean";
-/// Written before pinfold creates a disk; removed once its box is ready.
+/// Written before pinfold creates a disk; removed once its box is admitted.
 const UNFILLED: &str = "unfilled";
 
 fn marker(name: &str, kind: &str) -> io::Result<PathBuf> {
@@ -421,8 +410,8 @@ fn unmark(name: &str, kind: &str) -> io::Result<()> {
     crate::core::absent_ok(fs::remove_file(marker(name, kind)?))
 }
 
-/// Once the box is ready, its new disks hold their `from`, synced in the
-/// guest. Each is made durable before its mark goes, and the removal is
+/// Once the box is admitted, its new disks hold their `from`, synced in
+/// the guest. Each is made durable before its mark goes, and the removal is
 /// durable too: a mark that came back after a crash would have the next
 /// `up` replace a disk that holds work.
 pub fn filled(runtime: &dyn Runtime, created: &[Disk]) -> io::Result<()> {

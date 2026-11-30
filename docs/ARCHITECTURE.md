@@ -401,8 +401,8 @@ resources. `disk-in-use`, `disk-unclean` and `limit` are decided after
 the claim; they release it and leave no state. Failed-start cleanup removes
 claimed state and any disk this `up` created when no runtime was created or
 its removal is confirmed, subject to the disk deletion checks below. If stop
-or removal cannot confirm an existing runtime is gone, the claim, state and
-disks remain for checked recovery. Fetched artifacts and ordinary home seeds
+or removal cannot confirm an existing runtime is gone, or VZ never completes
+a VM's start, the claim, state and disks remain for checked recovery. Fetched artifacts and ordinary home seeds
 may already exist and are not rolled back.
 Stable coordination lock files may remain. `up` resolves `image` in the
 local image catalog (Image preparation); `image-missing` means it could
@@ -757,8 +757,9 @@ run ...` (or `events`); it may never have existed or have been removed
   value, fails startup. It forks the
   exec service as the host uid with every capability set empty, in a
   root-owned work cgroup that holds the pids cap and that box work cannot
-  leave, and keeps only `CAP_SYS_ADMIN` itself. PID 1 then only reaps and
-  answers Lifecycle step 7's unmount; it handles no workload bytes. All
+  leave, and keeps only `CAP_SYS_ADMIN` itself. PID 1 then only reaps,
+  answers Lifecycle step 7's unmount and, on macOS, holds the memory
+  stream; it handles no workload bytes. All
   agent boxes disable nested user namespaces; workloads requiring them are
   unsupported.
 - PID 1 never powers the VM off. On macOS, after init answers the
@@ -804,8 +805,8 @@ Builder, converter and formatter VMs carry none.
   - It acts only under host memory pressure. It polls
     `kern.memorystatus_vm_pressure_level` each second; the dispatch
     memory-pressure source only wakes it.
-  - Init streams MemAvailable and PSI to the owner over the box's vsock,
-    on a connection the owner opens (Transport). The owner's heartbeat
+  - PID 1 streams MemAvailable and PSI to the owner over the box's
+    vsock, on a connection the owner opens (Transport). The owner's heartbeat
     on it carries nothing init uses. The guest boots with `psi=1`.
   - On warn or critical, the target becomes the guest's use plus a
     margin, applied only after the memory the guest freed has been idle
@@ -1408,8 +1409,8 @@ attachment. A host tree reaches it only as an image
 preparation input (the builder's context and selected bases, the
 converter's OCI layout), and only as a tar stream over a vsock
 connection the owner opens; no host bind or virtio-fs input attaches.
-For such an input init formats the disk, mounts it and unpacks the
-stream onto it, then syncs and unmounts it before its terminal frame. With no workload, its output is
+Init formats the disk, mounts it, removes the empty `lost+found`, unpacks
+such an input's stream onto it, then syncs and unmounts it before its terminal frame. With no workload, its output is
 exempt from the ban on reading a guest-writable disk, and from nothing
 else: the host never mounts it. On both platforms only the host writes
 the builder's selected-bases backing; on macOS it copies the formatter's
@@ -1643,8 +1644,10 @@ root in its guest on both platforms. Linux formats every other image on
 the host. macOS formats in the formatter VM (Image preparation): a new
 disk, whatever its `size`, when it is created; the `/tmp` template; and
 image preparation's cache, work and input disks. Each macOS start's
-`/tmp` is an APFS clone of that 64 GiB template, which is formatted once
-and kept in the state root, into the generation's state directory.
+`/tmp` is an APFS clone of that 64 GiB template, kept in the state root,
+in the generation's state directory. The first start formats its own
+`/tmp` image, which its claim records, and publishes the template as its
+clone.
 
 - **Attachment:** at `up`, after the claim. One box may attach a disk writable; while it does,
   another `up` naming that disk is refused as `disk-in-use`. Boxes may

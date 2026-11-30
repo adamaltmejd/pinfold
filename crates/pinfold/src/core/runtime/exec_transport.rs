@@ -1,4 +1,4 @@
-//! Framed command stdio shared by vsock and Apple's native exec pipes.
+//! Framed command stdio over a box's exec connection.
 
 use crate::core::process::StdioRelay;
 use crate::core::runtime::terminal::{Raw, Winch, window};
@@ -428,22 +428,12 @@ pub(super) struct Cancellable<'a, T> {
 }
 
 impl<'a, T> Cancellable<'a, T> {
-    #[cfg(target_os = "linux")]
     pub(super) fn startup(connection: T, cancel: &'a AtomicBool) -> Self {
         Self {
             connection,
             cancel: Some(cancel),
             operation: "startup",
             interval_ms: 100,
-        }
-    }
-
-    pub(super) fn preparation(connection: T, cancel: &'a AtomicBool) -> Self {
-        Self {
-            connection,
-            cancel: Some(cancel),
-            operation: "disk preparation",
-            interval_ms: 20,
         }
     }
 

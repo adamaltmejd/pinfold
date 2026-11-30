@@ -26,8 +26,6 @@ use crate::dirs;
 
 pub use catalog::{list as list_images, remove as remove_image, resolve as resolve_image};
 pub use job::build;
-#[cfg(target_os = "linux")]
-pub(crate) use job::work_images;
 
 pub(crate) use crate::image_limits::{OCI_BYTES, ROOT_BYTES};
 pub(crate) const LOCAL_BASE_BYTES: u64 = 1 << 30;
@@ -62,11 +60,10 @@ pub fn purge_build_cache() -> io::Result<()> {
 }
 
 /// Retire a dead build owner's claim, under its name lock, once no VM
-/// holds an image the claim records, restoring permissions on its
-/// recorded state first; that state may be another builder version's or
-/// another cache root's.
+/// holds an image the claim records (`Runtime::down`), restoring
+/// permissions on its recorded state first; that state may be another
+/// builder version's or another cache root's.
 pub(crate) fn retire_orphan_job(name: &str, lock: &Flock<File>) -> io::Result<()> {
-    vmm::wait_orphan(name)?;
     if let Some(record) = ownership::retire_orphan(name, lock)? {
         job::writable_snapshot(&record.state_dir)?;
         ownership::remove_record(name, &record.generation)?;

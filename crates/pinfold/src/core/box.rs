@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::process::ExitStatus;
 
 use tokio::io::AsyncReadExt;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -34,7 +33,6 @@ pub struct Box {
     /// The box's generation, which names its run records.
     pub run_id: String,
     ownership: ownership::Claim,
-    #[cfg(target_os = "linux")]
     _image_lease: nix::fcntl::Flock<std::fs::File>,
     /// The spec's disks, recorded clean once `down` removes the box.
     disks: Vec<Disk>,
@@ -47,13 +45,13 @@ pub struct Box {
 }
 
 /// What stopped the box.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shutdown {
     StdinEof,
     Signal,
     AuditLog,
-    /// The box ended on its own: its runtime client or its VM exited.
-    BoxExited(ExitStatus),
+    /// The box's VM ended on its own: the `exited` detail.
+    BoxExited(String),
 }
 
 impl Shutdown {
@@ -70,7 +68,7 @@ impl Shutdown {
     /// The `down` line's detail: the exit status of a box that exited.
     pub fn detail(&self) -> Option<String> {
         match self {
-            Shutdown::BoxExited(status) => Some(status.to_string()),
+            Shutdown::BoxExited(detail) => Some(detail.clone()),
             _ => None,
         }
     }
@@ -294,33 +292,8 @@ impl Box {
             .image
             .clone()
             .expect("a validated spec has an image after profile resolution");
-        // The runtime resolves the reference, so every spelling it resolves
-        // locally is accepted. It is still given `image`, not the id.
         let image_plan = plan.clone();
         let selected = image.clone();
-        #[cfg(not(target_os = "linux"))]
-        let identity = startup_work(
-            signals,
-            &mut cancel_start,
-            early_claim.as_mut(),
-            move || {
-                crate::core::image::service::resolve_image(&selected)
-                    .map_err(|error| {
-                        refused(&image_plan, RefusalReason::Runtime, error.to_string())
-                    })?
-                    .ok_or_else(|| {
-                        refused(
-                            &image_plan,
-                            RefusalReason::ImageMissing,
-                            format!(
-                                "image {selected:?} is not present locally; build or pull it first"
-                            ),
-                        )
-                    })
-            },
-        )
-        .await?;
-        #[cfg(target_os = "linux")]
         let (identity, image_lease) = startup_work(
             signals,
             &mut cancel_start,
@@ -357,8 +330,8 @@ impl Box {
                 resolve_logins(&plan, &values, signals, &mut cancel_start).await?
             }
         };
-        // The image's identity labels are the box's too: Apple copies no
-        // image label onto a box. Every image also carries the other
+        // The image's identity labels are the box's too. Every image
+        // also carries the other
         // families empty, so pinfold's own label (`dev.pinfold.project` for
         // `pinfold -- CMD`) must win over the image's empty one. A caller spec
         // cannot name this namespace, so no other clash can happen.
@@ -383,46 +356,38 @@ impl Box {
             Some(claim) => claim,
             None => take_claim(&plan, signals, &mut cancel_start).await?,
         };
-        // Linux inventory is pinfold's own claims, which this one now holds.
-        #[cfg(target_os = "macos")]
-        let occupied = {
-            let inventory_name = plan.name.clone();
-            startup_work(
-                signals,
-                &mut cancel_start,
-                prepared_early.then_some(&mut claim),
-                move || Ok(runtime.list()?.iter().any(|box_| box_.id == inventory_name)),
-            )
-            .await?
-        };
-        #[cfg(not(target_os = "macos"))]
-        let occupied = false;
-        if occupied {
-            return Err(refused(
-                &plan,
-                RefusalReason::NameInUse,
-                format!("the runtime already has a box named {:?}", plan.name),
-            ));
-        }
         if !prepared_early {
             claim
                 .prepare(&state_dir, false, Vec::new())
                 .map_err(|error| ownership_error(&plan, error))?;
         }
+        let run_id = claim.generation().to_string();
+        plan.labels
+            .insert(ownership::GENERATION_LABEL.to_string(), run_id.clone());
+        // The inventory is this record. Its labels are the box's and under
+        // them the image's. It is published before any disk is made, so a
+        // failed write leaves nothing to roll back.
+        let mut labels = identity.labels.clone();
+        labels.extend(plan.labels.clone());
+        claim.describe(ownership::Described {
+            labels,
+            image_id: identity.id.clone(),
+            image_ref: image.clone(),
+            created: crate::core::rfc3339(crate::core::now() as i64),
+            memory: plan.memory.clone(),
+        })?;
         // Disk refusals come after the name claim; returning drops the
         // claim, which removes its record and state.
         let mut control = claim.take_startup_control();
         let disk_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancel = disk_cancel.clone();
-        let (disk_plan, disk_init, disk_directories) =
-            (plan.clone(), init.to_path_buf(), directories.clone());
+        let (disk_plan, disk_directories) = (plan.clone(), directories.clone());
         let mut preparing_disks = tokio::task::spawn_blocking(move || {
             let result = crate::core::process::with_cancellation(worker_cancel.clone(), || {
                 disk::claim(
                     runtime,
                     &mut claim,
                     &disk_plan,
-                    &disk_init,
                     existing_only,
                     &disk_directories,
                     &worker_cancel,
@@ -450,43 +415,31 @@ impl Box {
         let (mut claim, claimed) =
             prepared_disks.map_err(|_| io::Error::other("disk preparation worker failed"))?;
         claim.restore_startup_control(control);
+        // A formatter VM that may still run keeps the claim: dropped, it
+        // leaves its record.
+        let kept = matches!(&claimed, Err(Err(error)) if runtime::unconfirmed(error));
+        if kept {
+            claim.starting();
+        }
         if let Some(stopped) = stopped {
-            match claimed {
-                #[cfg(not(target_os = "linux"))]
-                Err(Err(error)) if runtime::apple::preparation_unremoved(&error) => {
-                    let _ = claim.finish(false).await;
-                    return Err(error.into());
-                }
+            let error = match claimed {
                 Ok(claimed) => {
                     claim.retire()?;
                     claimed.undo(runtime, &plan.name);
+                    stopped
                 }
-                _ => {}
-            }
-            claim.finish(true).await?;
-            return Err(stopped);
+                // A formatter VZ never confirmed stopped is the failure.
+                Err(Err(error)) if kept => error.into(),
+                Err(_) => stopped,
+            };
+            claim.finish(!kept).await?;
+            return Err(error);
         }
         let claimed = match claimed {
             Ok(claimed) => claimed,
             Err(Ok((reason, detail))) => return Err(refused(&plan, reason, detail)),
             Err(Err(error)) => return Err(error.into()),
         };
-        let run_id = claim.generation().to_string();
-        plan.labels
-            .insert(ownership::GENERATION_LABEL.to_string(), run_id.clone());
-        // Linux's inventory is this record. Its labels are the box's and
-        // under them the image's, as a container copies them.
-        if cfg!(target_os = "linux") {
-            let mut labels = identity.labels.clone();
-            labels.extend(plan.labels.clone());
-            claim.describe(ownership::Described {
-                labels,
-                image_id: identity.id.clone(),
-                image_ref: image.clone(),
-                created: crate::core::rfc3339(crate::core::now() as i64),
-                memory: plan.memory.clone(),
-            })?;
-        }
 
         // Dropping a start part-way tears nothing down, so a signal ends it
         // here and `child` says what to remove.
@@ -501,7 +454,7 @@ impl Box {
             audit_done: None,
             cancel: std::sync::Arc::default(),
             preparing: None,
-            helper_unremoved: None,
+            booting: None,
             finishing: None,
         };
         let starting = async {
@@ -512,7 +465,6 @@ impl Box {
             let (observed, egress_log) = start(
                 &mut plan,
                 &values,
-                init,
                 &identity.id,
                 seeding.as_ref(),
                 &state_dir,
@@ -520,14 +472,6 @@ impl Box {
                 &mut progress,
             )
             .await?;
-            // Apple runs the reference; Linux boots `identity.id` itself.
-            #[cfg(not(target_os = "linux"))]
-            if observed.image_id != identity.id {
-                return Err(Stop::Failed(io::Error::other(
-                    "image-changed: box started a different image",
-                )));
-            }
-            disk::filled(runtime, &progress.claimed.created)?;
             // Last before ready: every ready run has a launch record, and a
             // run that fails to start leaves none.
             runs::write_launch(&run_id, launch_record(&plan, &observed, &image))?;
@@ -540,23 +484,60 @@ impl Box {
             stop = claim.stop_requested() => match stop { Ok(()) => Err(Stop::Control), Err(error) => Err(Stop::Failed(error)) },
             started = starting => started,
         };
+        // A new disk holds its `from` now, so it stays even if ready fails;
+        // a start that ended before this leaves it unfilled. Its syncs come
+        // before the final admission, which then sees any exit during them.
         let started = started.and_then(|result| {
-            claim.ready().map_err(Stop::Failed)?;
+            disk::filled(runtime, &progress.claimed.created).map_err(Stop::Failed)?;
+            progress.claimed.created.clear();
             Ok(result)
         });
+        let started = match started {
+            Ok(result) => {
+                // The final admission: the runtime confirms the VM runs now.
+                let exited = async {
+                    match progress.child.as_mut() {
+                        Some(child) => child.exited_now().await,
+                        None => Ok(false),
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    _ = signals.recv() => Err(Stop::Signal),
+                    _ = cancelled(&mut cancel_start) => Err(Stop::Control),
+                    stop = claim.stop_requested() => match stop { Ok(()) => Err(Stop::Control), Err(error) => Err(Stop::Failed(error)) },
+                    exited = exited => match exited {
+                        Ok(true) => Err(Stop::NotReady("box exited before ready".to_string())),
+                        Ok(false) => claim.ready().map(|()| result).map_err(Stop::Failed),
+                        Err(error) => Err(Stop::Failed(error)),
+                    },
+                }
+            }
+            Err(stop) => Err(stop),
+        };
         let (labels, egress_log) = match started {
             Ok(started) => started,
             Err(stop) => {
                 progress
                     .cancel
                     .store(true, std::sync::atomic::Ordering::Relaxed);
+                // A VM whose start or formatter stop VZ never confirmed may
+                // still run: the claim, state and disks stay for recovery,
+                // and a cancelled worker's such failure is the cleanup's.
+                let failed = matches!(&stop, Stop::Failed(error) if runtime::unconfirmed(error));
+                let mut unconfirmed = None;
                 if let Some(preparing) = progress.preparing.take()
                     && let Ok(Err(Stop::Failed(error))) = preparing.await
+                    && runtime::unconfirmed(&error)
                 {
-                    progress.helper_unremoved = progress
-                        .helper_unremoved
-                        .take()
-                        .or(helper_unremoved(&error));
+                    unconfirmed = Some(error);
+                }
+                if let Some(booting) = progress.booting.take() {
+                    match booting.await {
+                        Ok(Ok(child)) => progress.child = Some(child),
+                        Ok(Err(error)) if runtime::unconfirmed(&error) => unconfirmed = Some(error),
+                        _ => {}
+                    }
                 }
                 if let Some(finishing) = progress.finishing.take() {
                     let _ = finishing.await;
@@ -567,18 +548,11 @@ impl Box {
                         let (removed, status) = child.abort(&plan.name).await;
                         (removed, Some(status))
                     }
-                    None => {
-                        #[cfg(target_os = "linux")]
-                        let removed = runtime.down(&plan.name).map(|()| false);
-                        // A CA bundle helper still under the box's name keeps
-                        // the claim, as a disk helper's does.
-                        #[cfg(not(target_os = "linux"))]
-                        let removed = match progress.helper_unremoved.take() {
-                            Some(error) => Err(io::Error::other(error)),
-                            None => Ok(false),
-                        };
-                        (removed, None)
-                    }
+                    None => match unconfirmed {
+                        Some(error) => (Err(error), None),
+                        None if failed => (Err(io::Error::other("unconfirmed")), None),
+                        None => (runtime.down(&plan.name).map(|()| false), None),
+                    },
                 };
                 let workers = stop_proxy(&mut progress.proxy);
                 let removed = removed
@@ -601,7 +575,9 @@ impl Box {
                 if let Err(error) = claim.finish(removed.is_ok()).await {
                     crate::core::process::diagnostic(format_args!("startup cleanup: {error}"));
                 }
-                removed?;
+                if !failed {
+                    removed?;
+                }
                 return Err(match stop {
                     Stop::Signal => UpError::Signal,
                     Stop::Control => UpError::Control,
@@ -623,7 +599,6 @@ impl Box {
             egress_log,
             run_id,
             ownership: claim,
-            #[cfg(target_os = "linux")]
             _image_lease: image_lease,
             disks: plan.disks.clone(),
             _project: project,
@@ -755,12 +730,9 @@ pub fn down(name: &str) -> io::Result<()> {
     if let Some(lock) = ownership::try_name_lock(name)? {
         return remove_orphan(lock);
     }
-    // The owner answers only after teardown, which on Linux includes the
-    // guest's unmount under its own deadline.
-    #[cfg(target_os = "linux")]
-    let wait = ownership::STOP_TIMEOUT + runtime::firecracker::UNMOUNT_TIMEOUT;
-    #[cfg(not(target_os = "linux"))]
-    let wait = ownership::STOP_TIMEOUT;
+    // The owner answers only after teardown, which includes the guest's
+    // unmount under its own deadline.
+    let wait = ownership::STOP_TIMEOUT + runtime::vsock::UNMOUNT_TIMEOUT;
     let stopped = ownership::request_stop(
         name,
         observed.as_ref(),
@@ -869,17 +841,6 @@ impl From<io::Error> for Stop {
     }
 }
 
-/// The error, when a failed preparation left Apple's CA bundle helper
-/// under the box's name.
-fn helper_unremoved(error: &io::Error) -> Option<String> {
-    #[cfg(target_os = "linux")]
-    let _ = error;
-    #[cfg(target_os = "linux")]
-    return None;
-    #[cfg(not(target_os = "linux"))]
-    runtime::apple::preparation_unremoved(error).then(|| error.to_string())
-}
-
 /// Startup resources retained when its future is cancelled.
 struct Starting {
     sockets: runtime::sockets::Sockets,
@@ -889,8 +850,8 @@ struct Starting {
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[allow(clippy::type_complexity)]
     preparing: Option<tokio::task::JoinHandle<Result<(Plan, Prepared, Option<ca::Issued>), Stop>>>,
-    /// Apple's CA bundle helper could not be removed from the box's name.
-    helper_unremoved: Option<String>,
+    /// The runtime's start, off the owner's thread: VZ's may take 30 s.
+    booting: Option<tokio::task::JoinHandle<io::Result<Child>>>,
     finishing: Option<tokio::task::JoinHandle<io::Result<BoxInfo>>>,
     /// The disks claimed for the box, which a failed start releases.
     claimed: disk::Claimed,
@@ -908,7 +869,6 @@ struct Starting {
 async fn start(
     plan: &mut Plan,
     values: &Values,
-    init: &Path,
     image_id: &str,
     seeding: Option<&Seeding>,
     state_dir: &Path,
@@ -922,7 +882,6 @@ async fn start(
     let cancel = progress.cancel.clone();
     let image_id = image_id.to_string();
     let generated = progress.destinations.clone();
-    let init_path = init.to_path_buf();
     let worker = progress
         .preparing
         .insert(tokio::task::spawn_blocking(move || {
@@ -935,15 +894,11 @@ async fn start(
                 &image_id,
                 &cancel,
                 &generated,
-                &init_path,
             )?;
             Ok((resolved, prepared, issued))
         }));
     let prepared = worker.await;
     progress.preparing.take();
-    if let Ok(Err(Stop::Failed(error))) = &prepared {
-        progress.helper_unremoved = progress.helper_unremoved.take().or(helper_unremoved(error));
-    }
     let (resolved, prepared, issued) = prepared
         .map_err(|error| io::Error::other(format!("preparation worker failed: {error}")))??;
     *plan = resolved;
@@ -973,29 +928,42 @@ async fn start(
     // A signal that arrived during the steps above wins the select here,
     // before the runtime is asked to create anything.
     tokio::task::yield_now().await;
-    let child = progress.child.insert(runtime::start(
-        prepared,
-        plan,
-        values,
-        init,
-        socket.as_deref(),
-        &progress.claimed.fills,
-        seeding,
-        &progress.directories,
-    )?);
+    let (booting_plan, booting_values, fills, seeding, directories) = (
+        plan.clone(),
+        values.clone(),
+        progress.claimed.fills.clone(),
+        seeding.cloned(),
+        progress.directories.clone(),
+    );
+    let booting = progress
+        .booting
+        .insert(tokio::task::spawn_blocking(move || {
+            runtime::start(
+                prepared,
+                &booting_plan,
+                &booting_values,
+                socket.as_deref(),
+                &fills,
+                seeding.as_ref(),
+                &directories,
+            )
+        }));
+    let booted = booting.await;
+    progress.booting.take();
+    let child = progress.child.insert(
+        booted.map_err(|error| io::Error::other(format!("startup worker failed: {error}")))??,
+    );
     tokio::select! {
         biased;
         _ = audit_failure(&mut progress.proxy, &mut progress.audit_done) => return Err(Stop::Failed(io::Error::other("audit-log: egress logging failed"))),
         ready = child.ready() => ready.map_err(Stop::NotReady)?,
     }
-    let (name, init, seeding) = (plan.name.clone(), init.to_path_buf(), seeding.cloned());
+    let name = plan.name.clone();
     let cancel = progress.cancel.clone();
     let finishing = progress
         .finishing
         .insert(tokio::task::spawn_blocking(move || {
-            crate::core::process::with_cancellation(cancel.clone(), || {
-                runtime.finish_start(&name, &init, socket.as_deref(), seeding.as_ref(), &cancel)
-            })
+            crate::core::process::with_cancellation(cancel, || runtime.finish_start(&name))
         }));
     let actual = finishing.await;
     progress.finishing.take();
@@ -1056,7 +1024,7 @@ fn launch_record(plan: &Plan, observed: &BoxInfo, image_ref: &str) -> serde_json
         "box": &plan.name,
         "pinfold": env!("CARGO_PKG_VERSION"),
         "runtime": {
-            "name": if cfg!(target_os = "macos") { "apple" } else { "firecracker" },
+            "name": if cfg!(target_os = "macos") { "vz" } else { "firecracker" },
             "version": runtime.version().ok(),
         },
         "image": { "id": &observed.image_id, "ref": image_ref },

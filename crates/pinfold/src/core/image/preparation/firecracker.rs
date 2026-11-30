@@ -31,19 +31,6 @@ pub(super) const SOURCES: &[&[u8]] = &[include_bytes!("firecracker.rs")];
 pub(super) const ROOT: &str = "vdb";
 pub(super) const ATTACHMENTS: [&str; 3] = ["vdc", "vdd", "vde"];
 
-pub(super) fn preflight() -> io::Result<()> {
-    crate::core::runtime::runtime().preflight()
-}
-
-/// Retiring the claim waits for its VMM (`Firecracker::down`).
-pub(super) fn wait_orphan(_name: &str) -> io::Result<()> {
-    Ok(())
-}
-
-pub(super) fn wait_stopped(_name: &str) -> io::Result<()> {
-    Ok(())
-}
-
 /// The bootstrap a job VM boots: the builder root, the VMM and kernel, and
 /// an init disk holding this executable.
 pub(super) struct Boot {

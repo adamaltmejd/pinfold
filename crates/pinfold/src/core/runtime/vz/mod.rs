@@ -7,10 +7,13 @@
 //! it attaches writable and a shared one on each read-only image, for the
 //! VM's life (Transport); pinfold holds no descriptor on them.
 
+pub(crate) mod boxes;
 pub(crate) mod formatter;
 pub(crate) mod initramfs;
 pub(crate) mod tar;
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::io;
 use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixStream;
@@ -23,18 +26,20 @@ use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{AnyThread, DefinedClass, define_class, msg_send};
+use objc2::{AnyThread, DefinedClass, Message, define_class, msg_send};
 use objc2_foundation::{NSArray, NSError, NSObject, NSObjectProtocol, NSString, NSURL};
 use objc2_virtualization::{
     VZDiskImageCachingMode, VZDiskImageStorageDeviceAttachment, VZDiskImageSynchronizationMode,
     VZFileSerialPortAttachment, VZLinuxBootLoader, VZVirtioBlockDeviceConfiguration,
     VZVirtioConsoleDeviceSerialPortConfiguration, VZVirtioEntropyDeviceConfiguration,
     VZVirtioSocketConnection, VZVirtioSocketDevice, VZVirtioSocketDeviceConfiguration,
-    VZVirtioSocketListener, VZVirtioSocketListenerDelegate, VZVirtualMachine,
+    VZVirtioSocketListener, VZVirtioSocketListenerDelegate,
+    VZVirtioTraditionalMemoryBalloonDeviceConfiguration, VZVirtualMachine,
     VZVirtualMachineConfiguration, VZVirtualMachineDelegate, VZVirtualMachineState,
 };
 
 use crate::core::proxy::Handoff;
+use crate::core::runtime::Unconfirmed;
 use crate::init::{BOOT_PORT, PROXY_PORT};
 
 /// VZ's limit on a VM's virtio devices, of every kind together. Its
@@ -69,6 +74,18 @@ pub(crate) struct Config<'a> {
     /// Where guest connections to host port 3128 go; without it the port
     /// has no listener and resets them. A full channel refuses one.
     pub proxy: Option<&'a Handoff>,
+    /// A box's memory balloon (Memory), at its full size.
+    pub balloon: bool,
+}
+
+/// VZ's state of a VM, as the owner classifies an end (Transport).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum State {
+    Stopped,
+    Error,
+    Running,
+    /// Starting, pausing, stopping or any other passing state.
+    Other,
 }
 
 /// What VZ reports to the owner.
@@ -85,12 +102,18 @@ pub(crate) enum Event {
     StopDone(Result<(), String>),
 }
 
-/// A running VM. The boot listener stays for its life.
+/// A running VM. The boot listener stays until [`Connector::close_boot`].
 pub(crate) struct Vm {
-    queue: DispatchRetained<DispatchQueue>,
-    machine: Arc<Mutex<OnQueue>>,
+    connector: Connector,
     sender: Sender<Event>,
     events: Receiver<Event>,
+}
+
+/// Opens connections to a VM's guest listeners, from any thread.
+#[derive(Clone)]
+pub(crate) struct Connector {
+    queue: DispatchRetained<DispatchQueue>,
+    machine: Arc<Mutex<OnQueue>>,
 }
 
 struct Machine {
@@ -100,6 +123,49 @@ struct Machine {
     _boot: Retained<BootListener>,
     _proxy: Option<(Retained<VZVirtioSocketListener>, Retained<ProxyListener>)>,
     _delegate: Retained<Delegate>,
+    /// The connections the owner opened, each until its [`Held`] drops.
+    /// Releasing a connection shuts its socket down, every duplicate's
+    /// included.
+    connections: RefCell<HashMap<u64, Retained<VZVirtioSocketConnection>>>,
+    next: Cell<u64>,
+}
+
+impl Machine {
+    fn hold(&self, connection: &VZVirtioSocketConnection) -> u64 {
+        let key = self.next.get();
+        self.next.set(key + 1);
+        self.connections
+            .borrow_mut()
+            .insert(key, connection.retain());
+        key
+    }
+}
+
+/// A guest connection's VZ side, released when this drops.
+pub(crate) struct Held {
+    connector: Connector,
+    key: Option<u64>,
+}
+
+impl Held {
+    /// Hold the connection for the VM's life: the owner's own few.
+    pub(crate) fn keep(mut self) {
+        self.key = None;
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let Some(key) = self.key else { return };
+        let machine = Arc::clone(&self.connector.machine);
+        // Async: the last holder may drop this on the VM's queue.
+        self.connector.queue.exec_async(move || {
+            let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(machine) = guard.0.as_ref() {
+                machine.connections.borrow_mut().remove(&key);
+            }
+        });
+    }
 }
 
 /// The VZ objects. Only closures run on the VM's queue touch them.
@@ -218,8 +284,8 @@ impl Vm {
     /// Build and start the VM, listening on the boot port, and wait for
     /// VZ's start completion.
     pub(crate) fn start(config: &Config<'_>) -> io::Result<Self> {
-        // The disks, the console, vsock and entropy devices.
-        if config.disks.len() + 3 > VIRTIO_DEVICES {
+        // The disks, the console, vsock, entropy and balloon devices.
+        if config.disks.len() + 3 + usize::from(config.balloon) > VIRTIO_DEVICES {
             return Err(io::Error::other(format!(
                 "a VM has at most {VIRTIO_DEVICES} virtio devices"
             )));
@@ -232,8 +298,7 @@ impl Vm {
         let queue_ref = &queue;
         queue.exec_sync(|| built = Some(build(config, queue_ref, into, sending)));
         let vm = Self {
-            queue,
-            machine,
+            connector: Connector { queue, machine },
             sender,
             events,
         };
@@ -250,7 +315,7 @@ impl Vm {
                     return Err(io::Error::other(format!("VZ start: {detail}")));
                 }
                 Ok(_) => {}
-                Err(_) => return Err(io::Error::other("VZ start timed out")),
+                Err(_) => return Err(io::Error::other(Unconfirmed("VZ start timed out".into()))),
             }
         }
     }
@@ -260,56 +325,53 @@ impl Vm {
     }
 
     /// Connect to the guest's listener on `port`, while `check`, the
-    /// caller's deadline and cancellation, passes.
+    /// caller's deadline and cancellation, passes. VZ holds the connection
+    /// for the VM's life.
     pub(crate) fn connect(
         &self,
         port: u32,
         check: impl Fn() -> io::Result<()>,
     ) -> io::Result<UnixStream> {
-        let (sender, connected) = mpsc::channel();
-        let machine = Arc::clone(&self.machine);
-        self.queue.exec_async(move || {
-            let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
-            let device = &guard.0.as_ref().expect("the VM is built").device;
-            let block = RcBlock::new(
-                move |connection: *mut VZVirtioSocketConnection, error: *mut NSError| {
-                    // SAFETY: VZ passes a valid connection or a valid error.
-                    let result = match unsafe { (connection.as_ref(), error.as_ref()) } {
-                        (Some(connection), _) => {
-                            adopt(connection).ok_or_else(|| "dup failed".to_owned())
-                        }
-                        (None, Some(error)) => Err(described(error)),
-                        (None, None) => Err("no connection".to_owned()),
-                    };
-                    let _ = sender.send(result);
-                },
-            );
+        let (stream, held) = self.connector.connect(port, check)?;
+        held.keep();
+        Ok(stream)
+    }
+
+    pub(crate) fn connector(&self) -> Connector {
+        self.connector.clone()
+    }
+
+    /// VZ's state of the VM now.
+    pub(crate) fn state(&self) -> State {
+        let mut state = State::Other;
+        self.connector.on_queue(|machine| {
             // SAFETY: on the VM's queue.
-            unsafe { device.connectToPort_completionHandler(port, &block) };
+            state = match unsafe { machine.vm.state() } {
+                VZVirtualMachineState::Stopped => State::Stopped,
+                VZVirtualMachineState::Error => State::Error,
+                VZVirtualMachineState::Running => State::Running,
+                _ => State::Other,
+            };
         });
-        loop {
-            match connected.recv_timeout(Duration::from_millis(50)) {
-                Ok(result) => {
-                    return result.map_err(|error| {
-                        io::Error::other(format!("VZ connect to port {port}: {error}"))
-                    });
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => check()?,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(io::Error::other(format!(
-                        "VZ connect to port {port}: no answer"
-                    )));
-                }
-            }
+        state
+    }
+
+    /// [`Vm::stop`], where a guest restart or an unrequested stop fails it.
+    pub(crate) fn stop_clean(self) -> io::Result<()> {
+        match self.stop()? {
+            None => Ok(()),
+            Some(detail) => Err(io::Error::other(detail)),
         }
     }
 
     /// Stop the VM through VZ and wait for its stopped state. A VM
-    /// already stopped, a guest restart or an unrequested stop not yet
-    /// taken from [`Vm::events`], and VZ's error state, fail it.
-    pub(crate) fn stop(self) -> io::Result<()> {
-        let (machine, sender) = (Arc::clone(&self.machine), self.sender.clone());
-        self.queue.exec_async(move || {
+    /// already stopped, and VZ's error state, fail it. A confirmed stop
+    /// returns what came first of a guest restart or an unrequested stop
+    /// not yet taken from [`Vm::events`]. A failure after which the VM may
+    /// still run is [`Unconfirmed`].
+    pub(crate) fn stop(self) -> io::Result<Option<String>> {
+        let (machine, sender) = (Arc::clone(&self.connector.machine), self.sender.clone());
+        self.connector.queue.exec_async(move || {
             let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
             let vm = &guard.0.as_ref().expect("the VM is built").vm;
             // SAFETY: on the VM's queue.
@@ -353,40 +415,143 @@ impl Vm {
             match self.events.recv_timeout(remaining) {
                 Ok(Event::StopDone(result)) => break result,
                 Ok(event) => note(event),
-                Err(_) => return Err(io::Error::other("VZ stop timed out")),
+                Err(_) => return Err(io::Error::other(Unconfirmed("VZ stop timed out".into()))),
             }
         };
-        let mut state = None;
-        let machine = &self.machine;
-        self.queue.exec_sync(|| {
-            let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
-            // SAFETY: on the VM's queue.
-            state = Some(unsafe { guard.0.as_ref().expect("the VM is built").vm.state() });
-        });
+        let state = self.state();
         // VZ sends every event from the queue, so all that came before the
         // state check are in the channel now.
         while let Ok(event) = self.events.try_recv() {
             note(event);
         }
-        if let Some(detail) = unexpected {
-            return Err(io::Error::other(detail));
+        let failed = match (done, state) {
+            (Ok(()), State::Stopped) => return Ok(unexpected),
+            (Err(error), _) => format!("VZ stop: {error}"),
+            (Ok(()), other) => format!("VZ reports the VM in state {other:?} after its stop"),
+        };
+        match state {
+            State::Stopped | State::Error => Err(io::Error::other(failed)),
+            _ => Err(io::Error::other(Unconfirmed(failed))),
         }
-        done.map_err(|error| io::Error::other(format!("VZ stop: {error}")))?;
-        match state.expect("the queue ran") {
-            VZVirtualMachineState::Stopped => Ok(()),
-            other => Err(io::Error::other(format!(
-                "VZ reports the VM in state {} after its stop",
-                other.0
-            ))),
+    }
+}
+
+impl Connector {
+    /// Connect to the guest's listener on `port`, while `check`, the
+    /// caller's deadline and cancellation, passes. The connection stays
+    /// open until its [`Held`] drops.
+    pub(crate) fn connect(
+        &self,
+        port: u32,
+        check: impl Fn() -> io::Result<()>,
+    ) -> io::Result<(UnixStream, Held)> {
+        let (sender, connected) = mpsc::channel();
+        // Taken when the caller gives up, so a later connection is not
+        // held. Only VZ's side holds it strongly: a handler VZ drops
+        // uncalled disconnects the caller.
+        let answer = Arc::new(Mutex::new(Some(sender)));
+        let waiting = Arc::downgrade(&answer);
+        let (machine, connector) = (Arc::clone(&self.machine), self.clone());
+        self.queue.exec_async(move || {
+            let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
+            // A broker client may outlive the VM.
+            let Some(device) = guard.0.as_ref().map(|machine| &machine.device) else {
+                if let Some(sender) = answer.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                    let _ = sender.send(Err("the VM is gone".to_owned()));
+                }
+                return;
+            };
+            let held = Arc::clone(&machine);
+            let block = RcBlock::new(
+                move |connection: *mut VZVirtioSocketConnection, error: *mut NSError| {
+                    let caller = answer.lock().unwrap_or_else(|error| error.into_inner());
+                    // SAFETY: VZ passes a valid connection or a valid error.
+                    let result = match unsafe { (connection.as_ref(), error.as_ref()) } {
+                        // Unheld, the connection is released when this returns.
+                        (Some(_), _) if caller.is_none() => return,
+                        (Some(connection), _) => {
+                            let stream = adopt(connection).ok_or_else(|| "dup failed".to_owned());
+                            let key = held
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner())
+                                .0
+                                .as_ref()
+                                .filter(|_| stream.is_ok())
+                                .map(|machine| machine.hold(connection));
+                            stream.map(|stream| {
+                                (
+                                    stream,
+                                    Held {
+                                        connector: connector.clone(),
+                                        key,
+                                    },
+                                )
+                            })
+                        }
+                        (None, Some(error)) => Err(described(error)),
+                        (None, None) => Err("no connection".to_owned()),
+                    };
+                    if let Some(sender) = caller.as_ref() {
+                        let _ = sender.send(result);
+                    }
+                },
+            );
+            // SAFETY: on the VM's queue.
+            unsafe { device.connectToPort_completionHandler(port, &block) };
+        });
+        loop {
+            match connected.recv_timeout(Duration::from_millis(50)) {
+                Ok(result) => {
+                    return result.map_err(|error| {
+                        io::Error::other(format!("VZ connect to port {port}: {error}"))
+                    });
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Err(error) = check() {
+                        if let Some(answer) = waiting.upgrade() {
+                            answer.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        }
+                        // A connection that came first is released.
+                        drop(connected.try_recv());
+                        return Err(error);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::other(format!(
+                        "VZ connect to port {port}: no answer"
+                    )));
+                }
+            }
         }
+    }
+
+    /// Stop listening for the guest's boot connection: a box's ends at
+    /// ready (Transport).
+    pub(crate) fn close_boot(&self) {
+        self.on_queue(|machine| {
+            // SAFETY: on the VM's queue.
+            unsafe { machine.device.removeSocketListenerForPort(BOOT_PORT) };
+        });
+    }
+
+    /// Run `work` on the VM's queue with its objects, unless they are
+    /// released, and wait for it.
+    fn on_queue(&self, work: impl FnOnce(&Machine) + Send) {
+        let machine = &self.machine;
+        self.queue.exec_sync(|| {
+            let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some(machine) = guard.0.as_ref() {
+                work(machine);
+            }
+        });
     }
 }
 
 impl Drop for Vm {
     /// VZ's objects are released on their queue.
     fn drop(&mut self) {
-        let machine = &self.machine;
-        self.queue.exec_sync(|| {
+        let machine = &self.connector.machine;
+        self.connector.queue.exec_sync(|| {
             let taken = machine
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -459,6 +624,13 @@ fn build(
         configuration.setEntropyDevices(&NSArray::from_retained_slice(&[Retained::into_super(
             VZVirtioEntropyDeviceConfiguration::new(),
         )]));
+        // At its full size until the owner sets a target, so the guest
+        // keeps all of `memory`.
+        if config.balloon {
+            configuration.setMemoryBalloonDevices(&NSArray::from_retained_slice(&[
+                Retained::into_super(VZVirtioTraditionalMemoryBalloonDeviceConfiguration::new()),
+            ]));
+        }
         configuration
             .validateWithError()
             .map_err(|e| error("configuration", e))?;
@@ -500,6 +672,8 @@ fn build(
             _boot: boot_listener,
             _proxy: proxy,
             _delegate: delegate,
+            connections: RefCell::default(),
+            next: Cell::default(),
         });
     }
     Ok(())

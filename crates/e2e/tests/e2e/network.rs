@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 
 // Linux errno values, from the guest kernel on both runtimes.
 const ENETUNREACH: &str = "101";
-#[cfg(target_os = "linux")]
 const ECONNRESET: &str = "104";
 const ECONNREFUSED: &str = "111";
 
@@ -48,7 +47,6 @@ fn tcp_connect(env: &TestEnv, name: &str, address: &str, port: u16) -> String {
 /// in 1..=4096. Prints `PORT ERRNO` for each port whose connect did not
 /// fail with ECONNRESET (`0` for a connect that succeeded), then `done`.
 /// AF_VSOCK is 40; a sockaddr_vm is family, reserved, port and CID.
-#[cfg(target_os = "linux")]
 fn vsock_sweep(env: &TestEnv, name: &str) -> String {
     perl(
         env,
@@ -81,20 +79,17 @@ fn assert_loopback_only(env: &TestEnv, name: &str) {
 
 #[test]
 fn box_has_no_network_but_loopback() {
-    // Sabotage (run): on Apple, drop `--network none` from `container run`
-    // in runtime/apple.rs. The box gains an interface beside `lo`.
-    // Sabotage (Linux, run): start the proxy's vsock listener even without
+    // Sabotage (run): start the proxy's vsock listener even without
     // `egress`; the no-egress sweep then shows port 3128 connected.
     // The route through the proxy is the positive control.
     let env = TestEnv::new("network");
     let fixture = Fixture::start(418);
 
-    // Without `egress` the box has no proxy: its port refuses, and on
-    // Linux the host resets a vsock connect on every port, 3128 included.
+    // Without `egress` the box has no proxy: its port refuses, and the
+    // host resets a vsock connect on every port, 3128 included.
     let name = box_name("no-egress");
     let up = env.up(&json!({ "name": name, "image": default_image() }));
     assert_eq!(tcp_connect(&env, &name, "127.0.0.1", 3128), ECONNREFUSED);
-    #[cfg(target_os = "linux")]
     assert_eq!(vsock_sweep(&env, &name), "done");
     drop(up);
 
@@ -106,7 +101,6 @@ fn box_has_no_network_but_loopback() {
     }));
     assert_loopback_only(&env, &name);
     // Only the proxy's port reaches the host.
-    #[cfg(target_os = "linux")]
     assert_eq!(vsock_sweep(&env, &name), "3128 0\ndone");
 
     // Control: the same image reaches the host fixture through the proxy.

@@ -1,5 +1,5 @@
 //! The host's half of the guest protocol (`init/firecracker.rs`): requests
-//! over the VM's vsock socket, and the exec client.
+//! over a box's vsock, and the exec client.
 
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
@@ -8,11 +8,31 @@ use std::os::unix::net::UnixStream;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+use super::exec_transport::{Cancellable, cancelled, env_payload};
 use crate::core::runtime::sockets::Sockets;
 use crate::formatting::terminal_text;
-
 use crate::init::exec_wire::{ENV, FAILED, read_frame, write_frame};
-use crate::init::firecracker::{CONTROL_PORT, ENV_SET, EXEC_PORT, STAT, UNMOUNT};
+use crate::init::{CLEAN, CONTROL_PORT, ENV_SET, EXEC_PORT, STAT, UNMOUNT};
+
+/// The host's absolute deadline for the guest's UNMOUNT answer.
+pub(crate) const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Box work runs as the exec service's user and can stop it from
+/// answering, so every exec-service handshake and request has a deadline.
+const EXEC_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Host-initiated connections to a box's guest listeners.
+pub(crate) trait Dial {
+    /// A connection to the guest's `port`, bounded by `deadline` and
+    /// `cancel`. The stream is nonblocking.
+    fn dial(
+        &self,
+        port: u32,
+        deadline: Instant,
+        cancel: Option<&AtomicBool>,
+        operation: &str,
+    ) -> io::Result<UnixStream>;
+}
 
 /// Read the answer to a request: the payload of a frame of `kind`, or the
 /// guest's FAILED text as the error.
@@ -27,21 +47,15 @@ fn answer(stream: &mut impl Read, kind: u8) -> io::Result<Vec<u8>> {
     }
 }
 
-use super::super::exec_transport::{Cancellable, cancelled, env_payload};
-
-/// Box work runs as the exec service's user and can stop it from
-/// answering, so every exec-service handshake and request has a deadline.
-const EXEC_DEADLINE: Duration = Duration::from_secs(10);
-
 /// Give the exec service the box's environment, once.
 pub fn set_env(
-    sockets: &Sockets,
+    guest: &impl Dial,
     vars: &[(OsString, OsString)],
     cancel: &AtomicBool,
 ) -> io::Result<()> {
     cancelled(Some(cancel))?;
     let deadline = Instant::now() + EXEC_DEADLINE;
-    let stream = connect(sockets, EXEC_PORT, deadline, Some(cancel), "exec handshake")?;
+    let stream = guest.dial(EXEC_PORT, deadline, Some(cancel), "exec handshake")?;
     let mut transport = Cancellable::startup(&stream, cancel);
     write_frame(&mut transport, ENV, &env_payload(vars))?;
     answer(&mut transport, ENV_SET).map(drop)
@@ -49,9 +63,9 @@ pub fn set_env(
 
 /// The work cgroup's memory current and peak, pids current and max, and
 /// OOM kills.
-pub fn stat(sockets: &Sockets) -> io::Result<[Option<u64>; 5]> {
+pub fn stat(guest: &impl Dial) -> io::Result<[Option<u64>; 5]> {
     let deadline = Instant::now() + EXEC_DEADLINE;
-    let mut stream = connect(sockets, EXEC_PORT, deadline, None, "box stat")?;
+    let mut stream = guest.dial(EXEC_PORT, deadline, None, "box stat")?;
     // After the handshake, each read gets its own timeout.
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(EXEC_DEADLINE))?;
@@ -70,15 +84,15 @@ pub fn stat(sockets: &Sockets) -> io::Result<[Option<u64>; 5]> {
 }
 
 /// Ask PID 1 to kill the work cgroup, sync and unmount every attachment.
-pub fn unmount(sockets: &Sockets) -> io::Result<()> {
-    let deadline = Instant::now() + super::UNMOUNT_TIMEOUT;
-    let mut stream = connect(sockets, CONTROL_PORT, deadline, None, "box unmount")?;
+pub fn unmount(guest: &impl Dial) -> io::Result<()> {
+    let deadline = Instant::now() + UNMOUNT_TIMEOUT;
+    let mut stream = guest.dial(CONTROL_PORT, deadline, None, "box unmount")?;
     let mut transport = Bounded {
         stream: &mut stream,
         deadline,
     };
     write_frame(&mut transport, UNMOUNT, &[])?;
-    answer(&mut transport, crate::init::firecracker::CLEAN).map(drop)
+    answer(&mut transport, CLEAN).map(drop)
 }
 
 struct Bounded<'a> {
@@ -102,55 +116,55 @@ impl Write for Bounded<'_> {
     }
 }
 
-/// A host-initiated connection to the guest's `port`, bounded by
-/// `deadline` and `cancel`; the stream it returns is nonblocking.
-fn connect(
-    sockets: &Sockets,
-    port: u32,
-    deadline: Instant,
-    cancel: Option<&AtomicBool>,
-    operation: &str,
-) -> io::Result<UnixStream> {
-    let mut connection = sockets.connect(deadline, cancel)?;
-    connection.set_nonblocking(true)?;
-    crate::core::pipe::write_all(
-        &mut connection,
-        format!("CONNECT {port}\n").as_bytes(),
-        deadline,
-        cancel,
-        operation,
-    )?;
-    // One byte at a time: what follows the line is the guest's.
-    let mut line = Vec::new();
-    let mut byte = [0];
-    while line.len() < 64 {
-        match crate::core::pipe::read(&mut connection, &mut byte, deadline, cancel, operation)? {
-            0 => break,
-            _ if byte[0] == b'\n' => break,
-            _ => line.push(byte[0]),
-        }
-    }
-    if !line.starts_with(b"OK ") {
-        return Err(io::Error::other(format!(
-            "the box does not answer on vsock port {port}"
-        )));
-    }
-    Ok(connection)
+fn unanswered(port: u32) -> io::Error {
+    io::Error::other(format!("the box does not answer on vsock port {port}"))
 }
 
-/// Run a command over the box's existing exec connection.
+/// The generation's vsock socket: Firecracker's own, or on macOS the box
+/// owner's broker, which relays a connection it opened through VZ. Both
+/// answer a CONNECT with a line starting `OK `.
+impl Dial for Sockets {
+    fn dial(
+        &self,
+        port: u32,
+        deadline: Instant,
+        cancel: Option<&AtomicBool>,
+        operation: &str,
+    ) -> io::Result<UnixStream> {
+        let mut connection = self.connect(deadline, cancel)?;
+        connection.set_nonblocking(true)?;
+        crate::core::pipe::write_all(
+            &mut connection,
+            format!("CONNECT {port}\n").as_bytes(),
+            deadline,
+            cancel,
+            operation,
+        )?;
+        // One byte at a time: what follows the line is the guest's.
+        let mut line = Vec::new();
+        let mut byte = [0];
+        while line.len() < 64 {
+            match crate::core::pipe::read(&mut connection, &mut byte, deadline, cancel, operation)?
+            {
+                0 => break,
+                _ if byte[0] == b'\n' => break,
+                _ => line.push(byte[0]),
+            }
+        }
+        if !line.starts_with(b"OK ") {
+            return Err(unanswered(port));
+        }
+        Ok(connection)
+    }
+}
+
+/// Run a command over a new exec connection.
 pub fn exec(
-    sockets: &Sockets,
+    guest: &impl Dial,
     context: &crate::core::runtime::ExecContext<'_>,
     argv: &[String],
 ) -> io::Result<i32> {
     let deadline = Instant::now() + EXEC_DEADLINE;
-    let connection = connect(
-        sockets,
-        EXEC_PORT,
-        deadline,
-        context.cancel,
-        "exec handshake",
-    )?;
-    super::super::exec_transport::exec(&connection, &connection, || Ok(false), context, argv)
+    let connection = guest.dial(EXEC_PORT, deadline, context.cancel, "exec handshake")?;
+    super::exec_transport::exec(&connection, &connection, || Ok(false), context, argv)
 }

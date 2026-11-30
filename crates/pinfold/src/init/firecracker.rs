@@ -37,7 +37,9 @@
 //!   kills, each a present u8 and a u64.
 //! - Control (host dials guest [`CONTROL_PORT`], PID 1): UNMOUNT kills the
 //!   work cgroup, syncs and trims each writable attachment and unmounts
-//!   every attachment, answered CLEAN or FAILED (text).
+//!   every attachment, answered CLEAN or FAILED (text). HEARTBEAT, a macOS
+//!   box's memory stream, is answered HEARTBEAT; PID 1 then reads and
+//!   discards the owner's heartbeats until the connection ends.
 
 use super::exec_wire::{ENV, EXEC, FAILED, STDERR, read_frame, write_frame};
 
@@ -45,7 +47,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::TcpListener;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -62,19 +64,16 @@ use nix::sys::signal::{SigHandler, Signal};
 use nix::sys::socket::{AddressFamily, Backlog, SockFlag, SockType, VsockAddr};
 use nix::unistd::{ForkResult, Gid, Uid};
 
-pub use super::{BOOT, BOOT_PORT, CLEAN, CONTROL_PORT, PROXY_PORT, READY};
-/// The exec service's port. Unprivileged: the service holds no capability.
-pub const EXEC_PORT: u32 = 1024;
+pub use super::{
+    BOOT, BOOT_PORT, CLEAN, CONTROL_PORT, ENV_SET, EXEC_PORT, HEARTBEAT, PROXY_PORT, READY, STAT,
+    UNMOUNT,
+};
 const HOST_CID: u32 = libc::VMADDR_CID_HOST;
 /// The work cgroup's pids cap.
 const PIDS_MAX: u32 = 2048;
 /// The most of the formatter's mkfs stderr its FAILED frame carries.
 const FORMAT_STDERR_BYTES: usize = 64 * 1024;
 const WORK: &str = "/sys/fs/cgroup/work";
-
-pub const ENV_SET: u8 = b'v';
-pub const STAT: u8 = b'S';
-pub const UNMOUNT: u8 = b'U';
 
 /// Where PID 1 builds the box's tree before `pivot_root`. The init disk
 /// is the kernel's root and holds `/pinfold`, `/dev` and `/mnt`.
@@ -157,8 +156,9 @@ pub(super) fn leave_initramfs() -> io::Result<bool> {
 }
 
 /// Run as PID 1 of the macOS formatter: mount the builder root as a box
-/// root, run its `mkfs.ext4` on the one device FORMAT names, unpack the
-/// owner's input onto it if FORMAT asks, sync, answer, then wait for the
+/// root, run its `mkfs.ext4` on the one device FORMAT names, remove its
+/// `lost+found`, unpack the owner's input onto it if FORMAT asks, sync,
+/// answer, then wait for the
 /// host to stop the VM. PID 1 never exits after BOOT: its exit would
 /// restart the guest.
 pub fn format() -> ! {
@@ -203,10 +203,7 @@ pub fn format() -> ! {
                 &text[text.ceil_char_boundary(text.len().saturating_sub(FORMAT_STDERR_BYTES))..];
             return Err(io::Error::other(format!("mkfs.ext4: {status}: {text}")));
         }
-        if input {
-            receive_input(&mut host, &control, &device)?;
-        }
-        Ok(())
+        finish_image(&mut host, &control, &device, input)
     });
     let _ = match answer {
         Ok(()) => write_frame(&mut host, CLEAN, &[]),
@@ -217,9 +214,14 @@ pub fn format() -> ! {
     }
 }
 
-/// Mount the formatted `device`, unpack the owner's tar stream onto it,
-/// then sync and unmount it.
-fn receive_input(host: &mut UnixStream, control: &OwnedFd, device: &str) -> io::Result<()> {
+/// Mount the formatted `device`, remove mkfs's empty `lost+found`, unpack
+/// the owner's tar stream onto it if asked, then sync and unmount it.
+fn finish_image(
+    host: &mut UnixStream,
+    control: &OwnedFd,
+    device: &str,
+    input: bool,
+) -> io::Result<()> {
     let target = Path::new("/mnt");
     mount(
         device,
@@ -228,14 +230,17 @@ fn receive_input(host: &mut UnixStream, control: &OwnedFd, device: &str) -> io::
         MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
         None,
     )?;
-    write_frame(host, READY, &[])?;
-    let mut input = loop {
-        if let Some(input) = accept_host(control) {
-            break input;
-        }
-    };
-    super::unpack::unpack(&mut BufReader::new(&mut input), target)
-        .map_err(|error| io::Error::other(format!("unpack the input: {error}")))?;
+    fs::remove_dir(target.join("lost+found"))?;
+    if input {
+        write_frame(host, READY, &[])?;
+        let mut input = loop {
+            if let Some(input) = accept_host(control) {
+                break input;
+            }
+        };
+        super::unpack::unpack(&mut BufReader::new(&mut input), target)
+            .map_err(|error| io::Error::other(format!("unpack the input: {error}")))?;
+    }
     nix::unistd::sync();
     nix::mount::umount(target)?;
     nix::unistd::sync();
@@ -457,7 +462,11 @@ fn prepare(host: &mut UnixStream, builder: bool) -> io::Result<(Request, OwnedFd
                 MsFlags::MS_NODEV,
                 Some("noinit_itable"),
             )?;
-            fs::remove_dir(tmp.join("lost+found"))?;
+            // The macOS formatter's template has none; Linux's mkfs leaves one.
+            match fs::remove_dir(tmp.join("lost+found")) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&tmp, fs::Permissions::from_mode(0o1777))?;
         }
@@ -829,8 +838,8 @@ pub(crate) fn pidfd_open(pid: i32) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
-/// PID 1 after boot: answer UNMOUNT, and end the VM if the exec service
-/// ends before one.
+/// PID 1 after boot: answer UNMOUNT, hold the memory stream, and end the
+/// VM if the exec service ends before an unmount.
 fn serve_control(
     request: &Request,
     control: &OwnedFd,
@@ -838,30 +847,60 @@ fn serve_control(
     mut trims: Vec<OwnedFd>,
 ) -> ! {
     let mut unmounted = None;
+    let mut heartbeat: Option<UnixStream> = None;
     loop {
-        let mut fds = vec![PollFd::new(control.as_fd(), PollFlags::POLLIN)];
-        if unmounted.is_none() {
-            fds.push(PollFd::new(service.as_fd(), PollFlags::POLLIN));
-        }
-        match nix::poll::poll(&mut fds, PollTimeout::NONE) {
-            Ok(_) => {}
-            Err(nix::errno::Errno::EINTR) => continue,
-            Err(error) => die(&format!("poll: {error}")),
-        }
-        if fds
-            .get(1)
-            .and_then(PollFd::revents)
-            .is_some_and(|events| !events.is_empty())
-        {
+        let (accept, beat, service_ended) = {
+            let mut fds = vec![PollFd::new(control.as_fd(), PollFlags::POLLIN)];
+            if let Some(stream) = &heartbeat {
+                fds.push(PollFd::new(stream.as_fd(), PollFlags::POLLIN));
+            }
+            if unmounted.is_none() {
+                fds.push(PollFd::new(service.as_fd(), PollFlags::POLLIN));
+            }
+            match nix::poll::poll(&mut fds, PollTimeout::NONE) {
+                Ok(_) => {}
+                Err(nix::errno::Errno::EINTR) => continue,
+                Err(error) => die(&format!("poll: {error}")),
+            }
+            let ready = |index: usize| {
+                fds.get(index)
+                    .and_then(PollFd::revents)
+                    .is_some_and(|events| !events.is_empty())
+            };
+            let beat = heartbeat.is_some() && ready(1);
+            let service_ended = unmounted.is_none() && ready(1 + usize::from(heartbeat.is_some()));
+            (ready(0), beat, service_ended)
+        };
+        if service_ended {
             die("the exec service ended")
         }
-        if !fds[0].any().unwrap_or(false) {
+        if beat
+            && let Some(stream) = heartbeat.as_mut()
+            && match stream.read(&mut [0; 512]) {
+                Ok(read) => read == 0,
+                Err(error) => !matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ),
+            }
+        {
+            heartbeat = None;
+        }
+        if !accept {
             continue;
         }
         let Some(mut connection) = accept_host(control) else {
             continue;
         };
         let reply = match read_frame(&mut connection) {
+            Ok((HEARTBEAT, _)) => {
+                if write_frame(&mut connection, HEARTBEAT, &[]).is_ok()
+                    && connection.set_nonblocking(true).is_ok()
+                {
+                    heartbeat = Some(connection);
+                }
+                continue;
+            }
             Ok((UNMOUNT, _)) => unmounted
                 .get_or_insert_with(|| {
                     unmount(request, std::mem::take(&mut trims)).map_err(|error| error.to_string())
@@ -1077,7 +1116,7 @@ fn request(mut connection: UnixStream, env: &Env) -> io::Result<()> {
                 .expect("env lock")
                 .clone()
                 .unwrap_or_default();
-            exec(connection, &payload, Some(vars), None)
+            exec(connection, &payload, vars)
         }
         _ => write_frame(
             &mut connection,
@@ -1088,7 +1127,7 @@ fn request(mut connection: UnixStream, env: &Env) -> io::Result<()> {
 }
 
 /// An ENV payload's names and values.
-pub(super) fn decode_env(payload: &[u8]) -> io::Result<Vec<(OsString, OsString)>> {
+fn decode_env(payload: &[u8]) -> io::Result<Vec<(OsString, OsString)>> {
     let mut fields = Fields(payload);
     let vars = (0..fields.u32()?)
         .map(|_| Ok((fields.os()?, fields.os()?)))
@@ -1100,14 +1139,8 @@ pub(super) fn decode_env(payload: &[u8]) -> io::Result<Vec<(OsString, OsString)>
 /// Run one EXEC request in its own session through `init exec`, which sets
 /// `oom_score_adj` 1000, and relay its stdio until it exits and its output
 /// ends. Project commands stop their process group when their client departs.
-/// `vars` is the box's environment for the child; without it (Apple) the
-/// child keeps this process's environment and reads the box's from PID 1.
-pub(super) fn exec(
-    connection: UnixStream,
-    payload: &[u8],
-    vars: Option<Vec<(OsString, OsString)>>,
-    departure: Option<BorrowedFd<'_>>,
-) -> io::Result<()> {
+/// `vars` is the box's environment for the child.
+fn exec(connection: UnixStream, payload: &[u8], vars: Vec<(OsString, OsString)>) -> io::Result<()> {
     let mut fields = Fields(payload);
     let argv: Vec<OsString> = (0..fields.u32()?)
         .map(|_| fields.os())
@@ -1133,28 +1166,15 @@ pub(super) fn exec(
     // init disk holding `/pinfold` is detached, but its magic link execs.
     let mut command = Command::new("/proc/self/exe");
     command.args(["init", "exec"]);
-    match vars {
-        // `init exec` restores the environment from these transport names, so
-        // a name that itself carries the prefix arrives exactly.
-        Some(vars) => {
-            command
-                .env_clear()
-                .envs(vars.into_iter().map(|(name, value)| {
-                    let mut key = OsString::from(super::pid1::BOX_ENV_PREFIX);
-                    key.push(name);
-                    (key, super::hex(value.as_bytes()))
-                }));
-        }
-        None => {
-            command.arg("--box-env");
-            // Apple's own TTY exec defaulted TERM below the image, spec and
-            // host values; public exec keeps that default.
-            if tty && !project && std::env::var_os("TERM").is_none() {
-                command.env("TERM", "xterm");
-            }
-        }
-    }
+    // `init exec` restores the environment from these transport names, so
+    // a name that itself carries the prefix arrives exactly.
     command
+        .env_clear()
+        .envs(vars.into_iter().map(|(name, value)| {
+            let mut key = OsString::from(super::pid1::BOX_ENV_PREFIX);
+            key.push(name);
+            (key, super::hex(value.as_bytes()))
+        }))
         .arg("--")
         .args(&argv)
         .env(super::EXEC_METADATA, metadata.encode());
@@ -1208,7 +1228,7 @@ pub(super) fn exec(
     };
     drop(command);
 
-    super::session_io::relay(connection, child, pty, project, departure)
+    super::session_io::relay(connection, child, pty, project)
 }
 
 fn open_pty(window: Option<(u16, u16)>) -> io::Result<(File, File)> {

@@ -1,16 +1,10 @@
-//! `pinfold init`: PID 1 in a box, and the verbs the host runs in it.
-//!
-//! It reports readiness on stdout, has the kernel reap every child
-//! reparented to it, and exits on SIGTERM. PID 1 has no default signal
-//! actions, so waiting for the blocked signal is what makes a stop possible.
-//! When the transport carries the proxy socket in, it also relays
-//! `127.0.0.1:3128` to that socket, because clients only know how to reach a
-//! proxy over TCP. `init boot` is PID 1 of a Firecracker box instead
-//! (`init/firecracker.rs`).
+//! `pinfold init`: the verbs PID 1 of a VM runs (`boot`, `format`,
+//! `builder`), the ones the host runs in a box through the exec service,
+//! and the helpers they share.
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -20,8 +14,6 @@ use std::path::{Component, Path, PathBuf};
 use std::process;
 use std::thread;
 use std::time::Duration;
-
-use nix::sys::signal::{SigHandler, SigSet, Signal};
 
 use super::{
     BUNDLE, Deadline, EXEC_METADATA, ExecMetadata, MAX_BUNDLE, STREAM_DIR, STREAM_END,
@@ -84,10 +76,6 @@ impl ExecMetadata {
     }
 }
 
-/// The abstract socket on which Apple's PID 1 serves the box's environment.
-/// It has no file, and PID 1 holds the name from before ready.
-const ENV_SOCKET: &[u8] = b"pinfold-env";
-
 /// Set the window size of the terminal `fd` refers to.
 pub(super) fn set_window(fd: &impl AsRawFd, rows: u16, cols: u16) -> io::Result<()> {
     let size = nix::libc::winsize {
@@ -105,129 +93,31 @@ pub(super) fn set_window(fd: &impl AsRawFd, rows: u16, cols: u16) -> io::Result<
 
 pub(super) const RELAY_LISTEN: &str = "127.0.0.1:3128";
 
-/// Run as PID 1 until SIGTERM. `args` is the optional guest path of the
-/// carried proxy socket; without it the box has no egress and no relay.
+/// Run the `init` verb `args` names. The PID 1 verbs never return.
 pub fn run(args: &[String]) -> ! {
     match args.first().map(String::as_str) {
         Some("exec") => exec(&args[1..]),
-        Some("session-exec") => exit_with("session-exec", session_exec()),
-        Some("setup") => exit_with("setup", setup(&args[1..])),
-        Some("root-start") => exit_with("root-start", root_start(&args[1..])),
-        Some("receive") => exit_with("receive", receive(&args[1..])),
         Some("send") => exit_with("send", export::run(&args[1..])),
         Some("rex-dial") => exit_with("rex-dial", rex_dial()),
         Some("rex-server") => exit_with("rex-server", Err(rex_server())),
-        Some("bundle") => exit_with("bundle", bundle()),
         Some("boot") => firecracker::boot(),
         Some("format") => firecracker::format(),
         Some("builder") => super::builder::boot(),
-        _ => {}
-    }
-
-    if let Err(error) = nix::sys::prctl::set_no_new_privs() {
-        eprintln!("pinfold init: no_new_privs: {error}");
-        process::exit(1);
-    }
-
-    let user_namespaces =
-        fs::read_to_string("/proc/sys/user/max_user_namespaces").unwrap_or_else(|error| {
-            eprintln!("pinfold init: read user.max_user_namespaces: {error}");
+        _ => {
+            eprintln!("pinfold init: unknown verb");
             process::exit(1)
-        });
-    if user_namespaces.trim() != "0" {
-        eprintln!("pinfold init: user.max_user_namespaces must be 0");
-        process::exit(1)
-    }
-
-    // Blocked before the relay thread exists, which inherits the mask, so
-    // both signals stay pending for `wait` below. A blocked signal reaches
-    // PID 1 even with no handler installed.
-    let mut terminate = SigSet::empty();
-    terminate.add(Signal::SIGTERM);
-    terminate.add(Signal::SIGINT);
-    terminate.thread_block().expect("block SIGTERM and SIGINT");
-    // With SIGCHLD ignored the kernel reaps every exited child, the ones
-    // reparented to PID 1 included. init forks nothing, so no wait of its
-    // own can lose a status to this.
-    // Safety: SIG_IGN runs no code.
-    unsafe { nix::sys::signal::signal(Signal::SIGCHLD, SigHandler::SigIgn) }
-        .expect("ignore SIGCHLD");
-
-    // The host sends the box's environment on stdin before anything runs in
-    // the box; nothing is passed to the runtime. Ready means it is served.
-    if let Err(error) = serve_env() {
-        eprintln!("pinfold init: box environment: {error}");
-        process::exit(1)
-    }
-
-    if let Some(target) = args.first() {
-        let target = PathBuf::from(target);
-        // Ready is reported after the relay listens, so a caller that sees
-        // ready can reach the proxy at once.
-        let listener = TcpListener::bind(RELAY_LISTEN).unwrap_or_else(|error| {
-            eprintln!("pinfold init: bind {RELAY_LISTEN}: {error}");
-            process::exit(1)
-        });
-        serve_relay(listener, move || UnixStream::connect(&target)).expect("start the relay");
-    }
-
-    println!("ready");
-    io::stdout().flush().expect("write ready");
-
-    let _ = terminate.wait();
-    process::exit(0);
-}
-
-/// Read the ENV frame from stdin and serve it to each connection on
-/// [`ENV_SOCKET`].
-fn serve_env() -> io::Result<()> {
-    use std::os::linux::net::SocketAddrExt;
-    use std::os::unix::net::{SocketAddr, UnixListener};
-    let (kind, payload) = exec_wire::read_frame(&mut io::stdin().lock())?;
-    if kind != exec_wire::ENV {
-        return Err(io::Error::other(format!("expected ENV, got frame {kind}")));
-    }
-    firecracker::decode_env(&payload)?;
-    let listener = UnixListener::bind_addr(&SocketAddr::from_abstract_name(ENV_SOCKET)?)?;
-    let payload = std::sync::Arc::new(payload);
-    thread::Builder::new().spawn(move || {
-        loop {
-            let Ok((mut client, _)) = listener.accept() else {
-                back_off();
-                continue;
-            };
-            // A thread per client: one that never reads stalls only itself.
-            let payload = payload.clone();
-            let _ = thread::Builder::new()
-                .spawn(move || exec_wire::write_frame(&mut client, exec_wire::ENV, &payload));
         }
-    })?;
-    Ok(())
-}
-
-/// The box's environment, from Apple's PID 1.
-fn box_env() -> io::Result<Vec<(OsString, OsString)>> {
-    use std::os::linux::net::SocketAddrExt;
-    use std::os::unix::net::SocketAddr;
-    let mut server = UnixStream::connect_addr(&SocketAddr::from_abstract_name(ENV_SOCKET)?)?;
-    match exec_wire::read_frame(&mut server)? {
-        (exec_wire::ENV, payload) => firecracker::decode_env(&payload),
-        (kind, _) => Err(io::Error::other(format!("expected ENV, got frame {kind}"))),
     }
 }
 
-/// `init exec [--box-env] -- ARGV...`: raise this process's `oom_score_adj`
-/// to 1000 and become ARGV. With `--box-env` (Apple), the box's environment
-/// comes from PID 1; otherwise from the exec service's transport names.
+/// `init exec -- ARGV...`: raise this process's `oom_score_adj` to 1000
+/// and become ARGV, with the box's environment restored from the exec
+/// service's transport names.
 fn exec(args: &[String]) -> ! {
-    let (fetch, args) = match args {
-        [flag, args @ ..] if flag == "--box-env" => (true, args),
-        args => (false, args),
-    };
     let (program, args) = match args {
         [separator, program, args @ ..] if separator == "--" => (program, args),
         _ => {
-            eprintln!("pinfold init exec: usage: pinfold init exec [--box-env] -- argv...");
+            eprintln!("pinfold init exec: usage: pinfold init exec -- argv...");
             process::exit(1);
         }
     };
@@ -243,11 +133,6 @@ fn exec(args: &[String]) -> ! {
     };
     let project = metadata.project_directory.is_some();
     let setup_code = if project { 125 } else { 1 };
-    // Apple's runtime starts exec independently of PID 1.
-    if let Err(error) = nix::sys::prctl::set_no_new_privs() {
-        eprintln!("pinfold init exec: no_new_privs: {error}");
-        process::exit(setup_code);
-    }
     // Raising a process's own OOM score needs no privilege. Linux work can
     // lower it again only to the floor inherited from the exec service.
     if let Err(error) = fs::write("/proc/self/oom_score_adj", "1000") {
@@ -289,8 +174,7 @@ fn exec(args: &[String]) -> ! {
     let mut command = process::Command::new(program);
     command.args(args).env_remove(EXEC_METADATA);
     let mut restored = Vec::new();
-    // With `--box-env` the inherited environment is the image's, applied as is.
-    for (key, value) in std::env::vars_os().filter(|_| !fetch) {
+    for (key, value) in std::env::vars_os() {
         let Some(name) = key
             .to_str()
             .and_then(|key| key.strip_prefix(BOX_ENV_PREFIX))
@@ -310,15 +194,6 @@ fn exec(args: &[String]) -> ! {
             }
         };
         restored.push((OsString::from(name), OsString::from_vec(decoded)));
-    }
-    if fetch {
-        match box_env() {
-            Ok(vars) => restored.extend(vars),
-            Err(error) => {
-                eprintln!("pinfold init exec: box environment: {error}");
-                process::exit(setup_code);
-            }
-        }
     }
     // Restore after removing every transport name: a guest variable may
     // itself start with the prefix and must survive that removal pass.
@@ -348,33 +223,6 @@ fn exec(args: &[String]) -> ! {
     } else {
         126
     });
-}
-
-/// Apple's native pipes carry the same command frames as Linux's exec socket.
-fn session_exec() -> io::Result<()> {
-    use std::fs::File;
-    nix::sys::prctl::set_no_new_privs()?;
-    let stdin = io::stdin().as_fd().try_clone_to_owned()?;
-    let stdout = io::stdout().as_fd().try_clone_to_owned()?;
-    let departure = stdin.try_clone()?;
-    let (mut connection, bridge) = UnixStream::pair()?;
-    let mut incoming = bridge.try_clone()?;
-    thread::Builder::new().spawn(move || {
-        let _ = exec_wire::copy_stream(&mut File::from(stdin), &mut incoming);
-        let _ = incoming.shutdown(Shutdown::Write);
-    })?;
-    let (drained, drain) = std::sync::mpsc::channel();
-    thread::Builder::new().spawn(move || {
-        let _ = exec_wire::copy_stream(&mut &bridge, &mut File::from(stdout));
-        let _ = drained.send(());
-    })?;
-    let (kind, payload) = exec_wire::read_frame(&mut connection)?;
-    if kind != exec_wire::EXEC {
-        return Err(io::Error::other("expected command frame"));
-    }
-    let result = firecracker::exec(connection, &payload, None, Some(departure.as_fd()));
-    let _ = drain.recv_timeout(Duration::from_secs(1));
-    result
 }
 
 /// `init rex-dial`: copy stdio to and from the guest Rex server. The
@@ -416,205 +264,6 @@ fn exit_with(verb: &str, result: io::Result<()>) -> ! {
             process::exit(1)
         }
     }
-}
-
-const SETUP_USAGE: &str = "usage: pinfold init setup [--own UID:GID DIR]... [--user UID:GID [--fill ROOT]... [--mkdir ROOT RELATIVE]...]";
-
-/// Apple's transient root operation at start (Lifecycle step 6): ready
-/// `/tmp`, then, with `--proxy-socket`, make the forwarded proxy socket
-/// connectable by the box user.
-fn root_start(args: &[String]) -> io::Result<()> {
-    let proxy = match args {
-        [] => false,
-        [flag] if flag == "--proxy-socket" => true,
-        _ => {
-            return Err(io::Error::other(
-                "usage: pinfold init root-start [--proxy-socket]",
-            ));
-        }
-    };
-    std::env::set_current_dir("/")?;
-    nix::sys::prctl::set_no_new_privs()?;
-    ready_tmp().map_err(|error| io::Error::other(format!("/tmp: {error}")))?;
-    if proxy {
-        proxy_socket()?;
-    }
-    Ok(())
-}
-
-/// Make the runtime's fresh scratch volume at `/tmp` the box's `/tmp`:
-/// remove its empty `lost+found` and set mode 1777. An image symlink can
-/// alias a share or disk to `/tmp`, so everything is checked through one
-/// descriptor before anything changes: an ext4 mount root owned 0:0 with
-/// mode 0755 (shares are virtiofs; disk roots are the box user's), whose
-/// only entry is `lost+found`, a root-owned directory. `rmdir` itself
-/// refuses a non-empty one.
-fn ready_tmp() -> io::Result<()> {
-    use nix::fcntl::{AtFlags, OFlag};
-    use nix::sys::stat::{Mode, SFlag};
-    let tmp = nix::fcntl::open(
-        "/tmp",
-        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    )?;
-    if nix::sys::statfs::fstatfs(&tmp)?.filesystem_type() != nix::sys::statfs::EXT4_SUPER_MAGIC {
-        return Err(io::Error::other("not ext4"));
-    }
-    // SAFETY: statx is plain data, and statx writes only into it.
-    let mut statx: nix::libc::statx = unsafe { std::mem::zeroed() };
-    // SAFETY: as above, with an empty C string as the path.
-    if unsafe {
-        nix::libc::statx(
-            tmp.as_raw_fd(),
-            c"".as_ptr(),
-            nix::libc::AT_EMPTY_PATH,
-            nix::libc::STATX_BASIC_STATS,
-            &mut statx,
-        )
-    } < 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    let mount_root = nix::libc::STATX_ATTR_MOUNT_ROOT as u64;
-    if statx.stx_attributes_mask & mount_root == 0 || statx.stx_attributes & mount_root == 0 {
-        return Err(io::Error::other("not a mount root"));
-    }
-    let stat = nix::sys::stat::fstat(&tmp)?;
-    if (stat.st_uid, stat.st_gid, stat.st_mode & 0o7777) != (0, 0, 0o755) {
-        return Err(io::Error::other(
-            "not a root-owned directory with mode 0755",
-        ));
-    }
-    // The proc fd link names the checked inode, not the path.
-    let entries = fs::read_dir(format!("/proc/self/fd/{}", tmp.as_raw_fd()))?
-        .map(|entry| entry.map(|entry| entry.file_name()))
-        .collect::<io::Result<Vec<_>>>()?;
-    let lost = nix::sys::stat::fstatat(&tmp, "lost+found", AtFlags::AT_SYMLINK_NOFOLLOW)?;
-    if entries != ["lost+found"]
-        || lost.st_uid != 0
-        || SFlag::from_bits_truncate(lost.st_mode) & SFlag::S_IFMT != SFlag::S_IFDIR
-    {
-        return Err(io::Error::other(
-            "its only entry is not a root-owned lost+found",
-        ));
-    }
-    nix::unistd::unlinkat(&tmp, "lost+found", nix::unistd::UnlinkatFlags::RemoveDir)?;
-    nix::sys::stat::fchmod(&tmp, Mode::from_bits_truncate(0o1777))?;
-    Ok(())
-}
-
-fn proxy_socket() -> io::Result<()> {
-    use nix::fcntl::OFlag;
-    use nix::sys::stat::{Mode, SFlag};
-
-    // Image symlinks can alias declared destinations. Inspect kernel
-    // mount data before opening any part of the fixed socket directory.
-    let mounts = fs::read_to_string("/proc/self/mountinfo")?;
-    if mounts.lines().any(|line| {
-        let Some((mount, filesystem)) = line.split_once(" - ") else {
-            return true;
-        };
-        match mount.split_ascii_whitespace().nth(4) {
-            Some("/var" | "/var/host-services") => {
-                filesystem.split_ascii_whitespace().next() == Some("virtiofs")
-                    && mount
-                        .split_ascii_whitespace()
-                        .nth(5)
-                        .is_some_and(|options| options.split(',').any(|option| option == "rw"))
-            }
-            // Apple forwards the socket itself as a tmpfs bind.
-            Some("/var/host-services/ssh-auth.sock") => {
-                filesystem.split_ascii_whitespace().next() != Some("tmpfs")
-            }
-            _ => false,
-        }
-    }) {
-        return Err(io::Error::other("forwarded proxy path is an attachment"));
-    }
-    let flags = OFlag::O_PATH | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
-    let mut directory = nix::fcntl::open("/", flags | OFlag::O_DIRECTORY, Mode::empty())?;
-    for name in ["var", "host-services"] {
-        directory =
-            nix::fcntl::openat(&directory, name, flags | OFlag::O_DIRECTORY, Mode::empty())?;
-    }
-    let socket = nix::fcntl::openat(&directory, "ssh-auth.sock", flags, Mode::empty())?;
-    let metadata = nix::sys::stat::fstat(&socket)?;
-    if SFlag::from_bits_truncate(metadata.st_mode) & SFlag::S_IFMT != SFlag::S_IFSOCK
-        || metadata.st_uid != 0
-    {
-        return Err(io::Error::other(
-            "forwarded proxy is not a root-owned socket",
-        ));
-    }
-    // The proc fd link names the pinned inode, not its mutable original path.
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(
-        format!("/proc/self/fd/{}", socket.as_raw_fd()),
-        fs::Permissions::from_mode(0o666),
-    )?;
-    Ok(())
-}
-
-/// Own only fresh disk roots, then drop privileges before preparing paths.
-fn setup(args: &[String]) -> io::Result<()> {
-    let mut args = args.iter();
-    let mut ownership = Vec::new();
-    let mut directories = Vec::new();
-    let mut fills = Vec::new();
-    let mut user = None;
-    let owner = |text: &str| -> io::Result<(u32, u32)> {
-        text.split_once(':')
-            .and_then(|(uid, gid)| Some((uid.parse().ok()?, gid.parse().ok()?)))
-            .ok_or_else(|| io::Error::other(SETUP_USAGE))
-    };
-    while let Some(option) = args.next() {
-        match option.as_str() {
-            "--own" => {
-                let (Some(user), Some(dir)) = (args.next(), args.next()) else {
-                    return Err(io::Error::other(SETUP_USAGE));
-                };
-                ownership.push((owner(user)?, dir));
-            }
-            "--user" if user.is_none() => {
-                user = Some(owner(
-                    args.next().ok_or_else(|| io::Error::other(SETUP_USAGE))?,
-                )?);
-            }
-            "--mkdir" => {
-                let (Some(root), Some(relative)) = (args.next(), args.next()) else {
-                    return Err(io::Error::other(SETUP_USAGE));
-                };
-                let relative = Path::new(relative);
-                check_relative_directory(relative)?;
-                directories.push((Path::new(root), relative));
-            }
-            "--fill" => {
-                let root = args.next().ok_or_else(|| io::Error::other(SETUP_USAGE))?;
-                fills.push(Path::new(root));
-            }
-            _ => return Err(io::Error::other(SETUP_USAGE)),
-        }
-    }
-    if (!directories.is_empty() || !fills.is_empty()) && user.is_none() {
-        return Err(io::Error::other(SETUP_USAGE));
-    }
-    for ((uid, gid), dir) in ownership {
-        // Only fresh disk roots reach this ownership pass. Recovered data stays.
-        own_fresh_root(Path::new(dir), uid, gid)?;
-    }
-    if let Some((uid, gid)) = user {
-        drop_identity(uid, gid)?;
-    }
-    let mut input = io::stdin().lock();
-    for root in fills {
-        let root = open_directory(root)?;
-        nix::unistd::fchdir(&root)?;
-        receive_into(Path::new("."), &mut input, false)?;
-    }
-    for (root, relative) in directories {
-        make_directories(open_directory(root)?, relative)?;
-    }
-    Ok(())
 }
 
 pub(super) fn open_directory(path: &Path) -> io::Result<OwnedFd> {
@@ -706,13 +355,6 @@ pub(super) fn image_bundle(root: &OwnedFd) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// `init bundle`: write the image's CA bundle to stdout, for the host to
-/// append a box CA to.
-fn bundle() -> io::Result<()> {
-    let bytes = image_bundle(&open_directory(Path::new("/"))?)?;
-    io::stdout().lock().write_all(&bytes)
-}
-
 /// Descriptor-relative traversal keeps a reused disk's symlinks out of
 /// setup. Returns the last directory.
 pub(super) fn make_directories(mut root: OwnedFd, relative: &Path) -> io::Result<OwnedFd> {
@@ -754,25 +396,6 @@ pub(super) fn drop_identity(uid: u32, gid: u32) -> io::Result<()> {
     firecracker::set_capabilities(None)?;
     nix::sys::prctl::set_no_new_privs()?;
     Ok(())
-}
-
-/// `init receive --missing DIR`: write the copy stream on stdin below
-/// DIR, as the box user. An entry already present is left as it is: a
-/// profile's seeds.
-fn receive(args: &[String]) -> io::Result<()> {
-    let root = match args {
-        [flag, root] if flag == "--missing" => root,
-        _ => {
-            return Err(io::Error::other(
-                "usage: pinfold init receive --missing DIR",
-            ));
-        }
-    };
-    receive_into(
-        Path::new(root),
-        &mut io::BufReader::new(io::stdin().lock()),
-        true,
-    )
 }
 
 /// Write one copy stream from `input` below `root`, up to its

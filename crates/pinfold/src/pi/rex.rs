@@ -22,6 +22,9 @@ use crate::core::runtime::sockets::HostSocket;
 use crate::pi::session::forward_diagnostics;
 use crate::pi::session_wire as wire;
 
+/// init in the box: the exec service's own executable.
+const INIT: &str = "/proc/self/exe";
+
 /// Bounds each helper: the `rex` probe, each preference read, the wait for
 /// the guest server, and a connection's reply after the host's end.
 const HELPER_DEADLINE: Duration = Duration::from_secs(5);
@@ -96,7 +99,6 @@ pub(crate) struct Rex {
 
 struct State {
     name: String,
-    init: PathBuf,
     leaf: String,
     relay: Option<Relay>,
 }
@@ -119,12 +121,11 @@ impl Drop for Relay {
 impl Rex {
     /// Called by a new owner while it holds the launch lock, so a socket a
     /// dead owner left is removed here.
-    pub(crate) fn new(name: &str, init: PathBuf, id: &str) -> Self {
+    pub(crate) fn new(name: &str, id: &str) -> Self {
         remove_left(id);
         Self {
             state: Arc::new(Mutex::new(State {
                 name: name.to_owned(),
-                init,
                 leaf: leaf(id),
                 relay: None,
             })),
@@ -176,7 +177,7 @@ impl State {
         if self.relay.is_none() {
             let present = match self
                 .command(&["rex", "--autostart=false", "version"])
-                .spawn_guarded()
+                .and_then(|mut command| command.spawn_guarded())
             {
                 Ok(mut child) => wait_success(&mut child, Instant::now() + HELPER_DEADLINE).await,
                 Err(_) => false,
@@ -197,27 +198,28 @@ impl State {
 
     /// `argv` in this generation's box, through init. stdio is null
     /// unless the caller pipes it.
-    fn command(&self, argv: &[&str]) -> Command {
+    fn command(&self, argv: &[&str]) -> io::Result<Command> {
         let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
-        let mut command = Command::from(runtime().exec_command(&self.name, &self.init, &argv));
+        let mut command = Command::from(runtime().exec_command(&self.name, &argv)?);
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        command
+        Ok(command)
     }
 
-    fn dial(&self) -> Command {
-        let init = self.init.to_string_lossy().into_owned();
-        self.command(&[&init, "init", "rex-dial"])
+    fn dial(&self) -> io::Result<Command> {
+        self.command(&[INIT, "init", "rex-dial"])
     }
 
     /// Start the guest server, wait until it accepts, read Remote Control
     /// again, and only then bind the host socket.
     async fn open(&mut self) -> Status {
-        let init = self.init.to_string_lossy().into_owned();
-        let Ok(mut server) = self.command(&[&init, "init", "rex-server"]).spawn_guarded() else {
+        let Ok(mut server) = self
+            .command(&[INIT, "init", "rex-server"])
+            .and_then(|mut command| command.spawn_guarded())
+        else {
             return Status::Failed;
         };
         let (socket, listener, dial) = match self.bind().await {
@@ -254,7 +256,7 @@ impl State {
         if !remote_control_off().await {
             return Err(Status::RemoteControl);
         }
-        let dial = self.dial();
+        let dial = self.dial().map_err(|_| Status::Failed)?;
         let (socket, listener) = HostSocket::bind(&self.leaf).map_err(|_| Status::Failed)?;
         let listener = Listener::from_std(listener).map_err(|_| {
             let _ = socket.remove();
@@ -267,7 +269,7 @@ impl State {
     async fn ready(&self) -> bool {
         let deadline = Instant::now() + HELPER_DEADLINE;
         while Instant::now() < deadline {
-            if let Ok(mut child) = self.dial().spawn_guarded()
+            if let Ok(mut child) = self.dial().and_then(|mut dial| dial.spawn_guarded())
                 && wait_success(&mut child, deadline).await
             {
                 return true;
