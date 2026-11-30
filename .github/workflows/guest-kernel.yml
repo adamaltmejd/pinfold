@@ -98,6 +98,13 @@ jobs:
           firecracker=${GUEST_FIRECRACKER:-$firecracker}
           tag="guest-kernel-$KERNEL-firecracker-$firecracker"
           if published=$(gh release view "$tag" --json assets --jq '.assets[].name'); then
+            # A draft or a failed upload's placeholder needs an operator.
+            if [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != false ] ||
+              gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" \
+                --jq '.assets[] | select(.state != "uploaded") | .name' | grep -q .; then
+              echo "$tag is a draft or holds an unfinished asset; fix it by hand" >&2
+              exit 1
+            fi
             uploaded=0
             for kernel in dist/*; do
               if ! printf '%s\n' "$published" | grep -qxF "${kernel##*/}"; then
