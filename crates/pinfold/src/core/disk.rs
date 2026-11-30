@@ -202,9 +202,8 @@ pub fn claim(
         claim.attach(attachments(true))?;
         for disk in &claimed.created {
             check_cancel(cancel)?;
-            if existing.contains(&disk.name)
-                && complete_attachments(Some(name))?.contains_key(&disk.name)
-            {
+            // The held disk locks keep `attached` current.
+            if existing.contains(&disk.name) && attached.contains_key(&disk.name) {
                 return Err(io::Error::other(format!(
                     "disk {:?} is still attached",
                     disk.name
