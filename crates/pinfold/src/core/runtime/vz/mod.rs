@@ -333,7 +333,7 @@ impl Vm {
                     return Err(io::Error::other(format!("VZ start: {detail}")));
                 }
                 Ok(_) => {}
-                Err(_) => return Err(io::Error::other("VZ start timed out")),
+                Err(_) => unconfirmed("VZ start timed out"),
             }
         }
     }
@@ -400,8 +400,8 @@ impl Vm {
     /// Stop the VM through VZ and wait for its stopped state. A VM
     /// already stopped, and VZ's error state, fail it. A confirmed stop
     /// returns what came first of a guest restart or an unrequested stop
-    /// not yet taken from [`Vm::events`]. After a failure the VM may still
-    /// run.
+    /// not yet taken from [`Vm::events`]. A stop it cannot confirm ends
+    /// the process ([`unconfirmed`]).
     pub(crate) fn stop(self) -> io::Result<Option<String>> {
         let (machine, sender) = (Arc::clone(&self.connector.machine), self.sender.clone());
         self.connector.queue.exec_async(move || {
@@ -448,7 +448,7 @@ impl Vm {
             match self.events.recv_timeout(remaining) {
                 Ok(Event::StopDone(result)) => break result,
                 Ok(event) => note(event),
-                Err(_) => return Err(io::Error::other("VZ stop timed out")),
+                Err(_) => unconfirmed("VZ stop timed out"),
             }
         };
         let state = self.state();
@@ -457,12 +457,26 @@ impl Vm {
         while let Ok(event) = self.events.try_recv() {
             note(event);
         }
-        Err(io::Error::other(match (done, state) {
-            (Ok(()), State::Stopped) => return Ok(unexpected),
-            (Err(error), _) => format!("VZ stop: {error}"),
-            (Ok(()), other) => format!("VZ reports the VM in state {other:?} after its stop"),
-        }))
+        match (done, state) {
+            (Ok(()), State::Stopped) => Ok(unexpected),
+            (Err(error), State::Stopped | State::Error) => {
+                Err(io::Error::other(format!("VZ stop: {error}")))
+            }
+            (Err(error), _) => unconfirmed(&format!("VZ stop: {error}")),
+            (Ok(()), other) => unconfirmed(&format!(
+                "VZ reports the VM in state {other:?} after its stop"
+            )),
+        }
     }
+}
+
+/// A VZ start or stop pinfold cannot confirm leaves a VM that may still
+/// hold its images. Ending the owner ends VZ's service with it, and its
+/// claim stays for `clean` (Lifecycle), so no cleanup in this process can
+/// retire a claim or unlink an image that VM still holds.
+fn unconfirmed(what: &str) -> ! {
+    eprintln!("pinfold: {what}; ending so the VM ends with this process");
+    std::process::exit(1)
 }
 
 impl Connector {
