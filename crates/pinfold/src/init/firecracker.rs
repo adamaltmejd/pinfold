@@ -156,8 +156,9 @@ pub(super) fn leave_initramfs() -> io::Result<bool> {
 }
 
 /// Run as PID 1 of the macOS formatter: mount the builder root as a box
-/// root, run its `mkfs.ext4` on the one device FORMAT names, unpack the
-/// owner's input onto it if FORMAT asks, sync, answer, then wait for the
+/// root, run its `mkfs.ext4` on the one device FORMAT names, remove its
+/// `lost+found`, unpack the owner's input onto it if FORMAT asks, sync,
+/// answer, then wait for the
 /// host to stop the VM. PID 1 never exits after BOOT: its exit would
 /// restart the guest.
 pub fn format() -> ! {
@@ -202,10 +203,7 @@ pub fn format() -> ! {
                 &text[text.ceil_char_boundary(text.len().saturating_sub(FORMAT_STDERR_BYTES))..];
             return Err(io::Error::other(format!("mkfs.ext4: {status}: {text}")));
         }
-        if input {
-            receive_input(&mut host, &control, &device)?;
-        }
-        Ok(())
+        finish_image(&mut host, &control, &device, input)
     });
     let _ = match answer {
         Ok(()) => write_frame(&mut host, CLEAN, &[]),
@@ -216,9 +214,14 @@ pub fn format() -> ! {
     }
 }
 
-/// Mount the formatted `device`, unpack the owner's tar stream onto it,
-/// then sync and unmount it.
-fn receive_input(host: &mut UnixStream, control: &OwnedFd, device: &str) -> io::Result<()> {
+/// Mount the formatted `device`, remove mkfs's empty `lost+found`, unpack
+/// the owner's tar stream onto it if asked, then sync and unmount it.
+fn finish_image(
+    host: &mut UnixStream,
+    control: &OwnedFd,
+    device: &str,
+    input: bool,
+) -> io::Result<()> {
     let target = Path::new("/mnt");
     mount(
         device,
@@ -227,14 +230,17 @@ fn receive_input(host: &mut UnixStream, control: &OwnedFd, device: &str) -> io::
         MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
         None,
     )?;
-    write_frame(host, READY, &[])?;
-    let mut input = loop {
-        if let Some(input) = accept_host(control) {
-            break input;
-        }
-    };
-    super::unpack::unpack(&mut BufReader::new(&mut input), target)
-        .map_err(|error| io::Error::other(format!("unpack the input: {error}")))?;
+    fs::remove_dir(target.join("lost+found"))?;
+    if input {
+        write_frame(host, READY, &[])?;
+        let mut input = loop {
+            if let Some(input) = accept_host(control) {
+                break input;
+            }
+        };
+        super::unpack::unpack(&mut BufReader::new(&mut input), target)
+            .map_err(|error| io::Error::other(format!("unpack the input: {error}")))?;
+    }
     nix::unistd::sync();
     nix::mount::umount(target)?;
     nix::unistd::sync();
@@ -456,7 +462,11 @@ fn prepare(host: &mut UnixStream, builder: bool) -> io::Result<(Request, OwnedFd
                 MsFlags::MS_NODEV,
                 Some("noinit_itable"),
             )?;
-            fs::remove_dir(tmp.join("lost+found"))?;
+            // The macOS formatter's template has none; Linux's mkfs leaves one.
+            match fs::remove_dir(tmp.join("lost+found")) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&tmp, fs::Permissions::from_mode(0o1777))?;
         }

@@ -432,13 +432,19 @@ impl Box {
         // them the image's.
         let mut labels = identity.labels.clone();
         labels.extend(plan.labels.clone());
-        claim.describe(ownership::Described {
+        let described = claim.describe(ownership::Described {
             labels,
             image_id: identity.id.clone(),
             image_ref: image.clone(),
             created: crate::core::rfc3339(crate::core::now() as i64),
             memory: plan.memory.clone(),
-        })?;
+        });
+        if let Err(error) = described {
+            claim.retire()?;
+            claimed.undo(runtime, &plan.name);
+            claim.finish(true).await?;
+            return Err(error.into());
+        }
 
         // Dropping a start part-way tears nothing down, so a signal ends it
         // here and `child` says what to remove.
@@ -483,23 +489,34 @@ impl Box {
             stop = claim.stop_requested() => match stop { Ok(()) => Err(Stop::Control), Err(error) => Err(Stop::Failed(error)) },
             started = starting => started,
         };
+        // A new disk holds its `from` now, so it stays even if ready fails;
+        // a start that ended before this leaves it unfilled. Its syncs come
+        // before the final admission, which then sees any exit during them.
+        let started = started.and_then(|result| {
+            disk::filled(runtime, &progress.claimed.created).map_err(Stop::Failed)?;
+            progress.claimed.created.clear();
+            Ok(result)
+        });
         let started = match started {
             Ok(result) => {
-                async {
-                    // The final admission: the runtime confirms the VM runs now.
-                    if let Some(child) = progress.child.as_mut()
-                        && child.exited_now().await.map_err(Stop::Failed)?
-                    {
-                        return Err(Stop::NotReady("box exited before ready".to_string()));
+                // The final admission: the runtime confirms the VM runs now.
+                let exited = async {
+                    match progress.child.as_mut() {
+                        Some(child) => child.exited_now().await,
+                        None => Ok(false),
                     }
-                    // A new disk holds its `from` now, so it stays even if ready
-                    // fails; a start that ended before this leaves it unfilled.
-                    disk::filled(runtime, &progress.claimed.created).map_err(Stop::Failed)?;
-                    progress.claimed.created.clear();
-                    claim.ready().map_err(Stop::Failed)?;
-                    Ok(result)
+                };
+                tokio::select! {
+                    biased;
+                    _ = signals.recv() => Err(Stop::Signal),
+                    _ = cancelled(&mut cancel_start) => Err(Stop::Control),
+                    stop = claim.stop_requested() => match stop { Ok(()) => Err(Stop::Control), Err(error) => Err(Stop::Failed(error)) },
+                    exited = exited => match exited {
+                        Ok(true) => Err(Stop::NotReady("box exited before ready".to_string())),
+                        Ok(false) => claim.ready().map(|()| result).map_err(Stop::Failed),
+                        Err(error) => Err(Stop::Failed(error)),
+                    },
                 }
-                .await
             }
             Err(stop) => Err(stop),
         };
