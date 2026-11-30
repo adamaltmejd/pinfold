@@ -76,19 +76,6 @@ pub fn try_name_lock(name: &str) -> io::Result<Option<Flock<File>>> {
 }
 
 /// Observe an existing lock without creating any host state.
-/// The generations this process claimed. A VM of one is this process's
-/// own, never a dead owner's (`Runtime::down`).
-static CLAIMED: std::sync::Mutex<std::collections::BTreeSet<String>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
-
-#[cfg(target_os = "macos")]
-pub(crate) fn claimed_here(generation: &str) -> bool {
-    CLAIMED
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .contains(generation)
-}
-
 pub fn name_alive(name: &str) -> io::Result<bool> {
     lock_alive(&format!("box:{name}"))
 }
@@ -331,10 +318,6 @@ impl Claim {
             absent_ok(fs::remove_dir_all(state_dir))?;
         }
         let generation = super::random_hex()?;
-        CLAIMED
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(generation.clone());
         self.record = Some(Record {
             name: self.name.clone(),
             generation,
@@ -553,10 +536,15 @@ async fn receive_stop(
 
 impl Drop for Claim {
     fn drop(&mut self) {
+        // Unstarted, a claim's only VM is a formatter a panicked disk
+        // worker left; while it holds an image the claim stays.
         if !self.running
-            && let Some(record) = self.record.as_ref()
+            && self.record.is_some()
+            && crate::core::runtime::wait_released(&self.name).is_ok()
+            && self.retire().is_ok()
         {
-            let _ = remove_record(&self.name, &record.generation);
+            let generation = self.generation().to_string();
+            let _ = remove_record(&self.name, &generation);
         }
         if self.record.is_some() {
             let _ = socket(&self.name).and_then(|socket| sockets::remove_socket(&socket));
