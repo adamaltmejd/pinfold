@@ -84,18 +84,11 @@ pub struct Server {
 }
 
 /// The times of a [`Handoff`]'s refusals the proxy has not logged yet.
-type Refusals = Arc<Mutex<Pending>>;
+type Refusals = Arc<Mutex<Vec<u64>>>;
 
-/// At most this many refusals wait to be logged; past it the next one
-/// fails the audit, as a full log does.
-#[cfg(target_os = "macos")]
+/// At most this many refusals wait to be logged; one more marks the
+/// overflow, which fails the audit as a full log does.
 const MAX_PENDING_REFUSALS: usize = 4096;
-
-#[derive(Default)]
-pub(crate) struct Pending {
-    times: Vec<u64>,
-    overflowed: bool,
-}
 
 impl Server {
     /// Log a [`Handoff`]'s pending refusals now, then fail if the audit log
@@ -226,10 +219,8 @@ impl Handoff {
                 }
                 // Held only to push; the drain records after releasing it.
                 let mut pending = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
-                if pending.times.len() < MAX_PENDING_REFUSALS {
-                    pending.times.push(now());
-                } else {
-                    pending.overflowed = true;
+                if pending.len() <= MAX_PENDING_REFUSALS {
+                    pending.push(now());
                 }
                 true
             }
@@ -240,13 +231,14 @@ impl Handoff {
 
 /// Log the refusals a [`Handoff`] made since the last call. A concurrent
 /// call waits until the refusals another has taken are recorded.
-fn log_refused(refused: &Mutex<Pending>, log: &AuditLog) {
+fn log_refused(refused: &Mutex<Vec<u64>>, log: &AuditLog) {
     let _draining = log.draining.lock().unwrap_or_else(PoisonError::into_inner);
     let pending = std::mem::take(&mut *refused.lock().unwrap_or_else(PoisonError::into_inner));
-    for time in pending.times {
+    let overflowed = pending.len() > MAX_PENDING_REFUSALS;
+    for time in pending {
         let _ = record_at(log, time, "", "refused", "connection cap", None);
     }
-    if pending.overflowed {
+    if overflowed {
         log.fail();
     }
 }
@@ -680,17 +672,9 @@ fn connect(
     ) else {
         return;
     };
-    if respond(client, 200).is_err() {
+    // Forwarded unchanged once the SNI checks out.
+    let Some((_, hello)) = client_hello(socket, log, host) else {
         return;
-    }
-    // The client sends its ClientHello only after the 200, so it is read
-    // here and forwarded unchanged once the SNI checks out.
-    let hello = match tls::read_client_hello(socket, host) {
-        Ok((_, hello)) => hello,
-        Err(reason) => {
-            let _ = record(log, host, "refused", reason, None);
-            return;
-        }
     };
     if record(log, host, "allowed", "allowlisted", None).is_err() {
         return;
@@ -704,6 +688,22 @@ fn connect(
         }
         tunnel(socket, server, log, host);
     }
+}
+
+/// Answer a CONNECT with 200, then read the ClientHello the client sends
+/// only after it, with its bytes; an unreadable one or a name other than
+/// HOST is logged as refused.
+fn client_hello(
+    socket: &mut UnixStream,
+    log: &AuditLog,
+    host: &str,
+) -> Option<(rustls::server::Accepted, Vec<u8>)> {
+    respond(&mut Client::Plain(&mut *socket), 200).ok()?;
+    tls::read_client_hello(socket, host)
+        .map_err(|reason| {
+            let _ = record(log, host, "refused", reason, None);
+        })
+        .ok()
 }
 
 /// End the box's TLS to a routed host with the box's leaf, then serve one
@@ -721,15 +721,8 @@ fn intercept(
         .server
         .clone()
         .expect("a box with a routed host has a TLS server");
-    if respond(&mut Client::Plain(&mut *socket), 200).is_err() {
+    let Some((accepted, _)) = client_hello(socket, log, host) else {
         return;
-    }
-    let accepted = match tls::read_client_hello(socket, host) {
-        Ok((accepted, _)) => accepted,
-        Err(reason) => {
-            let _ = record(log, host, "refused", reason, None);
-            return;
-        }
     };
     let mut side = BoxSide(socket);
     let mut server = match accepted.into_connection(config) {
@@ -1472,11 +1465,7 @@ fn lookup(
         match receive.recv_timeout(remaining.min(Duration::from_millis(50))) {
             Ok(result) => {
                 let _ = worker.join();
-                return if connection.cancelled() || Instant::now() >= deadline {
-                    Err(network::ResolveError::Unresolved)
-                } else {
-                    result
-                };
+                return result;
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {

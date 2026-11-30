@@ -21,25 +21,6 @@ use crate::formatting::terminal_text;
 use crate::pi::context::Context;
 use crate::pi::state::{self, project_id};
 
-/// Refuse a root without `.git`, which has no branches to cross, and one
-/// whose `.git` is not a directory (a worktree's or a submodule's).
-pub(crate) fn require_repo(root: &Path) -> io::Result<()> {
-    let dot_git = root.join(".git");
-    let refused = |detail: String| Err(io::Error::new(io::ErrorKind::InvalidInput, detail));
-    match std::fs::symlink_metadata(&dot_git) {
-        Ok(metadata) if !metadata.is_dir() => refused(format!(
-            "worktree: {} is not a directory; run pinfold from the main checkout",
-            terminal_text(&dot_git.to_string_lossy())
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => refused(format!(
-            "not-git: {} is not a git repository; run `git init` and commit",
-            terminal_text(&root.to_string_lossy())
-        )),
-        Err(error) => Err(error),
-        Ok(_) => Ok(()),
-    }
-}
-
 /// One crossing for the Git remote helper: find the disk project at the
 /// current directory, let CHECK refuse its root, then run WORK against the
 /// box that attaches its project disk, or a transient box on that disk,
@@ -178,9 +159,9 @@ where
                             Some(ended.terminal()),
                         ),
                         Err(error) => (
-                            Err(io::Error::other(format!(
-                                "{} ({generation}); pinfold box inspect {generation}",
-                                terminal_text(&error.to_string())
+                            Err(io::Error::other(crate::pi::session::ended_line(
+                                &error.to_string(),
+                                generation,
                             ))),
                             None,
                         ),
