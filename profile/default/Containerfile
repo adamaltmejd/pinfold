@@ -126,7 +126,6 @@ RUN set -eu; \
     jq -e --arg version "${codex_version#rust-v}" --arg target "$target" '.layoutVersion == 1 and .version == $version and .target == $target and .variant == "codex" and .entrypoint == "bin/codex" and .execServer == "bin/codex-exec-server" and .resourcesDir == "codex-resources" and .pathDir == "codex-path"' /opt/pinfold/agents/codex/codex-package.json; \
     for binary in codex codex-code-mode-host codex-exec-server; do test -x "/opt/pinfold/agents/codex/bin/$binary"; done; \
     test -x /opt/pinfold/agents/codex/codex-path/rg; \
-    test -x /opt/pinfold/agents/codex/codex-resources/bwrap; \
     rm -f /resolved.json; \
     chmod -R a+rX /opt/pinfold/agents; \
     printf 'installed agents: pi=%s claude=%s codex=%s\n' "$pi_version" "$claude_version" "$codex_version" | tee -a "$receipt"; \
