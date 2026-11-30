@@ -406,27 +406,6 @@ impl Claim {
         Ok(())
     }
 
-    /// Builder recovery must authorize mutations before restoring old state.
-    pub fn retire_previous(&mut self) -> io::Result<()> {
-        let old = record(&self.name)?;
-        if self.record.as_ref().is_some_and(|held| {
-            old.as_ref()
-                .is_none_or(|old| old.generation != held.generation)
-        }) {
-            return Err(io::Error::other("the retiring claim no longer matches"));
-        }
-        if let Some(mut old) = old {
-            crate::core::runtime::runtime().down(&self.name)?;
-            mark_retiring(&mut old)?;
-            if let Some(held) = self.record.as_mut()
-                && held.generation == old.generation
-            {
-                held.retiring = true;
-            }
-        }
-        Ok(())
-    }
-
     pub fn sockets(&self) -> &Sockets {
         self.sockets.as_ref().expect("prepared sockets")
     }
