@@ -380,7 +380,7 @@ The caller keeps `up`'s stdin open for the life of the box; closing it is
 
 `REASON` is one of `stdin-closed`, `signal` (SIGTERM, SIGINT or an accepted
 `box down` request), `audit-log` (an egress log append failed or would exceed
-its cap), or `exited` (the VM ended on its own; `detail` carries the
+its cap, or the proxy stopped serving), or `exited` (the VM ended on its own; `detail` carries the
 VMM's exit status on Linux, and on macOS `restarted`, `stopped` or `error`
 (Transport)). `up` exits 0 for `stdin-closed` and
 `signal`, and 1 for `exited` or `audit-log`; `box` is null when a signal ended `up` before
@@ -1254,7 +1254,8 @@ identifies it.
   Each box's log is capped at 128 MiB. A complete encoded JSON line,
   including its newline, that would exceed the cap writes nothing. A line
   that fits exactly is appended. There is no rotation or truncation.
-  An append failure or cap exhaustion stops the box with `audit-log`.
+  An append failure, cap exhaustion or the proxy's serving ending on its
+  own stops the box with `audit-log`.
   Either can prevent recording a request already forwarded to its upstream;
   teardown follows the owner notification.
 - **Refusal responses:** every response the proxy sends for a refusal,

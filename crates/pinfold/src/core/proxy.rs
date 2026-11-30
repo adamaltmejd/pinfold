@@ -502,14 +502,18 @@ fn serve(
             let Some(mut client) = listener.next()? else {
                 continue;
             };
-            // Darwin may inherit the listener's nonblocking flag.
-            client.set_nonblocking(false)?;
-            if client.set_write_timeout(Some(IDLE_TIMEOUT)).is_err() {
+            // Darwin may inherit the listener's nonblocking flag. A failure
+            // here, such as fd exhaustion, drops this connection only.
+            let Ok(stoppable) = client
+                .set_nonblocking(false)
+                .and_then(|()| client.set_write_timeout(Some(IDLE_TIMEOUT)))
+                .and_then(|()| client.try_clone())
+            else {
                 continue;
-            }
+            };
             let connection = Arc::new(Connection {
                 control: control.clone(),
-                client: client.try_clone()?,
+                client: stoppable,
                 servers: Mutex::new(Vec::new()),
             });
             {
@@ -552,7 +556,11 @@ fn serve(
         }
     }
     // The owner's notification and `audited` see the worker's exit, which
-    // ends recording, whether or not an append failed.
+    // ends recording. An exit the owner did not ask for is a failure: the
+    // box can no longer be served or recorded.
+    if accepted.is_err() {
+        log.fail();
+    }
     log.close();
     accepted.and(joined)
 }
