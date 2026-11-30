@@ -15,7 +15,7 @@ pub(crate) mod tar;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Write as _};
 use std::os::fd::FromRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -475,7 +475,11 @@ impl Vm {
 /// claim stays for `clean` (Lifecycle), so no cleanup in this process can
 /// retire a claim or unlink an image that VM still holds.
 fn unconfirmed(what: &str) -> ! {
-    eprintln!("pinfold: {what}; ending so the VM ends with this process");
+    // Not eprintln!: it panics on a closed stderr, and the exit must come.
+    let _ = writeln!(
+        io::stderr(),
+        "pinfold: {what}; ending so the VM ends with this process"
+    );
     std::process::exit(1)
 }
 
