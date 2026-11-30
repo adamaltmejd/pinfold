@@ -98,11 +98,17 @@ jobs:
           firecracker=${GUEST_FIRECRACKER:-$firecracker}
           tag="guest-kernel-$KERNEL-firecracker-$firecracker"
           if published=$(gh release view "$tag" --json assets --jq '.assets[].name'); then
+            uploaded=0
             for kernel in dist/*; do
               if ! printf '%s\n' "$published" | grep -qxF "${kernel##*/}"; then
                 gh release upload "$tag" "$kernel"
+                uploaded=$((uploaded + 1))
               fi
             done
+            if [ "$uploaded" = 0 ]; then
+              echo "$tag already holds every kernel" >&2
+              exit 1
+            fi
           else
             printf 'Guest kernel %s from Firecracker %s guest configs: vmlinux for Firecracker on x86_64, Image for Virtualization.framework on aarch64.\n\n## Caller changes\n\nNone\n' \
               "$KERNEL" "$firecracker" >"$RUNNER_TEMP/notes"
