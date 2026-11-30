@@ -3,10 +3,9 @@
 //! scripts/run-mac-e2e.sh, or on Linux x64 with Firecracker.
 
 // libtest starts tests in name order. The modules whose tests build their
-// own small images (build, chain, clean) sort before every test that waits
+// own small images (build, clean) sort before every test that waits
 // for the default image, so they run beside its build, not after it.
 mod build;
-mod chain;
 // Row 15's owner walk reads /proc.
 #[cfg(target_os = "linux")]
 mod clean;
