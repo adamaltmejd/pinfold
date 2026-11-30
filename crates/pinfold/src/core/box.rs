@@ -218,8 +218,6 @@ impl Box {
             .map_err(|error| refused(plan, RefusalReason::Spec, error))?;
         let reads_op = expected_image.is_none() && plan.reads_op();
         let (requested, mut values) = (plan, values.clone());
-        let init_path = crate::core::artifacts::init_path()?;
-        let init = init_path.as_path();
         let destinations =
             login_destinations(plan).map_err(|error| refused(plan, RefusalReason::Spec, error))?;
         let directories = generated_directories(plan, &destinations);
@@ -233,11 +231,10 @@ impl Box {
         let seeds = profile.as_mut().and_then(|profile| {
             (!profile.home.is_empty()).then(|| std::mem::take(&mut profile.home))
         });
-        let layout_init = init.to_path_buf();
         let layout_destinations = destinations.clone();
         let maintenance = expected_image.is_none() && !existing_only;
         let (mut plan, profile) = startup_work(signals, &mut cancel_start, None, move || {
-            crate::core::mounts::prepare(&mut plan, profile.as_ref(), &layout_init)
+            crate::core::mounts::prepare(&mut plan, profile.as_ref())
                 .map_err(|error| refused(&plan, RefusalReason::Spec, error.to_string()))?;
             let extra: Vec<&Path> = layout_destinations.iter().map(PathBuf::as_path).collect();
             validate_generated(&plan, &extra)
@@ -245,7 +242,6 @@ impl Box {
             if maintenance {
                 clean::maintain();
             }
-            crate::core::artifacts::init()?;
             Ok((plan, profile))
         })
         .await?;
@@ -1351,6 +1347,22 @@ fn home_disk(plan: &Plan, seeds: Vec<Seed>) -> io::Result<Seeding> {
         return Err(refuse(format!(
             "HOME is not a plain path under {}",
             disk.guest.display()
+        )));
+    }
+    // A mount between the disk and HOME holds HOME; a seed below a share
+    // would land in the host's directory.
+    let disk_guest = crate::core::plan::guest_path(&disk.guest);
+    if let Some(mount) = plan.mounts.iter().find(|mount| {
+        let guest = crate::core::plan::guest_path(&mount.guest);
+        (home.starts_with(&guest) && guest.starts_with(&disk_guest))
+            || (mount.kind == MountKind::Share
+                && seeds
+                    .iter()
+                    .any(|seed| home.join(&seed.path).starts_with(&guest)))
+    }) {
+        return Err(refuse(format!(
+            "HOME or a seed is on the mount at {}",
+            mount.guest.display()
         )));
     }
     Ok(Seeding {

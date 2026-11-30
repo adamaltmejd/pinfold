@@ -7,7 +7,7 @@
 // for the default image, so they run beside its build, not after it.
 mod build;
 mod chain;
-// Row 15 needs project shares on macOS, and its owner walk reads /proc.
+// Row 15's owner walk reads /proc.
 #[cfg(target_os = "linux")]
 mod clean;
 mod credentials;

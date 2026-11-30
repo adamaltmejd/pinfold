@@ -2,7 +2,7 @@
 //! request PID 1 reads (`init/firecracker.rs`), and the host's side of the
 //! boot connection.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicBool;
 use super::exec_transport::{Cancellable, put};
 use super::vsock::{self, Dial};
 use crate::core::disk::{self, Directory, Fill, Seeding};
-use crate::core::plan::{Plan, Values};
+use crate::core::plan::{MountKind, Plan, Values};
 use crate::formatting::terminal_text;
 use crate::init::exec_wire::{FAILED, read_frame, write_frame};
 use crate::init::{BOOT, READY};
@@ -35,45 +35,84 @@ pub(crate) fn device(index: usize) -> String {
     format!("vd{}", char::from(b'a' + index as u8))
 }
 
-/// The box's writable and read-only images after its root, in device
-/// order: its disks, the mounts' images, then the `/tmp` image. Each but
-/// `/tmp` is an attachment, whose device follows the root's `root`.
+/// The box's block images after its root, in device order: its disks, the
+/// mounts' images, then the `/tmp` image; and its virtio-fs devices. Each
+/// but `/tmp` is an attachment.
 pub(crate) struct Drives {
     /// Each image and whether the VM writes it.
     pub images: Vec<(PathBuf, bool)>,
+    /// Each virtio-fs device's tag, host directory and whether the VM
+    /// writes it. Firecracker has none.
+    #[cfg_attr(target_os = "linux", expect(dead_code))]
+    pub directories: Vec<(String, PathBuf, bool)>,
     root: usize,
-    attachments: Vec<(PathBuf, bool, bool, bool)>,
+    attachments: Vec<Attachment>,
+}
+
+struct Attachment {
+    /// A block device's name, or a virtio-fs tag.
+    source: String,
+    virtiofs: bool,
+    guest: PathBuf,
+    writable: bool,
+    fresh: bool,
+    deferred: bool,
 }
 
 impl Drives {
+    /// `mount_images` holds a read-only ext4 image of each mount, in the
+    /// plan's order (Firecracker); without it each mount's host directory
+    /// is a virtio-fs device (VZ).
     pub(crate) fn new(
         plan: &Plan,
-        mounts: &[(PathBuf, PathBuf)],
+        mount_images: Option<&[PathBuf]>,
         generated: &[PathBuf],
         tmp: &Path,
         root: usize,
     ) -> io::Result<Drives> {
         let mut images = Vec::new();
+        let mut directories = Vec::new();
         let mut attachments = Vec::new();
         for disk in &plan.disks {
+            let source = device(root + 1 + images.len());
             images.push((super::disk_path(&disk.name)?, !disk.readonly));
-            let fresh = !disk.readonly && disk::unfilled(&disk.name)?;
-            attachments.push((
-                crate::core::plan::guest_path(&disk.guest),
-                !disk.readonly,
-                fresh,
-                false,
-            ));
+            attachments.push(Attachment {
+                source,
+                virtiofs: false,
+                guest: crate::core::plan::guest_path(&disk.guest),
+                writable: !disk.readonly,
+                fresh: !disk.readonly && disk::unfilled(&disk.name)?,
+                deferred: false,
+            });
         }
-        for (image, guest) in mounts {
-            images.push((image.clone(), false));
-            let guest = crate::core::plan::guest_path(guest);
-            let deferred = generated.contains(&guest);
-            attachments.push((guest, false, false, deferred));
+        for (index, mount) in plan.mounts.iter().enumerate() {
+            let writable = mount.kind == MountKind::Share;
+            let (source, virtiofs) = match mount_images {
+                Some(mount_images) => {
+                    let source = device(root + 1 + images.len());
+                    images.push((mount_images[index].clone(), false));
+                    (source, false)
+                }
+                None => {
+                    let tag = format!("m{index}");
+                    directories.push((tag.clone(), mount.host.clone(), writable));
+                    (tag, true)
+                }
+            };
+            let guest = crate::core::plan::guest_path(&mount.guest);
+            attachments.push(Attachment {
+                source,
+                virtiofs,
+                deferred: generated.contains(&guest),
+                guest,
+                writable,
+                fresh: false,
+            });
         }
         images.push((tmp.to_path_buf(), true));
         Ok(Drives {
             images,
+            directories,
             root,
             attachments,
         })
@@ -100,7 +139,7 @@ impl Boot {
         fills: &[Fill],
         seeding: Option<&Seeding>,
         directories: &[Directory],
-    ) -> Boot {
+    ) -> io::Result<Boot> {
         let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid());
         let mut request = Vec::new();
         request.extend(uid.as_raw().to_be_bytes());
@@ -112,12 +151,13 @@ impl Boot {
             device(drives.root + drives.images.len()).as_bytes(),
         );
         request.extend((drives.attachments.len() as u32).to_be_bytes());
-        for (index, (guest, writable, fresh, deferred)) in drives.attachments.iter().enumerate() {
-            put(&mut request, device(drives.root + 1 + index).as_bytes());
-            put(&mut request, guest.as_os_str().as_bytes());
-            request.push(u8::from(*writable));
-            request.push(u8::from(*fresh));
-            request.push(u8::from(*deferred));
+        for attachment in &drives.attachments {
+            put(&mut request, attachment.source.as_bytes());
+            put(&mut request, attachment.guest.as_os_str().as_bytes());
+            request.push(u8::from(attachment.writable));
+            request.push(u8::from(attachment.fresh));
+            request.push(u8::from(attachment.deferred));
+            request.push(u8::from(attachment.virtiofs));
         }
         // Population precedes nested attachments, so its streams follow the
         // same stable parent-first order as the guest's mount traversal.
@@ -145,12 +185,12 @@ impl Boot {
             &mut request,
             plan.trust.as_deref().unwrap_or_default().as_bytes(),
         );
-        Boot {
+        Ok(Boot {
             request,
             fills,
             seeding: seeding.cloned(),
-            env: env(plan, values, image_env),
-        }
+            env: env(plan, values, image_env)?,
+        })
     }
 
     /// Answer the guest's boot connection: BOOT, the fills' streams, then
@@ -200,12 +240,14 @@ impl Boot {
 }
 
 /// The box's environment: the image's `Env`, under the spec's, under the
-/// always-applied variables.
+/// always-applied variables. Each share's guest root is appended to the
+/// box's Git configuration as an exact `safe.directory`: its top may show
+/// 0:0 in the guest (Mounts).
 fn env(
     plan: &Plan,
     values: &Values,
     image_env: Vec<(OsString, OsString)>,
-) -> Vec<(OsString, OsString)> {
+) -> io::Result<Vec<(OsString, OsString)>> {
     let mut vars: std::collections::BTreeMap<OsString, OsString> = image_env.into_iter().collect();
     vars.entry("PATH".into())
         .or_insert_with(|| DEFAULT_PATH.into());
@@ -214,5 +256,35 @@ fn env(
             .into_iter()
             .map(|(name, value)| (name.into(), value)),
     );
-    vars.into_iter().collect()
+    let shares: Vec<_> = plan
+        .mounts
+        .iter()
+        .filter(|mount| mount.kind == MountKind::Share)
+        .collect();
+    if !shares.is_empty() {
+        let mut count = match vars.get(OsStr::new("GIT_CONFIG_COUNT")) {
+            None => 0usize,
+            Some(value) => value
+                .to_str()
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(|| {
+                    io::Error::other("GIT_CONFIG_COUNT must be a nonnegative integer")
+                })?,
+        };
+        for mount in shares {
+            vars.insert(
+                format!("GIT_CONFIG_KEY_{count}").into(),
+                "safe.directory".into(),
+            );
+            vars.insert(
+                format!("GIT_CONFIG_VALUE_{count}").into(),
+                crate::core::plan::guest_path(&mount.guest).into_os_string(),
+            );
+            count = count
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("GIT_CONFIG_COUNT is too large"))?;
+        }
+        vars.insert("GIT_CONFIG_COUNT".into(), count.to_string().into());
+    }
+    Ok(vars.into_iter().collect())
 }

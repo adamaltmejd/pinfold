@@ -107,6 +107,7 @@ impl Vm {
             console: &state.join("console"),
             proxy: proxy.map(|proxy| &proxy.0),
             balloon: false,
+            directories: &[],
         })?;
         let (booted, boot) = oneshot::channel();
         let (failed, failure) = oneshot::channel();

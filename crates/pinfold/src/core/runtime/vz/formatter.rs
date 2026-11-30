@@ -67,6 +67,7 @@ pub(crate) fn format(
         console: &console,
         proxy: None,
         balloon: false,
+        directories: &[],
     })
     .and_then(|vm| {
         let formatted = run(&vm, options, input, deadline, cancel);
