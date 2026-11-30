@@ -618,11 +618,16 @@ fn settle(vm: &Vm) -> State {
     }
 }
 
+/// A relay's sockets: its client's, then its guest's once dialled.
+type Relayed = Arc<Mutex<Vec<UnixStream>>>;
+
 /// Relay each `CONNECT 1024` on the generation's vsock socket to a new
 /// connection to the guest's exec service, until `stop`; then end the
 /// relays still open and wait for them, so none outlives the VM.
 fn serve_broker(listener: UnixListener, connector: &Connector, stop: Arc<AtomicBool>) {
-    let mut clients: Vec<(UnixStream, thread::JoinHandle<()>)> = Vec::new();
+    // Each relay's sockets, both shut at stop: a relay blocked writing to
+    // a guest that stopped reading wakes only on its guest side.
+    let mut clients = Vec::<(Relayed, thread::JoinHandle<()>)>::new();
     if listener.set_nonblocking(true).is_ok() {
         while !stop.load(Ordering::Acquire) {
             clients.retain(|(_, worker)| !worker.is_finished());
@@ -647,19 +652,26 @@ fn serve_broker(listener: UnixListener, connector: &Connector, stop: Arc<AtomicB
             let Ok(ending) = client.try_clone() else {
                 continue;
             };
-            let (connector, stop) = (connector.clone(), stop.clone());
+            let sockets = Arc::new(Mutex::new(vec![ending]));
+            let (connector, stop, relayed) = (connector.clone(), stop.clone(), sockets.clone());
             if let Ok(worker) = thread::Builder::new()
                 .name("box-broker-client".into())
                 .spawn(move || {
-                    let _ = broker_client(client, &connector, &stop);
+                    let _ = broker_client(client, &connector, &stop, &relayed);
                 })
             {
-                clients.push((ending, worker));
+                clients.push((sockets, worker));
             }
         }
     }
-    for (client, worker) in clients {
-        let _ = client.shutdown(Shutdown::Both);
+    for (sockets, worker) in clients {
+        for socket in sockets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+        {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
         let _ = worker.join();
     }
 }
@@ -668,6 +680,7 @@ fn broker_client(
     mut client: UnixStream,
     connector: &Connector,
     stop: &AtomicBool,
+    sockets: &Mutex<Vec<UnixStream>>,
 ) -> io::Result<()> {
     let deadline = Instant::now() + BROKER_DEADLINE;
     client.set_nonblocking(true)?;
@@ -685,6 +698,10 @@ fn broker_client(
         return Err(io::Error::other("the broker serves only exec"));
     }
     let guest = Guest(connector.clone()).dial(EXEC_PORT, deadline, Some(stop), "box broker")?;
+    sockets
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push(guest.try_clone()?);
     // Firecracker's answer, so both clients read it alike.
     pipe::write_all(
         &mut client,
@@ -699,11 +716,13 @@ fn broker_client(
     Ok(())
 }
 
-/// Copy each way until either side ends, then close both. A client that
-/// departs, killed or not, reaches the guest as a hangup on the exec
-/// connection (Process supervision); the host never half-closes one
+/// Copy each way until the client or the guest ends, then close both. A
+/// client that departs, killed or not, reaches the guest as a hangup on the
+/// exec connection (Process supervision); the host never half-closes one
 /// (Transport). The owner holds the VZ connection, so only this shutdown
-/// ends it before the guest does.
+/// ends it before the guest does. A failed write to the guest leaves the
+/// guest's side to the other copy, which first relays what the guest sent
+/// before it ended: its EXIT among it.
 fn relay(client: &UnixStream, guest: &UnixStream) {
     let close = || {
         let _ = client.shutdown(Shutdown::Both);
@@ -711,7 +730,18 @@ fn relay(client: &UnixStream, guest: &UnixStream) {
     };
     thread::scope(|scope| {
         let up = thread::Builder::new().spawn_scoped(scope, || {
-            let _ = io::copy(&mut &*client, &mut &*guest);
+            let mut bytes = [0; 64 << 10];
+            loop {
+                let count = match (&*client).read(&mut bytes) {
+                    Ok(0) => break,
+                    Ok(count) => count,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                if (&*guest).write_all(&bytes[..count]).is_err() {
+                    return;
+                }
+            }
             close();
         });
         if up.is_ok() {
