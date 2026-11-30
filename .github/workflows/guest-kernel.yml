@@ -103,15 +103,18 @@ jobs:
               exit 1
             fi
           done
-          if release=$(gh release view "$tag" --json isDraft,assets 2>"$RUNNER_TEMP/view"); then
+          # The list includes drafts, and a failed request fails the step.
+          release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$tag\")" | jq -s .)
+          if [ "$(printf '%s' "$release" | jq length)" != 0 ]; then
             # A draft or a failed upload's placeholder needs an operator.
-            unfinished=$(printf '%s' "$release" | jq -r \
-              'if .isDraft then "the release is a draft" else (.assets[] | select(.state != "uploaded") | .name) end')
-            if [ -n "$unfinished" ]; then
+            unfinished=$(printf '%s' "$release" | jq -r '.[] |
+              if .draft then "a draft release" else (.assets[] | select(.state != "uploaded") | .name) end')
+            if [ -n "$unfinished" ] || [ "$(printf '%s' "$release" | jq length)" != 1 ]; then
               echo "$tag needs fixing by hand: $unfinished" >&2
               exit 1
             fi
-            published=$(printf '%s' "$release" | jq -r '.assets[].name')
+            published=$(printf '%s' "$release" | jq -r '.[0].assets[].name')
             uploaded=0
             for kernel in dist/*; do
               if ! printf '%s\n' "$published" | grep -qxF "${kernel##*/}"; then
@@ -123,9 +126,6 @@ jobs:
               echo "$tag already holds every kernel" >&2
               exit 1
             fi
-          elif ! grep -qx 'release not found' "$RUNNER_TEMP/view"; then
-            cat "$RUNNER_TEMP/view" >&2
-            exit 1
           else
             printf 'Guest kernel %s from Firecracker %s guest configs: vmlinux for Firecracker on x86_64, Image for Virtualization.framework on aarch64.\n\n## Caller changes\n\nNone\n' \
               "$KERNEL" "$firecracker" >"$RUNNER_TEMP/notes"
