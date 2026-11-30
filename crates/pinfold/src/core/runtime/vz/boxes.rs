@@ -538,7 +538,7 @@ fn watch_vm(
             Some(Request::Heartbeat(stream)) => heartbeat = Some((stream, FrameReader::default())),
             Some(Request::Stop(answer)) => {
                 let result = match (vm.take(), stopped.take()) {
-                    (Some(vm), _) => vm.stop().map(drop),
+                    (Some(vm), _) => vm.stop(),
                     (None, Some(result)) => result,
                     (None, None) => Ok(()),
                 };
@@ -593,12 +593,12 @@ fn watch_vm(
             }
             State::Running => {
                 end("restarted");
-                stopped = Some(vm.take().expect("a running VM").stop().map(drop));
+                stopped = Some(vm.take().expect("a running VM").stop());
             }
             // Unresolved: stop it, and keep the claim if VZ never confirms.
             State::Other => {
                 end("error");
-                stopped = Some(vm.take().expect("a running VM").stop().map(drop));
+                stopped = Some(vm.take().expect("a running VM").stop());
             }
         }
     }

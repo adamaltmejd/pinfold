@@ -1354,8 +1354,9 @@ before releasing ownership. On macOS, where the VM process is not the
 owner's child, the owner stops the VM through VZ once it has the job's
 final output frame, without waiting for the guest to close the
 connection, and waits for VZ's stopped state instead of reaping. A job VM
-keeps its boot listener for its life: a second boot connection is a guest
-restart, and the owner stops the VM and fails the job. Job init on
+keeps its boot listener for its life: a second boot connection before the
+owner's stop is a guest restart, and the owner stops the VM and fails the
+job. Job init on
 macOS sends its terminal frame only after a successful sync and unmount
 of every writable disk, then waits for the owner to stop the VM rather
 than exiting. Unclean work discards the derivable cache, and
