@@ -50,7 +50,7 @@ pub fn pinfold() -> &'static Path {
         assert_eq!(output.code, 0, "cargo build -p pinfold: {}", output.stderr);
         // The test executable may run from a copy (scripts/run-mac-e2e.sh),
         // so the path comes from Cargo, not from the test's own location.
-        output
+        let binary = output
             .stdout
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -60,7 +60,14 @@ pub fn pinfold() -> &'static Path {
                     && message["target"]["kind"] == serde_json::json!(["bin"])
             })
             .and_then(|message| message["executable"].as_str().map(PathBuf::from))
-            .expect("cargo build reported the pinfold executable")
+            .expect("cargo build reported the pinfold executable");
+        // VZ needs the entitlement, and Cargo links unsigned.
+        if cfg!(target_os = "macos") {
+            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/sign-dev.sh");
+            let output = run(Command::new(script).arg(&binary), COMMAND);
+            assert_eq!(output.code, 0, "sign-dev.sh: {}", output.stderr);
+        }
+        binary
     })
 }
 
