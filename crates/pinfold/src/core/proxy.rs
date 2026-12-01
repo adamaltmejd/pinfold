@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(target_os = "linux")]
+use std::os::unix::net::UnixListener;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak, mpsc};
@@ -77,9 +79,29 @@ pub struct Server {
     pub failure: oneshot::Receiver<()>,
     control: Arc<Control>,
     worker: Option<thread::JoinHandle<io::Result<()>>>,
+    log: Arc<AuditLog>,
+    refused: Refusals,
 }
 
+/// The times of a [`Handoff`]'s refusals the proxy has not logged yet.
+type Refusals = Arc<Mutex<Vec<u64>>>;
+
+/// At most this many refusals wait to be logged; one more marks the
+/// overflow, which fails the audit as a full log does.
+const MAX_PENDING_REFUSALS: usize = 4096;
+
 impl Server {
+    /// Log a [`Handoff`]'s pending refusals now, then fail if the audit log
+    /// has failed or the worker has exited: a caller's check that every
+    /// refusal so far is recorded and later decisions still can be.
+    pub fn audited(&self) -> io::Result<()> {
+        log_refused(&self.refused, &self.log);
+        if self.log.failed() {
+            return Err(io::Error::other("audit-log: builder audit failed"));
+        }
+        Ok(())
+    }
+
     /// Stop admission and interrupt every registered stream before joining.
     pub fn stop(&mut self) -> io::Result<()> {
         self.control.stop();
@@ -152,11 +174,114 @@ impl Connection {
     }
 }
 
-/// Serve the bound box socket and create its log. All request workers,
+/// Where guest connections arrive: a bound socket (Firecracker's
+/// `v.sock_3128`), or VZ's listener handing over one stream per
+/// connection.
+pub enum Incoming {
+    #[cfg(target_os = "linux")]
+    Listener(UnixListener),
+    /// From a [`Handoff`]: its connections, and when it refused others.
+    #[cfg(target_os = "macos")]
+    Handed(mpsc::Receiver<UnixStream>, Refusals),
+}
+
+/// How VZ's listener hands each connection to the proxy, never blocking
+/// VZ's queue. Past the connection cap of waiting connections it refuses
+/// one itself, with the proxy's 503 written nonblocking, and the proxy
+/// logs the refusal.
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+pub struct Handoff {
+    sender: mpsc::SyncSender<UnixStream>,
+    refused: Refusals,
+}
+
+#[cfg(target_os = "macos")]
+pub fn handoff() -> (Incoming, Handoff) {
+    let (sender, receiver) = mpsc::sync_channel(MAX_CONNECTIONS);
+    let refused = Refusals::default();
+    (
+        Incoming::Handed(receiver, refused.clone()),
+        Handoff { sender, refused },
+    )
+}
+
+#[cfg(target_os = "macos")]
+impl Handoff {
+    /// Whether VZ should accept `client`: false once the proxy has ended.
+    pub fn hand(&self, client: UnixStream) -> bool {
+        match self.sender.try_send(client) {
+            Ok(()) => true,
+            Err(mpsc::TrySendError::Full(client)) => {
+                // A new connection's empty buffer takes the short response.
+                if client.set_nonblocking(true).is_ok() {
+                    let _ = (&client).write(refusal(None, 503, "connection cap").as_bytes());
+                }
+                // Held only to push; the drain records after releasing it.
+                let mut pending = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+                if pending.len() <= MAX_PENDING_REFUSALS {
+                    pending.push(now());
+                }
+                true
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => false,
+        }
+    }
+}
+
+/// Log the refusals a [`Handoff`] made since the last call. A concurrent
+/// call waits until the refusals another has taken are recorded.
+fn log_refused(refused: &Mutex<Vec<u64>>, log: &AuditLog) {
+    let _draining = log.draining.lock().unwrap_or_else(PoisonError::into_inner);
+    let pending = std::mem::take(&mut *refused.lock().unwrap_or_else(PoisonError::into_inner));
+    let overflowed = pending.len() > MAX_PENDING_REFUSALS;
+    for time in pending {
+        let _ = record_at(log, time, "", "refused", "connection cap", None);
+    }
+    if overflowed {
+        log.fail();
+    }
+}
+
+impl Incoming {
+    /// The next connection, or `None` after 100 ms without one.
+    fn next(&self) -> io::Result<Option<UnixStream>> {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Listener(listener) => {
+                let mut ready = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
+                match poll(&mut ready, 100u16) {
+                    Ok(0) | Err(nix::errno::Errno::EINTR) => return Ok(None),
+                    Err(error) => return Err(error.into()),
+                    Ok(_) => {}
+                }
+                let accepted = {
+                    let _guard = crate::core::process::fork_guard();
+                    listener.accept()
+                };
+                match accepted {
+                    Ok((client, _)) => Ok(Some(client)),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+                    Err(error) => Err(error),
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Self::Handed(handed, _) => match handed.recv_timeout(Duration::from_millis(100)) {
+                Ok(client) => Ok(Some(client)),
+                Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Err(io::Error::other("the proxy's connection source closed"))
+                }
+            },
+        }
+    }
+}
+
+/// Serve the guest's connections and create its log. All request workers,
 /// including a synchronous token refresh, are joined by `Server::stop`.
 /// `issued` is the leaf routed hosts are served with.
 pub fn start(
-    listener: UnixListener,
+    listener: Incoming,
     egress: &Egress,
     values: &Values,
     codex: Option<login::Token>,
@@ -165,20 +290,32 @@ pub fn start(
 ) -> io::Result<Server> {
     let rules = Arc::new(Rules::new(egress, values, codex, issued)?);
     runs::open_log(&log)?;
-    listener.set_nonblocking(true)?;
+    let refused = match &listener {
+        #[cfg(target_os = "linux")]
+        Incoming::Listener(listener) => {
+            listener.set_nonblocking(true)?;
+            Refusals::default()
+        }
+        #[cfg(target_os = "macos")]
+        Incoming::Handed(_, refused) => refused.clone(),
+    };
     let (failure, failed) = oneshot::channel();
     let log = Arc::new(AuditLog {
         path: log,
         failure: Mutex::new(Some(failure)),
+        draining: Mutex::new(()),
     });
     let control = Arc::new(Control::default());
     let worker_control = control.clone();
-    let worker =
-        thread::Builder::new().spawn(move || serve(listener, rules, log, worker_control))?;
+    let (worker_log, worker_refused) = (log.clone(), refused.clone());
+    let worker = thread::Builder::new()
+        .spawn(move || serve(listener, worker_refused, rules, worker_log, worker_control))?;
     Ok(Server {
         failure: failed,
         control,
         worker: Some(worker),
+        log,
+        refused,
     })
 }
 
@@ -339,42 +476,36 @@ fn tls_config() -> Arc<ClientConfig> {
 }
 
 fn serve(
-    listener: UnixListener,
+    listener: Incoming,
+    refused: Refusals,
     rules: Arc<Rules>,
     log: Arc<AuditLog>,
     control: Arc<Control>,
 ) -> io::Result<()> {
     let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
-    let accepted = (|| {
+    let accepted: io::Result<()> = (|| {
         while !control.cancelled.load(Ordering::Acquire) && !log.failed() {
             for worker in workers.extract_if(.., |worker| worker.is_finished()) {
                 worker
                     .join()
                     .map_err(|_| io::Error::other("proxy request worker panicked"))?;
             }
-            let mut ready = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
-            match poll(&mut ready, 100u16) {
-                Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
-                Err(error) => return Err(error.into()),
-                Ok(_) => {}
-            }
-            let accepted = {
-                let _guard = crate::core::process::fork_guard();
-                listener.accept()
-            };
-            let (mut client, _) = match accepted {
-                Ok(client) => client,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                Err(error) => return Err(error),
-            };
-            // Darwin may inherit the listener's nonblocking flag.
-            client.set_nonblocking(false)?;
-            if client.set_write_timeout(Some(IDLE_TIMEOUT)).is_err() {
+            log_refused(&refused, &log);
+            let Some(mut client) = listener.next()? else {
                 continue;
-            }
+            };
+            // Darwin may inherit the listener's nonblocking flag. A failure
+            // here, such as fd exhaustion, drops this connection only.
+            let Ok(stoppable) = client
+                .set_nonblocking(false)
+                .and_then(|()| client.set_write_timeout(Some(IDLE_TIMEOUT)))
+                .and_then(|()| client.try_clone())
+            else {
+                continue;
+            };
             let connection = Arc::new(Connection {
                 control: control.clone(),
-                client: client.try_clone()?,
+                client: stoppable,
                 servers: Mutex::new(Vec::new()),
             });
             {
@@ -407,6 +538,13 @@ fn serve(
         }
         Ok(())
     })();
+    // An exit the owner did not ask for is a failure: the box can no longer
+    // be served or recorded. It is latched before teardown so `audited`
+    // sees it, and it is not a teardown error for `Server::stop`.
+    if accepted.is_err() {
+        log.fail();
+    }
+    log_refused(&refused, &log);
     drop(listener);
     control.stop();
     let mut joined = Ok(());
@@ -415,7 +553,10 @@ fn serve(
             joined = Err(io::Error::other("proxy request worker panicked"));
         }
     }
-    accepted.and(joined)
+    // The owner's notification and `audited` see the worker's exit, which
+    // ends recording.
+    log.close();
+    joined
 }
 
 fn handle(mut socket: UnixStream, rules: &Rules, log: &AuditLog, connection: &Connection) {
@@ -531,17 +672,9 @@ fn connect(
     ) else {
         return;
     };
-    if respond(client, 200).is_err() {
+    // Forwarded unchanged once the SNI checks out.
+    let Some((_, hello)) = client_hello(socket, log, host) else {
         return;
-    }
-    // The client sends its ClientHello only after the 200, so it is read
-    // here and forwarded unchanged once the SNI checks out.
-    let hello = match tls::read_client_hello(socket, host) {
-        Ok((_, hello)) => hello,
-        Err(reason) => {
-            let _ = record(log, host, "refused", reason, None);
-            return;
-        }
     };
     if record(log, host, "allowed", "allowlisted", None).is_err() {
         return;
@@ -555,6 +688,22 @@ fn connect(
         }
         tunnel(socket, server, log, host);
     }
+}
+
+/// Answer a CONNECT with 200, then read the ClientHello the client sends
+/// only after it, with its bytes; an unreadable one or a name other than
+/// HOST is logged as refused.
+fn client_hello(
+    socket: &mut UnixStream,
+    log: &AuditLog,
+    host: &str,
+) -> Option<(rustls::server::Accepted, Vec<u8>)> {
+    respond(&mut Client::Plain(&mut *socket), 200).ok()?;
+    tls::read_client_hello(socket, host)
+        .map_err(|reason| {
+            let _ = record(log, host, "refused", reason, None);
+        })
+        .ok()
 }
 
 /// End the box's TLS to a routed host with the box's leaf, then serve one
@@ -572,15 +721,8 @@ fn intercept(
         .server
         .clone()
         .expect("a box with a routed host has a TLS server");
-    if respond(&mut Client::Plain(&mut *socket), 200).is_err() {
+    let Some((accepted, _)) = client_hello(socket, log, host) else {
         return;
-    }
-    let accepted = match tls::read_client_hello(socket, host) {
-        Ok((accepted, _)) => accepted,
-        Err(reason) => {
-            let _ = record(log, host, "refused", reason, None);
-            return;
-        }
     };
     let mut side = BoxSide(socket);
     let mut server = match accepted.into_connection(config) {
@@ -1323,11 +1465,7 @@ fn lookup(
         match receive.recv_timeout(remaining.min(Duration::from_millis(50))) {
             Ok(result) => {
                 let _ = worker.join();
-                return if connection.cancelled() || Instant::now() >= deadline {
-                    Err(network::ResolveError::Unresolved)
-                } else {
-                    result
-                };
+                return result;
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -1539,6 +1677,15 @@ fn refuse_with(
     if record(log, host, "refused", reason, fields).is_err() {
         return;
     }
+    let response = refusal(method, code, reason);
+    if client.write_all(response.as_bytes()).is_ok() {
+        client.finish();
+    }
+}
+
+/// The response for a refusal of `reason`; `method` is the parsed
+/// request's, if any.
+fn refusal(method: Option<&str>, code: u16, reason: &str) -> String {
     let error = match reason {
         "not allowlisted"
         | "route"
@@ -1571,15 +1718,12 @@ fn refuse_with(
             (framing, body)
         }
     };
-    let response = format!(
+    format!(
         "HTTP/1.1 {code} {}\r\n\
          Proxy-Status: pinfold; error={error}; details=\"{reason}\"\r\n\
          {framing}Connection: close\r\n\r\n{body}",
         phrase(code),
-    );
-    if client.write_all(response.as_bytes()).is_ok() {
-        client.finish();
-    }
+    )
 }
 
 /// The box's side of one exchange: its socket, or TLS the proxy ends on it.
@@ -1669,8 +1813,20 @@ fn record(
     reason: &str,
     route: Option<serde_json::Value>,
 ) -> io::Result<()> {
+    record_at(log, now(), host, decision, reason, route)
+}
+
+/// [`record`] for a decision made at `time`.
+fn record_at(
+    log: &AuditLog,
+    time: u64,
+    host: &str,
+    decision: &str,
+    reason: &str,
+    route: Option<serde_json::Value>,
+) -> io::Result<()> {
     let mut entry = serde_json::json!({
-        "time": rfc3339(now() as i64),
+        "time": rfc3339(time as i64),
         "host": host,
         "decision": decision,
         "reason": reason,
@@ -1705,12 +1861,34 @@ fn record(
 }
 
 /// The append lock also latches the first failure and notifies the owner.
+/// The worker's exit drops the notification, which ends recording too.
 struct AuditLog {
     path: PathBuf,
     failure: Mutex<Option<oneshot::Sender<()>>>,
+    draining: Mutex<()>,
 }
 
 impl AuditLog {
+    /// Drop the owner's notification without reporting a failed append.
+    fn close(&self) {
+        self.failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+
+    /// Latch a failure no append reported, notifying the owner.
+    fn fail(&self) {
+        if let Some(failure) = self
+            .failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            let _ = failure.send(());
+        }
+    }
+
     fn failed(&self) -> bool {
         self.failure
             .lock()

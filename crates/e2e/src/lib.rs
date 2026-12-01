@@ -3,7 +3,6 @@
 //! and the box spec. Nothing here imports pinfold.
 
 use std::fs;
-use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::panic::{self, AssertUnwindSafe};
@@ -50,7 +49,7 @@ pub fn pinfold() -> &'static Path {
         assert_eq!(output.code, 0, "cargo build -p pinfold: {}", output.stderr);
         // The test executable may run from a copy (scripts/run-mac-e2e.sh),
         // so the path comes from Cargo, not from the test's own location.
-        output
+        let binary = output
             .stdout
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -60,7 +59,25 @@ pub fn pinfold() -> &'static Path {
                     && message["target"]["kind"] == serde_json::json!(["bin"])
             })
             .and_then(|message| message["executable"].as_str().map(PathBuf::from))
-            .expect("cargo build reported the pinfold executable")
+            .expect("cargo build reported the pinfold executable");
+        if cfg!(target_os = "linux") {
+            return binary;
+        }
+        // VZ needs the entitlement, and Cargo links unsigned. Any later
+        // build relinks its own output, even one that compiles nothing, so
+        // the suite runs a signed copy it owns. The copy is signed under a
+        // fresh name and renamed into place: a concurrent run may be
+        // executing the old one.
+        let dir = binary.with_file_name("e2e");
+        fs::create_dir_all(&dir).unwrap();
+        let staging = dir.join(format!("pinfold.{}", std::process::id()));
+        fs::copy(&binary, &staging).unwrap();
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/sign.sh");
+        let output = run(Command::new(script).arg(&staging), COMMAND);
+        assert_eq!(output.code, 0, "sign.sh: {}", output.stderr);
+        let signed = dir.join("pinfold");
+        fs::rename(&staging, &signed).unwrap();
+        signed
     })
 }
 
@@ -229,11 +246,9 @@ fn scrub(command: &mut Command) {
     }
 }
 
-/// pinfold's daily maintenance pass, which a state root's first working
-/// command runs, prunes every dead box on the host. Each [`TestEnv`] spends
-/// its root's pass under this lock, so a test holding it (from an owner's
-/// SIGKILL to its own `box prune`) keeps its leftover until then. Never
-/// create a `TestEnv` while holding it: the same thread would deadlock.
+/// `clean` and `box prune` retire every dead box on the host. A test runs
+/// them only under this lock, so a test holding it (from an owner's SIGKILL
+/// to its own `box prune`) keeps its leftover until then.
 static MAINTENANCE: Mutex<()> = Mutex::new(());
 
 pub fn hold_maintenance() -> MutexGuard<'static, ()> {
@@ -242,9 +257,8 @@ pub fn hold_maintenance() -> MutexGuard<'static, ()> {
 
 /// One test's throwaway config and state roots, removed on drop unless a
 /// box failed to end cleanly. The cache root is the suite run's own (see
-/// [`suite_cache`]) unless the test asks for its own. Every disk in its
-/// state root, whose pathname no earlier run used, is removed by name on
-/// drop, after the test's boxes, which are declared after it.
+/// [`suite_cache`]) unless the test asks for its own. Declare it
+/// before the test's boxes, which drop first.
 pub struct TestEnv {
     root: PathBuf,
     roots: Roots,
@@ -255,22 +269,15 @@ impl TestEnv {
         TestEnv::with_cache(test, Some(suite_cache()))
     }
 
-    /// A test with a cache root of its own, inside its directory. On Linux
-    /// that is its own builder and image store: its builds neither wait
-    /// for nor are cleaned with the suite's, and they start cold.
+    /// A test with a cache root of its own, inside its directory: its own
+    /// builder and image store, so its builds neither wait for nor are
+    /// cleaned with the suite's, and they start cold.
     pub fn own_cache(test: &str) -> TestEnv {
         TestEnv::with_cache(test, None)
     }
 
     fn with_cache(test: &str, cache: Option<&Path>) -> TestEnv {
-        // A random component, so the root's pathname never recurs: on macOS
-        // a state root's disks are keyed by it, and teardown removes every
-        // disk under the key.
-        let token = RandomState::new().build_hasher().finish();
-        let root = temp().join(format!(
-            "pinfold-e2e-{}-{token:016x}-{test}",
-            std::process::id()
-        ));
+        let root = temp().join(format!("pinfold-e2e-{}-{test}", std::process::id()));
         let roots = Roots {
             config: root.join("config"),
             state: root.join("state"),
@@ -283,8 +290,7 @@ impl TestEnv {
         fs::create_dir(&env.roots.config).unwrap();
         fs::create_dir(&env.roots.state).unwrap();
         fs::create_dir_all(&env.roots.cache).unwrap();
-        // Spend this root's daily pass now (see MAINTENANCE).
-        let _hold = hold_maintenance();
+        // Spend this root's daily pass now.
         run(env.command().args(["disk", "list", "--json"]), COMMAND).ok("pinfold disk list");
         env
     }
@@ -394,31 +400,6 @@ impl TestEnv {
     }
 }
 
-/// Remove every disk in `roots`' state root by name.
-fn remove_disks(roots: &Roots) -> Result<(), String> {
-    let command = |args: &[&str]| {
-        let mut command = roots.command();
-        command.current_dir(&roots.state).args(["disk"]).args(args);
-        run(&mut command, COMMAND)
-    };
-    let listed = command(&["list", "--json"]);
-    if listed.code != 0 {
-        return Err(format!("disk list: {listed:?}"));
-    }
-    let mut failed = Vec::new();
-    for disk in json_lines(&listed.stdout) {
-        let name = disk["name"].as_str().unwrap_or_default();
-        let removed = command(&["rm", name, "--json"]);
-        if removed.code != 0 {
-            failed.push(format!("disk rm {name}: {removed:?}"));
-        }
-    }
-    match failed.is_empty() {
-        true => Ok(()),
-        false => Err(failed.join("; ")),
-    }
-}
-
 /// Run `work` on its own thread, so a panic or a deadline in it never
 /// panics a Drop.
 pub fn in_drop(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
@@ -432,11 +413,6 @@ pub fn in_drop(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Re
 
 impl Drop for TestEnv {
     fn drop(&mut self) {
-        let roots = self.roots.clone();
-        if let Err(error) = in_drop(move || remove_disks(&roots)) {
-            eprintln!("e2e: DISKS LEFT in {}: {error}", self.root.display());
-            self.roots.keep.store(true, Ordering::SeqCst);
-        }
         if self.roots.keep.load(Ordering::SeqCst) {
             eprintln!("e2e: kept {} for recovery", self.root.display());
         } else {
@@ -821,7 +797,7 @@ fn temp() -> PathBuf {
 }
 
 /// One cache root for the whole suite run, so the pinned VMM, kernel and
-/// (on Linux) the default image are fetched and built once. It lives with
+/// the default image are fetched and built once. It lives with
 /// the runner's temp files and is reused by later runs.
 fn suite_cache() -> &'static Path {
     static CACHE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
@@ -847,28 +823,19 @@ fn suite_cache() -> &'static Path {
     })
 }
 
-/// The built-in `default` profile's image, which has curl and perl. On
-/// macOS images live in the runtime's host-wide store: an existing build is
-/// used as it is, since a rebuild would move a shared tag. On Linux images
+/// The reference `build --profile default` gives its image, in any cache.
+pub const DEFAULT_IMAGE: &str = "localhost/pinfold/profile-default:latest";
+
+/// The built-in `default` profile's image, which has curl and perl. Images
 /// live in the suite cache, so the suite builds it once per run.
 pub fn default_image() -> &'static str {
-    const IMAGE: &str = "localhost/pinfold/profile-default:latest";
     static BUILT: OnceLock<Result<(), String>> = OnceLock::new();
     once(&BUILT, || {
-        let present = cfg!(target_os = "macos")
-            && run(
-                Command::new("container").args(["image", "inspect", IMAGE]),
-                COMMAND,
-            )
-            .code
-                == 0;
-        if !present {
-            let env = TestEnv::new("default-image");
-            run(env.command().args(["build", "--profile", "default"]), BUILD)
-                .ok("pinfold build --profile default");
-        }
+        let env = TestEnv::new("default-image");
+        run(env.command().args(["build", "--profile", "default"]), BUILD)
+            .ok("pinfold build --profile default");
     });
-    IMAGE
+    DEFAULT_IMAGE
 }
 
 /// A running box and the `box up` process that owns it. Dropping it closes
@@ -915,9 +882,9 @@ impl BoxUp {
         (line, exit_code(status))
     }
 
-    /// SIGKILL the owner and reap it. On Apple the guest outlives it. On
-    /// Linux the VM ends with its owner: every host process below the
-    /// owner, the VMM among them, is gone before this returns.
+    /// SIGKILL the owner and reap it. The VM ends with its owner: on Linux
+    /// every host process below the owner, the VMM among them, is gone
+    /// before this returns; on macOS launchd ends VZ's service.
     pub fn kill_owner(mut self) -> Leftover {
         let mut child = self.child.take().expect("a running owner");
         let leftover = Leftover {
@@ -941,7 +908,7 @@ impl BoxUp {
         if self.child.is_none() {
             return;
         }
-        // Never kill the owner: on Apple the guest would outlive it.
+        // Never kill the owner: its disks would be left unclean.
         drop(self.stdin.take());
         if self
             .drain(Instant::now() + Duration::from_secs(120))
@@ -1049,7 +1016,7 @@ impl Below {
     /// Every live process below `pid`, with its command name; at least one.
     pub fn of(pid: u32) -> Below {
         let parents: Vec<_> = live()
-            .map(|(child, _, parent, _, name)| (child, parent, name))
+            .map(|(child, _, parent, name)| (child, parent, name))
             .collect();
         let mut found = Vec::new();
         let mut frontier = vec![pid];
@@ -1075,19 +1042,15 @@ impl Below {
     /// Wait, bounded, until each process has exited: gone from /proc, or a
     /// zombie no one has reaped yet.
     pub fn wait_gone(&self) {
-        let deadline = Instant::now() + COMMAND;
         for (pid, _) in &self.0 {
-            while !exited(*pid) {
-                assert!(Instant::now() < deadline, "{pid} did not exit");
-                thread::sleep(Duration::from_millis(10));
-            }
+            wait_exited(*pid);
         }
     }
 }
 
-/// `/proc/PID/stat`'s pid, state, parent pid, session id and command name.
+/// `/proc/PID/stat`'s pid, state, parent pid and command name.
 #[cfg(target_os = "linux")]
-fn stat(pid: u32) -> Option<(u32, String, u32, u32, String)> {
+fn stat(pid: u32) -> Option<(u32, String, u32, String)> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // `PID (COMM) STATE PPID PGRP SESSION ...`; COMM may hold spaces and
     // parentheses.
@@ -1096,24 +1059,12 @@ fn stat(pid: u32) -> Option<(u32, String, u32, u32, String)> {
     let mut fields = tail.split_whitespace();
     let state = fields.next()?.to_string();
     let parent = fields.next()?.parse().ok()?;
-    let session = fields.nth(1)?.parse().ok()?;
-    Some((pid, state, parent, session, name.to_string()))
-}
-
-/// The live direct children of `pid` that lead a session of their own
-/// (`setsid`), from /proc: a client's detached owner, not the forks it
-/// has yet to exec.
-#[cfg(target_os = "linux")]
-pub fn detached_children(pid: u32) -> Vec<u32> {
-    live()
-        .filter(|(child, _, parent, session, _)| *parent == pid && session == child)
-        .map(|(child, ..)| child)
-        .collect()
+    Some((pid, state, parent, name.to_string()))
 }
 
 /// Every process in /proc that is not a zombie, as [`stat`] reads it.
 #[cfg(target_os = "linux")]
-fn live() -> impl Iterator<Item = (u32, String, u32, u32, String)> {
+fn live() -> impl Iterator<Item = (u32, String, u32, String)> {
     fs::read_dir("/proc")
         .expect("read /proc")
         .flatten()
@@ -1123,7 +1074,6 @@ fn live() -> impl Iterator<Item = (u32, String, u32, u32, String)> {
 }
 
 /// Wait, bounded, until `pid` has exited (see [`exited`]).
-#[cfg(target_os = "linux")]
 pub fn wait_exited(pid: u32) {
     let deadline = Instant::now() + COMMAND;
     while !exited(pid) {
@@ -1151,6 +1101,13 @@ fn exited(pid: u32) -> bool {
             tail.split_whitespace().next() == Some("Z")
         }
     }
+}
+
+/// Whether `pid` has exited: `kill -0` finds no such process. A zombie
+/// still counts as running; launchd reaps an orphan at once.
+#[cfg(not(target_os = "linux"))]
+fn exited(pid: u32) -> bool {
+    run(Command::new("kill").args(["-0", &pid.to_string()]), COMMAND).code != 0
 }
 
 /// A box whose owner a test killed. Dropping it removes the box by name

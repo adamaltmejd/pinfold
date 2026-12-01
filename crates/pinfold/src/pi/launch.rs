@@ -13,37 +13,18 @@ use crate::config::{Config, ProjectMount};
 use crate::core::r#box::{Box, RefusalReason, Shutdown, Signals, UpError};
 use crate::core::clean;
 use crate::core::crossing::CrossingError;
-use crate::core::image::{ImageInfo, service};
+use crate::core::image::ImageInfo;
 use crate::core::plan::{Disk, Egress, Env, Mount, MountKind, Plan};
 use crate::core::runtime::Runtime;
-use crate::core::{artifacts, disk, image, sha256_hex};
+use crate::core::{disk, image};
 use crate::formatting::terminal_text;
 use crate::pi::context::Context;
 use crate::pi::state::{self, project_id};
 
-/// Refuse a root without `.git`, which has no branches to cross, and one
-/// whose `.git` is not a directory (a worktree's or a submodule's).
-pub(crate) fn require_repo(root: &Path) -> io::Result<()> {
-    let dot_git = root.join(".git");
-    let refused = |detail: String| Err(io::Error::new(io::ErrorKind::InvalidInput, detail));
-    match std::fs::symlink_metadata(&dot_git) {
-        Ok(metadata) if !metadata.is_dir() => refused(format!(
-            "worktree: {} is not a directory; run pinfold from the main checkout",
-            terminal_text(&dot_git.to_string_lossy())
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => refused(format!(
-            "not-git: {} is not a git repository; run `git init` and commit",
-            terminal_text(&root.to_string_lossy())
-        )),
-        Err(error) => Err(error),
-        Ok(_) => Ok(()),
-    }
-}
-
 /// One crossing for the Git remote helper: find the disk project at the
 /// current directory, let CHECK refuse its root, then run WORK against the
 /// box that attaches its project disk, or a transient box on that disk,
-/// without egress, when none does. WORK gets the runtime, init, the box's
+/// without egress, when none does. WORK gets the runtime, the box's
 /// name, the root, its guest path and a flag that a signal, the box's end
 /// or Git closing GIT, the helper's input, sets.
 pub(crate) fn cross<T, W>(
@@ -53,14 +34,7 @@ pub(crate) fn cross<T, W>(
 ) -> io::Result<Result<T, CrossingError>>
 where
     T: Send + 'static,
-    W: FnOnce(
-            &'static dyn Runtime,
-            &Path,
-            &str,
-            &Path,
-            &str,
-            &AtomicBool,
-        ) -> Result<T, CrossingError>
+    W: FnOnce(&'static dyn Runtime, &str, &Path, &str, &AtomicBool) -> Result<T, CrossingError>
         + Send
         + 'static,
 {
@@ -101,7 +75,6 @@ where
             utf8(&root, "project root")?;
             let guest = state::PROJECT.to_string();
             let box_runtime = crate::core::runtime::runtime();
-            let init = artifacts::init_path()?;
             let no_disk = || {
                 io::Error::new(
                     io::ErrorKind::NotFound,
@@ -156,14 +129,11 @@ where
                 };
                 (plan.name, Some(box_))
             };
-            if box_.is_none() {
-                artifacts::init()?;
-            }
             let cancel = std::sync::Arc::new(AtomicBool::new(false));
             let worker_cancel = cancel.clone();
             let target = name.clone();
             let mut worker = tokio::task::spawn_blocking(move || {
-                work(box_runtime, &init, &target, &root, &guest, &worker_cancel)
+                work(box_runtime, &target, &root, &guest, &worker_cancel)
             });
             let (crossed, terminal) = tokio::select! {
                 biased;
@@ -189,9 +159,9 @@ where
                             Some(ended.terminal()),
                         ),
                         Err(error) => (
-                            Err(io::Error::other(format!(
-                                "{} ({generation}); pinfold box inspect {generation}",
-                                terminal_text(&error.to_string())
+                            Err(io::Error::other(crate::pi::session::ended_line(
+                                &error.to_string(),
+                                generation,
                             ))),
                             None,
                         ),
@@ -259,7 +229,7 @@ impl std::fmt::Display for MissingManagedImage {
 impl std::error::Error for MissingManagedImage {}
 
 pub(crate) fn image_warnings(config: &Config, image: &str) -> io::Result<Vec<String>> {
-    outdated_images(config, image, service::resolve_image(image)?.as_ref())
+    outdated_images(config, image, image::resolve_image(image)?.as_ref())
         .map(|found| found.warnings())
 }
 
@@ -338,7 +308,7 @@ pub(crate) fn outdated_images(
     };
     let mut chain = Vec::new();
     if let Some((_, bytes)) = &config.containerfile {
-        chain.push((Some(built.clone()), bytes.as_slice()));
+        chain.push((Some(built.clone()), image::recipe_hash(bytes, &[])));
     }
     for link in config.profile.links().into_iter().rev() {
         let Some(bytes) = &link.containerfile else {
@@ -349,9 +319,9 @@ pub(crate) fn outdated_images(
         } else {
             // A freshness hint never refuses a launch: an unreadable
             // ancestor counts as outdated.
-            service::resolve_image(&link.image_ref()).unwrap_or(None)
+            image::resolve_image(&link.image_ref()).unwrap_or(None)
         };
-        chain.push((info, bytes.as_slice()));
+        chain.push((info, image::recipe_hash(bytes, &link.share)));
     }
     // From the root up: an image is outdated when its recipe changed, its
     // recorded base is not the current base image, or that base is outdated.
@@ -367,9 +337,7 @@ pub(crate) fn outdated_images(
             .get(clean::BASE_LABEL)
             .filter(|digest| !digest.is_empty())
             .map(String::as_str);
-        let reason = if info.labels.get(image::CONTAINERFILE_LABEL)
-            != Some(&sha256_hex(chain[index].1))
-        {
+        let reason = if info.labels.get(image::CONTAINERFILE_LABEL) != Some(&chain[index].1) {
             Some("has changed or unrecorded Containerfile inputs".to_string())
         } else if let Some((base, _)) = chain.get(index + 1) {
             let current = base.as_ref().map(|base| base.id.as_str());
@@ -438,16 +406,13 @@ pub(crate) fn build_plan(config: &Config, id: &str, root: &Path, image: &str) ->
 
 /// At a box start, refuse a folder destination at, inside or containing
 /// another's. The box layer refuses only equal destinations; a folder
-/// nested in the project or home would add a mount point there, on Apple
+/// nested in the project or home would add a mount point there, on macOS
 /// in the host's project folder. Guests are canonical (configuration).
 pub(crate) fn check_folder_guests(config: &Config, root: &Path) -> io::Result<()> {
     let mut taken = vec![
         state::guest_root(config.mount, root).to_path_buf(),
         PathBuf::from(state::HOME),
     ];
-    if config.profile.share.is_some() {
-        taken.push(PathBuf::from(crate::core::profile::SHARE_GUEST));
-    }
     for folder in &config.folders {
         if let Some(other) = taken
             .iter()

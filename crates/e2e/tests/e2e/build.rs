@@ -1,4 +1,4 @@
-//! Guarantee 44: Linux image work stays in its own VM. Linux only.
+//! Guarantee 44: image work stays in its own VM.
 
 use std::fs;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -35,8 +35,8 @@ EOF
 }
 
 #[test]
-fn linux_image_work_stays_in_its_own_vm() {
-    // Sabotage (run): in core/image/linux/job.rs's `run_transaction`, push
+fn image_work_stays_in_its_own_vm() {
+    // Sabotage (run): in core/image/preparation/job.rs's `run_transaction`, push
     // `example.com` onto the build's `hosts`. The first build's example.com
     // then answers 200, not the proxy's 403.
     // The direct connection from the host, api.github.com through the
@@ -71,7 +71,7 @@ fn linux_image_work_stays_in_its_own_vm() {
             BUILD,
         );
         assert_eq!(built.code, 0, "image build {extra:?}: {built:?}");
-        // Build records use normal run records (Linux image preparation):
+        // Build records use normal run records (Image preparation):
         // the build's is the one new run.
         let new: Vec<PathBuf> = run_dirs(&runs)
             .into_iter()
@@ -82,6 +82,10 @@ fn linux_image_work_stays_in_its_own_vm() {
         (log, results(&env, &name))
     };
 
+    // Sabotage (not run): in core/image/preparation/vz.rs (macOS) or
+    // firecracker.rs (Linux), add a network device to the builder VM's
+    // configuration. The direct connection then succeeds and `no_route`
+    // fails.
     // The RUN step has no route of its own: bash exits 1,
     // not timeout's 124, with the kernel's ENETUNREACH text. Through the
     // proxy GitHub answers its plain HTTP redirect, and example.com gets

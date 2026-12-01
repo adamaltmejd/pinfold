@@ -6,25 +6,35 @@ use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::time::Duration;
 
-use e2e::{Project, TestEnv, default_image, tree};
+#[cfg(target_os = "macos")]
+use e2e::{DEFAULT_IMAGE, box_name};
+use e2e::{Project, TestEnv, default_image, run, tree};
+#[cfg(target_os = "macos")]
+use serde_json::json;
+
+const BUILD: Duration = Duration::from_secs(900);
 
 #[test]
 fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
     // Sabotage (run): delete `paths.extend(extra)` in core/mounts.rs's
     // `protected_paths`. With the configuration directory symlinked in,
     // `-- true` then runs and exits 0.
-    // Sabotage (run): in `protected_paths`, drop the init's own directory
-    // (keep `artifacts/init`). With `artifacts/init/<sha>` linked in, `--
-    // true` is then refused `spec` after creating project state.
+    // Sabotage (not run): in `protected_paths`, drop the init's own directory
+    // (keep `artifacts/init`). With `artifacts/init/<sha>` linked in, the
+    // `host-path-in-project` refusal of `-- true` is then missing.
     // `config edit` succeeding and the same project running, with each
     // symlink removed, are the positive controls.
-    default_image();
-    // On macOS the init case moves the supplied init, so the cache root is
-    // the test's own; it holds no image there.
+    // On macOS the init case moves the initramfs every box boots from, so
+    // the cache root, and with it the image store, is the test's own.
     let env = if cfg!(target_os = "macos") {
-        TestEnv::own_cache("protected")
+        let env = TestEnv::own_cache("protected");
+        let built = run(env.command().args(["build", "--profile", "default"]), BUILD);
+        assert_eq!(built.code, 0, "build --profile default: {built:?}");
+        env
     } else {
+        default_image();
         TestEnv::new("protected")
     };
     // A user profile on default's image, which each project selects.
@@ -115,7 +125,10 @@ fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
     read_only_folder(&env, &projects[0]);
 
     #[cfg(target_os = "macos")]
-    share_reaches_only_its_folder(&env, &projects[1]);
+    {
+        share_reaches_only_its_folder(&env, &projects[1]);
+        no_mount_below_a_mount(&env);
+    }
 }
 
 /// A read-only folder inside the state root is refused at the box start,
@@ -194,7 +207,10 @@ fn read_only_folder(env: &TestEnv, project: &Project) {
 }
 
 /// In a running share, an outward symlink and paths outside it reach no
-/// host file; shared edits and a box commit land on the host's branch.
+/// host file.
+// Sabotage (not run): in core/runtime/vz/mod.rs, pass the share source's
+// parent as the `VZSharedDirectory` URL. `../outside/secret` is then
+// readable and its line reads `0 secret`, not `2`.
 #[cfg(target_os = "macos")]
 fn share_reaches_only_its_folder(env: &TestEnv, project: &Project) {
     let outside = env.root().join("outside");
@@ -203,24 +219,15 @@ fn share_reaches_only_its_folder(env: &TestEnv, project: &Project) {
     fs::write(&secret, "secret\n").unwrap();
     symlink(&secret, project.root().join("out")).unwrap();
     fs::write(project.root().join("inside"), "inside\n").unwrap();
-    let git = |args: &[&str]| {
-        let out = project.git(args);
-        assert_eq!(out.code, 0, "git {args:?}: {out:?}");
-        out.stdout.trim().to_string()
-    };
-    git(&["add", "inside"]);
-    git(&["commit", "-q", "-m", "host"]);
-    let host_commit = git(&["rev-parse", "HEAD"]);
 
-    // Each path's open errno, 0 with the bytes it read, then a commit.
+    // Each path's open errno, or 0 with the bytes it read.
     let out = project.pinfold(&[
         "--",
         "sh",
         "-c",
         "readlink out
          perl -e 'for (@ARGV) { if (open(my $f, \"<\", $_)) { print \"0 \", <$f> } else { print 0 + $!, \"\\n\" } }' \
-           out \"$1\" ../outside/secret inside
-         echo edit > edit && git add edit && git commit -q -m box",
+           out \"$1\" ../outside/secret inside",
         "sh",
         secret.to_str().unwrap(),
     ]);
@@ -230,13 +237,40 @@ fn share_reaches_only_its_folder(env: &TestEnv, project: &Project) {
         out.stdout,
         format!("{}\n2\n2\n2\n0 inside\n", secret.display())
     );
-    assert_eq!(
-        fs::read_to_string(project.root().join("edit")).unwrap(),
-        "edit\n"
-    );
-    assert_eq!(git(&["rev-parse", "--abbrev-ref", "HEAD"]), "main");
-    assert_eq!(git(&["rev-parse", "HEAD^"]), host_commit);
-    assert_eq!(git(&["show", "HEAD:edit"]), "edit");
+}
+
+/// On macOS a read-only mount whose destination lies below another
+/// read-only mount's is refused `spec`; the same two mounts side by side
+/// start.
+// Sabotage (not run): in core/mounts.rs's `prepare`, check below shares
+// only, dropping `cfg!(target_os = "macos") ||`. The nested `box up` is
+// then no longer refused `spec`.
+#[cfg(target_os = "macos")]
+fn no_mount_below_a_mount(env: &TestEnv) {
+    let (outer, inner) = (env.root().join("outer"), env.root().join("inner"));
+    fs::create_dir(&outer).unwrap();
+    fs::create_dir(&inner).unwrap();
+    let name = box_name("mount-below");
+    let spec = |inner_guest: &str| {
+        json!({
+            "name": name,
+            "image": DEFAULT_IMAGE,
+            "mounts": [
+                { "host": outer, "guest": "/outer" },
+                { "host": inner, "guest": inner_guest },
+            ],
+        })
+    };
+    match env.start(&spec("/outer/inner")) {
+        Ok(up) => panic!("came ready with a mount below a mount: {}", up.ready()),
+        Err(line) => assert_eq!(
+            (&line["event"], &line["reason"]),
+            (&json!("refused"), &json!("spec")),
+            "{line}"
+        ),
+    }
+    // Control: the same mounts side by side.
+    drop(env.up(&spec("/inner")));
 }
 
 fn tokens(text: &str) -> impl Iterator<Item = &str> {

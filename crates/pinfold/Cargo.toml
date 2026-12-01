@@ -16,5 +16,12 @@ tokio.workspace = true
 toml.workspace = true
 
 # init/builder.rs is shared with pinfold-init, which has no ring.
-[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 sha2.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+dispatch2.workspace = true
+objc2.workspace = true
+objc2-foundation.workspace = true
+objc2-virtualization.workspace = true

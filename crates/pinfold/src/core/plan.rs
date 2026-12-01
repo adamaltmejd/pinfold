@@ -18,8 +18,8 @@ pub struct Plan {
     pub name: String,
     /// The image to run. When absent, the profile's image is used.
     pub image: Option<String>,
-    /// The profile to apply: its image when `image` is absent, its `home/`
-    /// seeds and its `share/`.
+    /// The profile to apply: its image when `image` is absent and its
+    /// `home/` seeds.
     pub profile: Option<String>,
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
@@ -1071,7 +1071,7 @@ impl Plan {
             for path in [&mount.host, &mount.guest] {
                 if !valid_mount_path(path) {
                     return Err(invalid(format!(
-                        "mount path {:?} must not hold ',' or an ASCII control character",
+                        "mount path {:?} must not hold an ASCII control character",
                         path
                     )));
                 }
@@ -1107,7 +1107,7 @@ impl Plan {
             for path in std::iter::once(&disk.guest).chain(&disk.from) {
                 if !valid_mount_path(path) {
                     return Err(invalid(format!(
-                        "disk path {:?} must not hold ',' or an ASCII control character",
+                        "disk path {:?} must not hold an ASCII control character",
                         path
                     )));
                 }
@@ -1309,8 +1309,7 @@ impl Plan {
 
     /// Refuse two mounts or disks at one lexical guest path, or one on the
     /// kernel's or a hiding path. `Box::up` calls it after `validate`, with
-    /// `extra` the paths pinfold adds itself, and again once a profile adds
-    /// its `share/`, so it checks the final list.
+    /// `extra` the paths pinfold adds itself.
     pub fn validate_guests(&self, extra: &[&Path]) -> Result<(), String> {
         let mut guests = BTreeSet::new();
         for guest in self
@@ -1322,7 +1321,7 @@ impl Plan {
         {
             if !guest.is_absolute() || !valid_mount_path(guest) {
                 return Err(invalid(format!(
-                    "guest path {:?} must be absolute and hold no comma or ASCII control character",
+                    "guest path {:?} must be absolute and hold no ASCII control character",
                     guest
                 )));
             }
@@ -1356,10 +1355,9 @@ impl Plan {
                 )));
             }
         }
-        // The pinned x86_64 VMM supports 17 VirtIO devices. Init, root and
-        // vsock take three. `/tmp`'s scratch image takes one more.
+        // `/tmp`'s scratch image is one more.
         let attachments = guests.len() + 1;
-        if cfg!(target_os = "linux") && attachments > MAX_ATTACHMENTS {
+        if attachments > MAX_ATTACHMENTS {
             return Err(invalid(format!(
                 "a box attaches at most {MAX_ATTACHMENTS} disks and mounts, pinfold's own mounts and /tmp included; this one has {attachments}"
             )));
@@ -1368,8 +1366,9 @@ impl Plan {
     }
 }
 
-/// The disks and mounts one Linux box attaches: what Firecracker's legacy
-/// interrupts leave after its own devices, the balloon included.
+/// The disks and mounts one box attaches: what the pinned x86_64
+/// Firecracker's 17 VirtIO devices leave after init, root, vsock and the
+/// balloon, on both platforms.
 const MAX_ATTACHMENTS: usize = 13;
 
 /// Refuse the first entry under `dir` the user cannot read: a directory
@@ -1468,15 +1467,13 @@ fn valid_env_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-/// A mount path that survives `type=bind,source=HOST,target=GUEST`: the
-/// value is concatenated, not CSV-quoted, and the runtime's option parser
-/// reads a comma as a separator and a control character as noise.
+/// A mount or disk path holds no ASCII control character.
 pub(crate) fn valid_mount_path(path: &Path) -> bool {
     !path
         .as_os_str()
         .as_encoded_bytes()
         .iter()
-        .any(|byte| *byte == b',' || *byte < 0x20 || *byte == 0x7f)
+        .any(|byte| *byte < 0x20 || *byte == 0x7f)
 }
 
 /// A plain route's value: a host and an explicit port in 1–65535, nothing

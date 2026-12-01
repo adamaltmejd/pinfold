@@ -9,10 +9,9 @@ use std::path::Path;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::config::{Config, ProjectMount};
-use crate::core::image::service;
+use crate::core::image;
 use crate::core::login::MAX_OP_VALUE;
 use crate::core::plan::{self, Env, MountKind, Plan, Source, Values, memory_mib};
-use crate::core::profile::Share;
 use crate::dirs;
 use crate::pi::{context::Context, launch, state};
 
@@ -114,16 +113,9 @@ struct Resources {
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum MountSource {
-    Host { path: Bytes },
-    Embedded { profile: String },
-}
-
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Mount {
-    source: MountSource,
+    host: Bytes,
     guest: Bytes,
     kind: MountKind,
 }
@@ -332,7 +324,7 @@ impl Snapshot {
         if context.root != root {
             return Err(io::Error::other("git-discovery: project root changed"));
         }
-        let mut config = Config::load(root)?;
+        let config = Config::load(root)?;
         if expected_mount.is_some_and(|mount| mount != config.mount) {
             return Err(io::Error::other(
                 "config-changed: the project mount kind changed (project.mount). Restore the previous mount kind or finish active sessions and run `pinfold stop` before retrying.",
@@ -342,9 +334,6 @@ impl Snapshot {
             return Err(io::Error::other(
                 "git-discovery: repository changed during configuration",
             ));
-        }
-        if let Some(Share::Directory(path)) = config.profile.share.as_mut() {
-            *path = dirs::resolve_host_path(path)?;
         }
         config.check_host_paths(root)?;
         context.verify(config.mount)?;
@@ -383,32 +372,16 @@ impl Snapshot {
             .map_err(io::Error::other)?;
         let memory_mib = memory_mib(&config.memory)
             .ok_or_else(|| io::Error::other("spec-invalid: invalid memory"))?;
-        let identity = service::resolve_image(&image)?.map(|image| image.id);
-        let mut mounts = plan
+        let identity = image::resolve_image(&image)?.map(|image| image.id);
+        let mounts = plan
             .mounts
             .iter()
             .map(|mount| Mount {
-                source: MountSource::Host {
-                    path: Bytes::path(&mount.host),
-                },
+                host: Bytes::path(&mount.host),
                 guest: Bytes::path(&mount.guest),
                 kind: mount.kind,
             })
             .collect::<Vec<_>>();
-        if let Some(share) = &config.profile.share {
-            mounts.push(Mount {
-                source: match share {
-                    Share::Directory(path) => MountSource::Host {
-                        path: Bytes::path(path),
-                    },
-                    Share::Files(_) => MountSource::Embedded {
-                        profile: config.profile.name.clone(),
-                    },
-                },
-                guest: Bytes::path(Path::new(crate::core::profile::SHARE_GUEST)),
-                kind: MountKind::Readonly,
-            });
-        }
         // An `op` source's value is never compared, so it is in neither
         // table: a joining client reads none.
         let route_values = plan

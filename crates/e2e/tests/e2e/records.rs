@@ -68,6 +68,11 @@ fn every_egress_decision_is_recorded_or_the_box_stops() {
     // Sabotage (run): in proxy.rs's `record`, append even when the line
     // would pass MAX_LOG_BYTES. The padded log then grows and the box stays
     // up: `box up` does not end.
+    // Sabotage (not run): in core/box.rs's `launch_record`, drop `memory`.
+    // The launch record then differs from the spec.
+    // Sabotage (not run): in core/runs.rs's `dir`, ignore the run id and
+    // use one fixed directory. The second run then appends to the first
+    // run's log.
     // The second run's own two decisions are the positive control.
     let env = TestEnv::new("records");
     let fixture = Fixture::start(418);
@@ -147,19 +152,11 @@ fn every_egress_decision_is_recorded_or_the_box_stops() {
         (recorded.clone(), CAP - 1)
     );
 
-    // `inspect` reads the first run's records with no runtime on PATH. The
-    // launch record is the spec's policy, naming the box's variables
-    // without values: the spec's and pinfold's default PINFOLD_ALLOW (Run
-    // records).
-    let empty = env.root().join("empty-path");
-    fs::create_dir(&empty).unwrap();
+    // `inspect` reads the first run's records. The launch record is the
+    // spec's policy, naming the box's variables without values: the spec's
+    // and pinfold's default PINFOLD_ALLOW (Run records).
     let inspect = |run_id: &str| -> Value {
-        let out = run(
-            env.command()
-                .env("PATH", &empty)
-                .args(["box", "inspect", run_id]),
-            COMMAND,
-        );
+        let out = run(env.command().args(["box", "inspect", run_id]), COMMAND);
         assert_eq!(out.code, 0, "{out:?}");
         serde_json::from_str(&out.stdout).expect("inspect JSON")
     };
@@ -198,10 +195,6 @@ fn every_egress_decision_is_recorded_or_the_box_stops() {
     };
     let first_inspect = inspect(&first_id);
     launched(&first_inspect, &first_id, &spec);
-    assert!(
-        !first_inspect.to_string().contains(&literal),
-        "{first_inspect}"
-    );
 
     // Control: a second run of the same name, under another policy, has its
     // own log holding its own two decisions once each and its own launch

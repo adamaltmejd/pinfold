@@ -124,18 +124,12 @@ impl Reply {
     }
 }
 
+/// One [`Request`] or [`Reply`] on the wire.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RequestFrame {
+struct Frame<T> {
     version: u8,
-    request: Request,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReplyFrame {
-    version: u8,
-    reply: Reply,
+    message: T,
 }
 
 fn protocol(kind: io::ErrorKind) -> io::Error {
@@ -146,7 +140,7 @@ fn io_protocol(error: io::Error) -> io::Error {
     protocol(error.kind())
 }
 
-async fn read_frame<T: DeserializeOwned>(
+pub(crate) async fn read<T: DeserializeOwned>(
     stream: &mut (impl AsyncRead + Unpin),
     idle: bool,
 ) -> io::Result<T> {
@@ -175,14 +169,24 @@ async fn read_frame<T: DeserializeOwned>(
     })
     .await
     .map_err(|_| protocol(io::ErrorKind::TimedOut))??;
-    serde_json::from_slice(&body).map_err(|_| protocol(io::ErrorKind::InvalidData))
+    match serde_json::from_slice(&body) {
+        Ok(Frame {
+            version: 1,
+            message,
+        }) => Ok(message),
+        _ => Err(protocol(io::ErrorKind::InvalidData)),
+    }
 }
 
-async fn write_frame<T: Serialize>(
+pub(crate) async fn write<T: Serialize>(
     stream: &mut (impl AsyncWrite + Unpin),
-    frame: &T,
+    message: T,
 ) -> io::Result<()> {
-    let body = serde_json::to_vec(frame).map_err(|_| protocol(io::ErrorKind::InvalidData))?;
+    let frame = Frame {
+        version: 1,
+        message,
+    };
+    let body = serde_json::to_vec(&frame).map_err(|_| protocol(io::ErrorKind::InvalidData))?;
     if body.is_empty() || body.len() > MAX_FRAME {
         return Err(protocol(io::ErrorKind::InvalidData));
     }
@@ -193,49 +197,6 @@ async fn write_frame<T: Serialize>(
     })
     .await
     .map_err(|_| protocol(io::ErrorKind::TimedOut))?
-}
-
-pub(crate) async fn read_request(
-    stream: &mut (impl AsyncRead + Unpin),
-    idle: bool,
-) -> io::Result<Request> {
-    let frame: RequestFrame = read_frame(stream, idle).await?;
-    if frame.version != 1 {
-        return Err(protocol(io::ErrorKind::InvalidData));
-    }
-    Ok(frame.request)
-}
-
-pub(crate) async fn read_reply(
-    stream: &mut (impl AsyncRead + Unpin),
-    idle: bool,
-) -> io::Result<Reply> {
-    let frame: ReplyFrame = read_frame(stream, idle).await?;
-    if frame.version != 1 {
-        return Err(protocol(io::ErrorKind::InvalidData));
-    }
-    Ok(frame.reply)
-}
-
-pub(crate) async fn write_request(
-    stream: &mut (impl AsyncWrite + Unpin),
-    request: Request,
-) -> io::Result<()> {
-    write_frame(
-        stream,
-        &RequestFrame {
-            version: 1,
-            request,
-        },
-    )
-    .await
-}
-
-pub(crate) async fn write_reply(
-    stream: &mut (impl AsyncWrite + Unpin),
-    reply: Reply,
-) -> io::Result<()> {
-    write_frame(stream, &ReplyFrame { version: 1, reply }).await
 }
 
 pub(crate) fn peer(stream: &impl AsFd) -> io::Result<()> {

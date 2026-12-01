@@ -50,87 +50,41 @@ const DOCUMENTS_SHARE: &[(&str, &[u8])] = &[bundled!(
 )];
 const ADAM_SHARE: &[(&str, &[u8])] = &[bundled!("adam/share", "pi/package.json")];
 
-/// One shared file held in memory: its path under `share/`, its bytes and
-/// whether it is executable.
+/// One `share/` file: its path under `share/`, its bytes and whether it
+/// is executable.
 pub type ShareFile = (String, Vec<u8>, bool);
 
-/// A profile's read-only shared files.
-#[derive(Clone)]
-pub enum Share {
-    /// A user directory, mounted live.
-    Directory(PathBuf),
-    /// A built-in's files, or the files of a chain with more than one
-    /// share, merged by path. Each box start writes a fresh copy into its
-    /// own state dir, which goes with that generation.
-    Files(Vec<ShareFile>),
-}
-
-/// The copy's directory in a box's state dir.
-const SHARE_COPY: &str = "profile-share";
-/// Where a box mounts its profile's share, read-only.
+/// Where a profile's image holds its `share/` files.
 pub const SHARE_GUEST: &str = "/opt/pinfold/profile";
 
-impl Share {
-    /// The host mount path for box `name`, without creating it.
-    pub fn path(&self, name: &str) -> io::Result<PathBuf> {
-        match self {
-            Self::Directory(path) => Ok(path.clone()),
-            Self::Files(_) => {
-                let path = dirs::box_state_dir(name)?.join(SHARE_COPY);
-                // The copy does not exist when the spec's mount checks run,
-                // but its path still goes into a mount option.
-                if !super::plan::valid_mount_path(&path) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!(
-                            "mount path {path:?} must not hold ',' or an ASCII control character"
-                        ),
-                    ));
-                }
-                Ok(path)
-            }
-        }
+/// Every file under a user profile's `share/`, read whole.
+fn read_share(root: &Path) -> io::Result<Vec<ShareFile>> {
+    if !root.is_dir() {
+        return Ok(Vec::new());
     }
-
-    /// Write held files into the claimed box's state dir.
-    pub fn materialize(&self, state_dir: &Path) -> io::Result<()> {
-        if let Self::Files(files) = self {
-            let dir = state_dir.join(SHARE_COPY);
-            fs::create_dir(&dir)?;
-            write_share(files, &dir)?;
-        }
-        Ok(())
-    }
-
-    /// Every file, read whole.
-    fn files(&self) -> io::Result<Vec<ShareFile>> {
-        let root = match self {
-            Self::Files(files) => return Ok(files.clone()),
-            Self::Directory(root) => root,
-        };
-        let mut found = Vec::new();
-        files(root, root, &mut found)?;
-        found
-            .into_iter()
-            .map(|path| {
-                let full = root.join(&path);
-                let name = path.to_str().ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!(
-                            "path-not-utf8: share file {}",
-                            crate::formatting::terminal_text(&full.to_string_lossy())
-                        ),
-                    )
-                })?;
-                let executable = fs::metadata(&full)?.permissions().mode() & 0o111 != 0;
-                Ok((name.to_string(), fs::read(&full)?, executable))
-            })
-            .collect()
-    }
+    let mut found = Vec::new();
+    files(root, root, &mut found)?;
+    found.sort();
+    found
+        .into_iter()
+        .map(|path| {
+            let full = root.join(&path);
+            let name = path.to_str().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "path-not-utf8: share file {}",
+                        crate::formatting::terminal_text(&full.to_string_lossy())
+                    ),
+                )
+            })?;
+            let executable = fs::metadata(&full)?.permissions().mode() & 0o111 != 0;
+            Ok((name.to_string(), fs::read(&full)?, executable))
+        })
+        .collect()
 }
 
-fn write_share(files: &[ShareFile], root: &Path) -> io::Result<()> {
+pub(crate) fn write_share(files: &[ShareFile], root: &Path) -> io::Result<()> {
     write_files(files.iter().map(|(path, bytes, _)| (path, bytes)), root)?;
     for (path, _, executable) in files {
         if *executable {
@@ -164,9 +118,9 @@ pub struct Seed {
     pub contents: Vec<u8>,
 }
 
-/// One profile, as much of it as pinfold uses. `containerfile` and
-/// `config` are this profile's own; `home` and `share` include its base's
-/// beneath its own.
+/// One profile, as much of it as pinfold uses. `containerfile`, `config`
+/// and `share` are this profile's own; `home` includes its base's beneath
+/// its own.
 pub struct Profile {
     pub name: String,
     pub(crate) built_in: bool,
@@ -174,8 +128,8 @@ pub struct Profile {
     /// The profile's `pinfold.toml`. Core reads only its `base`.
     pub config: Vec<u8>,
     pub home: Vec<Seed>,
-    /// The `share/` directory mounted read-only at `/opt/pinfold/profile`.
-    pub share: Option<Share>,
+    /// The `share/` files its image holds at [`SHARE_GUEST`].
+    pub share: Vec<ShareFile>,
     pub base: Option<Box<Profile>>,
 }
 
@@ -193,6 +147,13 @@ impl Profile {
             ));
         }
         let mut profile = Self::link(name)?;
+        // Only an image carries share files.
+        if profile.containerfile.is_none() && !profile.share.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("profile {name:?} has share/ files but no Containerfile"),
+            ));
+        }
         let Some(base) = base_name(&profile)? else {
             return Ok(profile);
         };
@@ -210,21 +171,7 @@ impl Profile {
                 ),
             ));
         }
-        profile.home = overlay(
-            base.home.clone(),
-            std::mem::take(&mut profile.home),
-            |seed| &seed.path,
-        );
-        // One contributing share keeps its own form: a user directory stays
-        // a live mount. Two or more are merged by path into a copy.
-        profile.share = match (base.share.as_ref(), profile.share.take()) {
-            (Some(lower), Some(upper)) => Some(Share::Files(overlay(
-                lower.files()?,
-                upper.files()?,
-                |(path, _, _)| Path::new(path),
-            ))),
-            (lower, upper) => upper.or_else(|| lower.cloned()),
-        };
+        profile.home = overlay(base.home.clone(), std::mem::take(&mut profile.home));
         profile.base = Some(Box::new(base));
         Ok(profile)
     }
@@ -277,12 +224,10 @@ impl Profile {
                     contents: contents.to_vec(),
                 })
                 .collect(),
-            share: Some(Share::Files(
-                share
-                    .iter()
-                    .map(|(path, contents)| (path.to_string(), contents.to_vec(), false))
-                    .collect(),
-            )),
+            share: share
+                .iter()
+                .map(|(path, contents)| (path.to_string(), contents.to_vec(), false))
+                .collect(),
             base: None,
         })
     }
@@ -323,17 +268,17 @@ pub fn user_dir() -> io::Result<PathBuf> {
 /// `upper`'s files over `lower`'s, sorted by path. An upper path replaces
 /// the lower file at that path and, where one is a directory in the other
 /// link, everything lower beneath it or above it on that path.
-fn overlay<T>(lower: Vec<T>, upper: Vec<T>, path: impl Fn(&T) -> &Path) -> Vec<T> {
-    let mut files: Vec<T> = lower
+fn overlay(lower: Vec<Seed>, upper: Vec<Seed>) -> Vec<Seed> {
+    let mut files: Vec<Seed> = lower
         .into_iter()
         .filter(|low| {
             !upper
                 .iter()
-                .any(|high| path(low).starts_with(path(high)) || path(high).starts_with(path(low)))
+                .any(|high| low.path.starts_with(&high.path) || high.path.starts_with(&low.path))
         })
         .collect();
     files.extend(upper);
-    files.sort_by(|a, b| path(a).cmp(path(b)));
+    files.sort_by(|a, b| a.path.cmp(&b.path));
     files
 }
 
@@ -403,14 +348,13 @@ fn load_dir(name: &str, root: &Path) -> io::Result<Profile> {
             Ok(Seed { path, contents })
         })
         .collect::<io::Result<_>>()?;
-    let share = root.join("share");
     Ok(Profile {
         name: name.to_string(),
         built_in: false,
         containerfile,
         config,
         home,
-        share: share.is_dir().then_some(Share::Directory(share)),
+        share: read_share(&root.join("share"))?,
         base: None,
     })
 }
@@ -464,21 +408,5 @@ pub fn write_profile(source: &Profile, target: &Path) -> io::Result<()> {
     fs::write(target.join("pinfold.toml"), &source.config)?;
     let seeds = source.home.iter().map(|seed| (&seed.path, &seed.contents));
     write_files(seeds, &target.join("home"))?;
-    let share = target.join("share");
-    match &source.share {
-        Some(Share::Directory(from)) => {
-            let mut found = Vec::new();
-            files(from, from, &mut found)?;
-            fs::create_dir_all(&share)?;
-            for path in found {
-                let to = share.join(&path);
-                fs::create_dir_all(to.parent().expect("a file path has a directory"))?;
-                // `copy` keeps the file's mode, so an executable stays one.
-                fs::copy(from.join(&path), to)?;
-            }
-            Ok(())
-        }
-        Some(Share::Files(files)) => write_share(files, &share),
-        None => Ok(()),
-    }
+    write_share(&source.share, &target.join("share"))
 }

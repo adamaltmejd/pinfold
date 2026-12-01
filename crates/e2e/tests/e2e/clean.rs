@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use e2e::{
-    COMMAND, Client, Project, TestEnv, detached_children, hold_maintenance, run, tree, wait_exited,
+    COMMAND, Client, Project, TestEnv, hold_maintenance, json_lines, run, tree, wait_exited,
 };
 
 #[test]
@@ -55,15 +55,14 @@ fn cleanup_removes_only_pinfolds_garbage() {
     ])
     .ok("write");
     // An idle project: one session, ended, and a host file in its
-    // checkout. Its detached owner, the client's child while the session
-    // runs, has exited before `clean`.
+    // checkout. The owner `box list` names while the session runs has
+    // exited before `clean`: until then it holds the project's lock.
     let client =
         Client::spawn(idle.command(&["--", "sh", "-c", "echo started; read line; exit 0"]));
     assert_eq!(client.line(), "started");
-    let owners = detached_children(client.id());
-    assert_eq!(owners.len(), 1, "the idle client's children: {owners:?}");
+    let owner = owner(&env, &idle);
     client.finish();
-    wait_exited(owners[0]);
+    wait_exited(owner);
     fs::write(idle.root().join("host-file"), "host\n").unwrap();
 
     let (live, idle) = (Facts::of(&env, &live), Facts::of(&env, &idle));
@@ -83,7 +82,7 @@ fn cleanup_removes_only_pinfolds_garbage() {
     let fresh = env.root().join("fresh-state");
     fs::create_dir(&fresh).unwrap();
 
-    // Dead boxes are every root's to prune; hold them for this pass.
+    // Dead boxes are every root's to prune; hold them through `clean`.
     let hold = hold_maintenance();
     let listed = run(
         env.command()
@@ -136,6 +135,20 @@ fn cleanup_removes_only_pinfolds_garbage() {
     assert_eq!(read.ok("read back"), format!("kept\n{box_mark}"));
 }
 
+/// The owner pid `box list` names for `project`'s one box.
+fn owner(env: &TestEnv, project: &Project) -> u32 {
+    let config = project.config();
+    let id = config["project"]["id"].as_str().expect("project id");
+    let label = format!("dev.pinfold.project={id}");
+    let listed = run(
+        env.command().args(["box", "list", "--label", &label]),
+        COMMAND,
+    );
+    let listed = json_lines(&listed.ok("box list"));
+    assert_eq!(listed.len(), 1, "boxes of project {id}: {listed:?}");
+    listed[0]["owner"].as_u64().expect("owner") as u32
+}
+
 /// A caller image of the Debian base alone, built in `env`'s cache root.
 fn small_image(env: &TestEnv) -> String {
     let dir = env.root().join("image");
@@ -178,19 +191,19 @@ impl<'a> Facts<'a> {
     fn of(env: &TestEnv, project: &'a Project<'a>) -> Facts<'a> {
         let config = project.config();
         let id = config["project"]["id"].as_str().expect("project id");
-        let disk = |kind: &str| {
-            let name = config["project"]["disks"][kind]
-                .as_str()
-                .expect("disk name");
-            // Disks: a Linux disk is `<state>/pinfold/disks/<name>.ext4`.
-            env.state_home().join(format!("pinfold/disks/{name}.ext4"))
-        };
+        // Disks: a disk is `<state>/pinfold/disks/<name>.ext4`. On macOS
+        // the project folder is a share, so only the home disk exists.
+        let disks = ["home", "project"]
+            .into_iter()
+            .filter_map(|kind| config["project"]["disks"][kind].as_str())
+            .map(|name| env.state_home().join(format!("pinfold/disks/{name}.ext4")))
+            .collect();
         Facts {
             project,
             root: project.root().to_path_buf(),
             config: project.config_dir().join("pinfold.toml"),
             state_dir: env.state_home().join("pinfold/projects").join(id),
-            disks: vec![disk("home"), disk("project")],
+            disks,
         }
     }
 

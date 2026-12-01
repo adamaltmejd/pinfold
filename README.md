@@ -80,14 +80,7 @@ mkdir -p ~/.local/bin
 # macOS, with zig and cargo-zigbuild (cargo install cargo-zigbuild)
 rustup target add aarch64-unknown-linux-musl
 cargo build --release
-cat > /tmp/pinfold.entitlements <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>com.apple.security.virtualization</key><true/>
-</dict></plist>
-PLIST
-codesign --force --sign - --entitlements /tmp/pinfold.entitlements target/release/pinfold
+scripts/sign.sh target/release/pinfold
 install -m 0755 target/release/pinfold ~/.local/bin/pinfold
 ln -sf pinfold ~/.local/bin/git-remote-pinfold
 
@@ -106,7 +99,7 @@ Start Pi from your project folder.
 pinfold -- pi
 ```
 
-Use `pinfold -- sh` for a shell. Bare `pinfold --` exits with a usage error.
+Use `pinfold -- sh` for a shell.
 
 On the first interactive run, of `pinfold -- CMD` or `pinfold start`,
 choose the profile and confirm the settings. If your shell sets
@@ -114,8 +107,7 @@ choose the profile and confirm the settings. If your shell sets
 different one. On macOS you also choose how the box sees the folder:
 share it (the default), so the box edits it and its Git metadata, or use
 an isolated project disk, which starts empty. Linux always uses a project
-disk. Before saving, setup shows the settings file it will write and the
-lines it will hold. A project with that file gets no setup questions. If
+disk. A project with a settings file gets no setup questions. If
 the selected managed image is missing, pinfold offers to build it, which
 needs network access, and then starts your command. An explicit `image`
 must already be available locally. Rebuild with `pinfold build` if a later
@@ -193,20 +185,15 @@ over every path at its origin; see [Login routes](docs/ARCHITECTURE.md#egress-pr
 and the [threat model](docs/ARCHITECTURE.md#threat-model).
 
 Each `pinfold -- CMD` starts or joins a session; the box ends when no session, Git crossing or `start`
-keep remains, and `pinfold stop` ends everything. When a client leaves early (a signal, a
-closed terminal, a lost connection), its command's process group gets
-TERM, then KILL. Joining keeps the running policy and credentials; changed
-host roots or effective configuration refuse as `config-changed`, so stop the box
-first. `start` and `stop` take no arguments, print nothing to stdout, and
-on success print one status line on stderr: `start` says `started` or `already
-running`, `stop` says `stopped` or `no box running`. Edits to a share remain
-after stop. A kept box protects its project from cleanup and executable
-replacement; stop it before cleanup or an update.
+keep remains, and `pinfold stop` ends everything. When a client leaves early,
+its command's process group gets TERM, then KILL. Joining keeps the running
+policy and credentials; changed host roots or effective configuration refuse as
+`config-changed`, so stop the box first. `start` and `stop` take no arguments
+and print nothing to stdout. Edits to a share remain after stop.
 
 Arguments after `--` pass literally to the command, including `--help`.
-Command exit codes pass through. A `start` or `stop` infrastructure failure,
-a project setup failure and an external teardown before observed completion
-exit 125. CMD owns stdout; pinfold diagnostics use stderr.
+Command exit codes pass through; a pinfold failure exits 125. CMD owns
+stdout; pinfold diagnostics use stderr.
 
 Project reports use readable text, including when piped. Add `--json` to
 `config`, `doctor` and `disk` for structured output. Use
@@ -214,18 +201,15 @@ Project reports use readable text, including when piped. Add `--json` to
 
 A managed build of a chain that contains the bundled `default` recipe
 re-resolves stable agent releases every time. Installation reruns when a
-resolved version changes or with `--no-cache`, which forces the full
-recipe; other steps use the layer cache. Update with `pinfold build` or
+resolved version changes or with `--no-cache`. Update with `pinfold build` or
 `pinfold build --profile NAME`. Launch never installs agents. A build
 first rebuilds the profiles beneath it, root first. Other projects and
-profiles on a rebuilt image report `image-outdated` at their next launch
-if its identity changed.
+profiles on a rebuilt image report `image-outdated` at their next launch.
 
 Every built-in image includes standalone Pi, native Claude and Codex with
 its code-mode host on PATH. Built-in profiles seed `.pi/agent/APPEND_SYSTEM.md`,
 `.claude/CLAUDE.md` and `.codex/AGENTS.md` into a home only when missing, so
 edited files and older seeds stay. Home settings follow the same rule.
-Instructions do not enforce containment.
 
 Build egress has its own allowlist. Add exact hosts with
 `pinfold build --allow HOST`.
@@ -257,10 +241,10 @@ git fetch box                             # guest branches as box/*, to merge, a
 
 Crossing never touches a working tree. The first push into a disk
 without a repository creates an empty one there. To check a branch out,
-run `git switch -c main host/main` in the box. Pushed tags (`--tags`,
-`push.followTags`) land as the box's own tags. `git fetch box` brings
-the box's new tags back as yours. A fetched tag is yours to publish, and one
-named like a branch makes `git push box BRANCH` ambiguous until you delete it.
+run `git switch -c main host/main` in the box. Pushed tags land as the
+box's own tags, and `git fetch box` brings its new tags back as yours. A
+fetched tag named like a branch makes `git push box BRANCH` ambiguous until
+you delete it.
 
 `git pull box`, a refspec such as `git fetch box main:other` and `--prune`
 let the box's branches reach or delete your refs.
@@ -309,9 +293,7 @@ image = "localhost/pinfold/image-research-tools:latest"
 ```
 
 `image` can also be a profile default; a project `image` overrides it. An
-explicit image cannot be combined with a project Containerfile. With an
-explicit image, `pinfold build` reports that there is no selected recipe
-to build.
+explicit image cannot be combined with a project Containerfile.
 
 ### Your own profile
 
@@ -334,15 +316,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends tree && rm -rf 
 `pinfold build --profile adam-local` builds `default`, `documents`,
 `adam`, then `adam-local`. The base's settings are defaults the profile's
 own keys replace, one key at a time; a list such as `allow` replaces the
-base's whole. The profile's `home/` and `share/` files lie over the
-base's, file by file. Without a `Containerfile` a profile uses its base's
-image. When a base changes, the profiles above it report `image-outdated`
-until rebuilt. `pinfold profile new NAME --from adam` copies `adam`'s own
-files, so the copy still builds on `documents`. A profile named like a
-built-in replaces it, also as a base.
+base's whole. The profile's `home/` files lie over the base's, file by
+file. Its `share/` files are built into its image at
+`/opt/pinfold/profile`, so a profile with `share/` needs a `Containerfile`;
+without one a profile uses its base's image. When a base, a recipe or a
+share file changes, the images above it report `image-outdated` until
+rebuilt. `pinfold profile new NAME --from adam` copies `adam`'s own
+files. A profile named like a built-in replaces it, also as a base.
 
 Keep Pi settings, extensions and skills in their native files under
-`home/` and `share/`. Shared files are read-only at every start.
+`home/` and `share/`. Shared files are read-only in the image.
 
 ## From another agent
 
@@ -394,20 +377,18 @@ disk; shares use host files directly. To start fresh:
    is needed; profiles, project configuration and the selected image remain intact.
 
 For a share, removing the home never clears host shared files. For a disk
-project, remove both disks for a fresh home and project. Removing only the
-home preserves the guest repository; removing only the project preserves
-sessions, settings and other home files. A deleted disk loses everything on
-it, including uncommitted work; `git fetch box` brings back commits only.
+project, remove both disks for a fresh home and project. A deleted disk loses
+everything on it, including uncommitted work; `git fetch box` brings back
+commits only.
 
 `pinfold clean [--dry-run] [--idle AGE [--all-projects]]` reclaims disk
 space: it runs the automatic maintenance now and removes the unused build
-cache. `--dry-run` shows the measured storage per category, and what the
-same flags would remove, without cleaning. `--idle AGE` also removes the
+cache. `--dry-run` shows what it would remove. `--idle AGE` also removes the
 state and disks of the current folder's project if it has not run for that
 long and has no live box; `--all-projects` widens that to every such
-project, named by its folder. AGE is a whole number and a unit, `s`, `m`,
-`h` or `d`, such as `30d`. That is never automatic. A project whose checkout
-was moved or deleted keeps its state and disks; they go only with
+project. AGE is a whole number and a unit, `s`, `m`, `h` or `d`, such as
+`30d`. That is never automatic. A project whose checkout was moved or
+deleted keeps its state and disks; they go only with
 `--idle AGE --all-projects` or `disk rm`.
 
 ## Configuration
@@ -429,9 +410,8 @@ GIT_AUTHOR_EMAIL = { from = "MY_AGENT_EMAIL" }
 ```
 
 Layers replace `env` name by name: the project over the profile, the
-profile over its base. A missing `from` variable refuses the start. A second command
-joining a running box with a different value for that variable is refused
-as `config-changed`; stop the box to change it.
+profile over its base. A missing `from` variable refuses the start. A
+joining command with a different value is refused as `config-changed`.
 
 For a single command, forward host variables with `PINFOLD_ENV_<NAME>`.
 It wins over `env`.

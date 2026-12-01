@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io;
 use std::net::Shutdown;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::process::Child;
@@ -24,7 +24,6 @@ pub(super) fn relay(
     child: Child,
     pty: Option<File>,
     project: bool,
-    departure: Option<BorrowedFd<'_>>,
 ) -> io::Result<()> {
     let mut session = Some(Session::new(child)?);
     let child = session.as_mut().expect("supervised command").child_mut();
@@ -53,9 +52,7 @@ pub(super) fn relay(
     let mut status = None;
     let mut exit = None;
     let mut drain = None;
-    let socket = departure.is_none();
-    let departure = departure.unwrap_or(connection.as_fd());
-    let lost = libc::POLLHUP | libc::POLLERR | if socket { libc::POLLRDHUP } else { 0 };
+    let lost = libc::POLLHUP | libc::POLLERR | libc::POLLRDHUP;
 
     loop {
         observe(&mut session, &mut status, &mut exit, &mut drain)?;
@@ -124,7 +121,7 @@ pub(super) fn relay(
             fd(session.as_ref().map_or(-1, Session::fd), libc::POLLIN),
             fd(
                 if connected && project && status.is_none() {
-                    departure.as_raw_fd()
+                    connection.as_raw_fd()
                 } else {
                     -1
                 },
@@ -177,10 +174,7 @@ pub(super) fn relay(
             disconnect(&connection, &mut connected, &mut writer);
             continue;
         }
-        if connected
-            && fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLRDHUP)
-                != 0
-        {
+        if connected && fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
             for _ in 0..8 {
                 let frame = match reader.read(&mut &connection) {
                     Ok(Some(frame)) => frame,

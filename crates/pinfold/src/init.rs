@@ -10,10 +10,9 @@ use std::time::{Duration, Instant};
 
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 #[path = "init/builder.rs"]
 mod builder;
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[path = "init/exec_wire.rs"]
 pub(crate) mod exec_wire;
 #[cfg(target_os = "linux")]
@@ -33,12 +32,37 @@ mod session;
 #[cfg(target_os = "linux")]
 #[path = "init/session_io.rs"]
 mod session_io;
+#[cfg(target_os = "linux")]
+#[path = "init/unpack.rs"]
+mod unpack;
 
 #[cfg(target_os = "linux")]
 pub use pid1::run;
 
-/// Private exec metadata is removed before restoring caller-named variables.
-pub const EXEC_METADATA: &str = "PINFOLD_EXEC_METADATA";
+/// The host port PID 1 dials for its boot request.
+pub const BOOT_PORT: u32 = 1000;
+/// The exec service's port. Unprivileged: the service holds no capability.
+pub const EXEC_PORT: u32 = 1024;
+/// PID 1's own port: a box's unmount at `down` and memory stream, the
+/// formatter's input.
+pub const CONTROL_PORT: u32 = 1025;
+/// The host port of a box's or a build's proxy.
+pub const PROXY_PORT: u32 = 3128;
+pub const BOOT: u8 = b'B';
+pub const CLEAN: u8 = b'C';
+pub const READY: u8 = b'R';
+pub const ENV_SET: u8 = b'v';
+pub const STAT: u8 = b'S';
+pub const UNMOUNT: u8 = b'U';
+/// A macOS box's memory stream (Memory), on [`CONTROL_PORT`].
+pub const HEARTBEAT: u8 = b'H';
+/// The formatter's one request, after BOOT: the device to format,
+/// `mkfs.ext4`'s options (count u32, strings), then input u8. With input
+/// the guest mounts the new filesystem, answers READY, accepts one
+/// connection the owner opens to [`CONTROL_PORT`], unpacks the tar stream
+/// on it (`init/unpack.rs`), and syncs and unmounts the filesystem.
+/// Answered CLEAN once the device is synced, or FAILED (text).
+pub const FORMAT: u8 = b'M';
 
 #[derive(Default)]
 pub struct ExecMetadata {
@@ -98,9 +122,6 @@ pub(crate) fn decode_hex(value: &[u8]) -> io::Result<Vec<u8>> {
 /// The guest path of the CA bundle a box with a routed host trusts: the
 /// image's own, with the box CA appended.
 pub const BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
-
-/// The most of an image's bundle pinfold copies; Debian's is about 220 KiB.
-pub const MAX_BUNDLE: usize = 4 * 1024 * 1024;
 
 /// One entry of a `from` copy stream: a tag byte, the relative path as a
 /// u32 length and bytes, then the payload: nothing for a directory, a u64

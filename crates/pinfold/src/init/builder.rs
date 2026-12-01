@@ -24,7 +24,12 @@ const PROXY: &str = "http://127.0.0.1:3128";
 const SOCKET: &str = "unix:///run/buildkit/buildkitd.sock";
 const LOG_BYTES: usize = 64 * 1024;
 const JSON_BYTES: u64 = 1024 * 1024;
-const CAPABILITIES: u64 = 0xa82425fb;
+/// The guest's own architecture, which every image it builds targets.
+const ARCH: &str = if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else {
+    "amd64"
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,36 +56,38 @@ struct Base {
     directory: String,
 }
 
+/// Under VZ (an initramfs init), PID 1's exit would restart the guest, so
+/// after its last frame it waits for the owner to stop the VM. A bare
+/// FAILED, with no end frame, first closes the connection.
 pub(super) fn boot() -> ! {
-    if process::id() != 1 {
-        eprintln!("pinfold init builder runs only as PID 1");
-        process::exit(1);
-    }
-    let mut host = match firecracker::vsock_connect(firecracker::BOOT_PORT) {
-        Ok(host) => host,
+    let (vz, mut host) = firecracker::start("builder");
+    let result = run(&mut host);
+    let code = match result {
+        Ok(()) => 0,
         Err(error) => {
-            eprintln!("pinfold init builder: {error}");
-            process::exit(1);
+            let _ = fs::write("/sys/fs/cgroup/work/cgroup.kill", "1");
+            nix::unistd::sync();
+            let detail = last_log_bytes(error.to_string());
+            let _ = write_frame(&mut host, FAILED, detail.as_bytes());
+            drop(host);
+            1
         }
     };
-    let result = run(&mut host);
-    if let Err(error) = result {
-        let _ = fs::write("/sys/fs/cgroup/work/cgroup.kill", "1");
-        nix::unistd::sync();
-        let detail = last_log_bytes(error.to_string());
-        let _ = write_frame(&mut host, FAILED, detail.as_bytes());
-        process::exit(1);
+    if vz {
+        loop {
+            nix::unistd::pause();
+        }
     }
-    process::exit(0);
+    process::exit(code);
 }
 
 fn run(host: &mut UnixStream) -> io::Result<()> {
-    let relay = firecracker::prepare_builder(host)?;
+    let (relay, selected) = firecracker::prepare_builder(host)?;
     let mut job = read_job("/input/job.json")?;
     if relay == (job.phase == Phase::Convert) {
         return Err(io::Error::other("invalid builder egress role"));
     }
-    capabilities()?;
+    firecracker::image_job_capabilities()?;
     if relay {
         let relay = std::net::TcpListener::bind(super::pid1::RELAY_LISTEN)?;
         super::pid1::serve_relay(relay, || {
@@ -108,7 +115,11 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
             if kind != b'G' || !payload.is_empty() {
                 return Err(io::Error::other("invalid builder handoff"));
             }
-            firecracker::mount_builder_input()?;
+            firecracker::mount_builder_input(
+                selected
+                    .as_deref()
+                    .ok_or_else(|| io::Error::other("no selected input device"))?,
+            )?;
             selected_mounted = true;
             job = read_job("/selected/job.json")?;
             if job.phase != Phase::Build {
@@ -216,15 +227,6 @@ fn last_log_bytes(mut text: String) -> String {
     let start = text.ceil_char_boundary(text.len().saturating_sub(LOG_BYTES));
     text.drain(..start);
     text
-}
-
-fn capabilities() -> io::Result<()> {
-    // This role intentionally retains mount privileges. Agent work still uses
-    // the separate entry point's empty bounding set.
-    firecracker::drop_bounding(CAPABILITIES)?;
-    firecracker::clear_ambient()?;
-    nix::sys::prctl::set_no_new_privs()?;
-    firecracker::capset(CAPABILITIES)
 }
 
 fn command(program: &str, proxy: bool) -> Command {
@@ -473,12 +475,12 @@ fn frontend_command(job: &Job, input: &str, discovery: bool) -> io::Result<Comma
         "--local",
         "dockerfile=/input/recipe",
         "--opt",
-        "build-arg:TARGETARCH=amd64",
-        "--opt",
-        "platform=linux/amd64",
-        "--opt",
-        "cgroup-parent=/work/jobs",
     ]);
+    build
+        .arg(format!("build-arg:TARGETARCH={ARCH}"))
+        .arg("--opt")
+        .arg(format!("platform=linux/{ARCH}"))
+        .args(["--opt", "cgroup-parent=/work/jobs"]);
     if let Some((name, value)) = &job.build_arg {
         build.arg("--opt").arg(format!("build-arg:{name}={value}"));
     }

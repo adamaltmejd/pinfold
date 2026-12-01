@@ -7,7 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::plan::{MountKind, Plan, guest_path};
-use super::profile::{Profile, Share};
+use super::profile::Profile;
 use crate::dirs;
 
 /// Reused by project admission, for the project root and each read-only
@@ -55,13 +55,13 @@ pub(crate) fn protected_paths(
     ];
     // `artifacts/init` and any directory below it may be a symlink
     // resolving elsewhere. Its top always resolves, even as a stray file;
-    // the init's own directory then fails with ENOTDIR and is covered by
-    // the top. On Linux the init is pinfold's own executable: protecting
+    // the initramfs's own directory then fails with ENOTDIR and is covered
+    // by the top. On Linux the init is pinfold's own executable: protecting
     // its directory would refuse a checkout holding a pinfold build.
-    if cfg!(target_os = "macos") {
+    #[cfg(target_os = "macos")]
+    {
         paths.push(dirs::artifacts_dir()?.join("init"));
-        let init = super::artifacts::init_path()?;
-        match dirs::resolve_host_path(init.parent().expect("init has a directory")) {
+        match dirs::resolve_host_path(&super::artifacts::initramfs_dir()?) {
             Ok(path) => paths.push(path),
             Err(error) if error.kind() == io::ErrorKind::NotADirectory => {}
             Err(error) => return Err(error),
@@ -77,10 +77,6 @@ pub(crate) fn protected_paths(
             }
             paths.push(dir);
         }
-        // A copied share lives in the box's state dir, under the state root.
-        if let Some(Share::Directory(path)) = &profile.share {
-            paths.push(path.clone());
-        }
     }
     paths
         .into_iter()
@@ -89,27 +85,31 @@ pub(crate) fn protected_paths(
 }
 
 /// Runs as the host uid, before credentials, claims or preparation writes.
-pub(crate) fn prepare(plan: &mut Plan, profile: Option<&Profile>, init: &Path) -> io::Result<()> {
-    let init = guest_path(
-        init.parent()
-            .ok_or_else(|| invalid("init has no directory"))?,
-    );
-    // Apple attaches init's directory at its host path, and later execs
-    // resolve init through it; box work must not be able to rename an
-    // ancestor. Firecracker boots init from its own detached disk.
-    let supplied = |guest: &Path| {
-        overlaps(guest, &init)
-            || (plan.egress.is_some() && overlaps(guest, Path::new("/var/host-services")))
-    };
-    if cfg!(target_os = "macos")
-        && plan
-            .disks
-            .iter()
-            .any(|disk| !disk.readonly && supplied(&guest_path(&disk.guest)))
+pub(crate) fn prepare(plan: &mut Plan, profile: Option<&Profile>) -> io::Result<()> {
+    // PID 1 would make and follow that destination inside a live host
+    // tree, as every macOS mount is.
+    let guests: Vec<_> = plan
+        .mounts
+        .iter()
+        .map(|mount| guest_path(&mount.guest))
+        .chain(plan.disks.iter().map(|disk| guest_path(&disk.guest)))
+        .collect();
+    for parent in plan
+        .mounts
+        .iter()
+        .filter(|mount| cfg!(target_os = "macos") || mount.kind == MountKind::Share)
     {
-        return Err(invalid(
-            "writable disk overlaps supplied init or forwarded socket",
-        ));
+        let parent = guest_path(&parent.guest);
+        if let Some(below) = guests
+            .iter()
+            .find(|guest| **guest != parent && guest.starts_with(&parent))
+        {
+            return Err(invalid(format!(
+                "{} lies below the mount at {}",
+                below.display(),
+                parent.display()
+            )));
+        }
     }
     let shares = plan
         .mounts
@@ -118,11 +118,12 @@ pub(crate) fn prepare(plan: &mut Plan, profile: Option<&Profile>, init: &Path) -
     if !shares {
         return Ok(());
     }
-    // Resolved strictly: an unusable init refuses here, before maintenance.
-    let paths = protected_paths(profile, [dirs::resolve_host_path(&init)?])?;
+    let paths = protected_paths(profile, [])?;
     for mount in plan.mounts.iter_mut() {
         mount.guest = guest_path(&mount.guest);
         if mount.kind == MountKind::Share {
+            // A trailing `/` would make the lstat below follow a final symlink.
+            mount.host = mount.host.components().collect();
             if mount.guest.file_name() == Some(std::ffi::OsStr::new("*")) {
                 return Err(invalid(
                     "share destination would be a Git safe.directory pattern",
@@ -133,26 +134,8 @@ pub(crate) fn prepare(plan: &mut Plan, profile: Option<&Profile>, init: &Path) -
             }
             mount.host = fs::canonicalize(&mount.host)?;
             check_paths_outside(&mount.host, paths.iter().cloned(), true)?;
-            if supplied(&mount.guest) {
-                return Err(invalid("share overlaps supplied init or forwarded socket"));
-            }
         } else {
             mount.host = dirs::resolve_host_path(&mount.host)?;
-        }
-    }
-    let guests: Vec<_> = plan
-        .mounts
-        .iter()
-        .map(|m| (m.guest.clone(), m.kind == MountKind::Share))
-        .chain(plan.disks.iter().map(|d| (guest_path(&d.guest), false)))
-        .collect();
-    for mount in &plan.mounts {
-        for (guest, child_share) in &guests {
-            if (mount.kind == MountKind::Share || *child_share)
-                && let Ok(relative) = guest.strip_prefix(&mount.guest)
-            {
-                check_destination(&mount.host, relative)?;
-            }
         }
     }
     Ok(())
@@ -179,37 +162,6 @@ pub(crate) fn source_beneath(path: &Path, root: &Path) -> io::Result<bool> {
         }
     }
     Ok(false)
-}
-
-fn overlaps(a: &Path, b: &Path) -> bool {
-    a.starts_with(b) || b.starts_with(a)
-}
-
-fn check_destination(root: &Path, relative: &Path) -> io::Result<()> {
-    use nix::fcntl::{OFlag, open, openat};
-    use nix::sys::stat::Mode;
-    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW;
-    let mut directory = match open(root, flags, Mode::empty()) {
-        Ok(directory) => directory,
-        Err(nix::errno::Errno::ENOENT) => return Ok(()),
-        Err(error) => return Err(error.into()),
-    };
-    for component in relative.components() {
-        if super::process::is_cancelled() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        directory = match openat(&directory, component.as_os_str(), flags, Mode::empty()) {
-            Ok(directory) => directory,
-            Err(nix::errno::Errno::ENOENT) => break,
-            Err(error) => {
-                return Err(invalid(format!(
-                    "attachment destination is not a plain directory: {}: {error}",
-                    root.join(relative).display()
-                )));
-            }
-        };
-    }
-    Ok(())
 }
 
 fn invalid(detail: impl Into<String>) -> io::Error {

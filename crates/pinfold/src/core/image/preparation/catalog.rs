@@ -1,10 +1,10 @@
-//! Verified OCI receipt and the Linux image store. Guest bytes supply no host paths.
+//! Verified OCI receipt and the image store. Guest bytes supply no host paths.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -25,7 +25,13 @@ const OBJECT_MAX: usize = 4096;
 const INDEX: &str = "application/vnd.oci.image.index.v1+json";
 const MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 const CONFIG: &str = "application/vnd.oci.image.config.v1+json";
-const IMAGE_OWNER: &str = ".pinfold-image";
+/// The one OCI architecture images have here: the host's own, which its
+/// guest kernel runs.
+pub(super) const ARCHITECTURE: &str = if cfg!(target_os = "macos") {
+    "arm64"
+} else {
+    "amd64"
+};
 
 fn check_cancel(cancel: Option<&AtomicBool>) -> io::Result<()> {
     if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
@@ -76,7 +82,7 @@ pub(super) fn canonical_index(digest: &str, size: u64) -> io::Result<Vec<u8>> {
         "mediaType": INDEX,
         "manifests": [{
             "mediaType": MANIFEST, "digest": digest, "size": size,
-            "platform": { "os": "linux", "architecture": "amd64" }
+            "platform": { "os": "linux", "architecture": ARCHITECTURE }
         }]
     }))?)
 }
@@ -104,8 +110,11 @@ fn frame_header(stream: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
     Ok((prefix[0], bytes))
 }
 
-fn success(stream: &mut impl Read, bytes: &[u8]) -> io::Result<()> {
+/// After E, `end` lets the VMM end the stream: under VZ the guest waits
+/// for the owner to stop the VM instead of exiting.
+fn success(stream: &mut impl Read, bytes: &[u8], end: &dyn Fn()) -> io::Result<()> {
     serde_json::from_slice::<Success>(bytes).map_err(invalid_json)?;
+    end();
     let mut trailing = [0];
     if stream.read(&mut trailing)? != 0 {
         return Err(invalid("image-output: trailing bytes"));
@@ -114,12 +123,12 @@ fn success(stream: &mut impl Read, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// A handled job failure is clean only after its final empty end frame and EOF.
-pub(super) fn receive_failure_end(stream: &mut impl Read) -> io::Result<()> {
+pub(super) fn receive_failure_end(stream: &mut impl Read, end: &dyn Fn()) -> io::Result<()> {
     let (kind, bytes) = frame_header(stream)?;
     if kind != b'E' || bytes.as_slice() != b"{}" {
         return Err(invalid("image-output: missing clean failure end"));
     }
-    success(stream, &bytes)
+    success(stream, &bytes, end)
 }
 
 /// The native frontend's external metadata receipt has the original JSON bounds.
@@ -172,7 +181,11 @@ pub struct Resolution {
 
 /// A converter emits one `D` frame with digest/size and opaque root bytes,
 /// then `E {}` and EOF. No guest filesystem is read or mounted on the host.
-pub fn receive_root(stream: &mut impl Read, path: &Path) -> io::Result<(String, u64)> {
+pub fn receive_root(
+    stream: &mut impl Read,
+    path: &Path,
+    end: &dyn Fn(),
+) -> io::Result<(String, u64)> {
     let mut file = new_file(path)?;
     let received = (|| {
         let (kind, bytes) = frame_header(stream)?;
@@ -185,7 +198,7 @@ pub fn receive_root(stream: &mut impl Read, path: &Path) -> io::Result<(String, 
         if kind != b'E' {
             return Err(invalid("image-output: missing root success"));
         }
-        success(stream, &bytes)?;
+        success(stream, &bytes, end)?;
         file.sync_all()?;
         Ok((header.digest, header.size))
     })();
@@ -195,7 +208,8 @@ pub fn receive_root(stream: &mut impl Read, path: &Path) -> io::Result<(String, 
     received
 }
 
-/// An admitted single linux/amd64 runnable manifest and its complete OCI layout.
+/// An admitted single runnable manifest for the native platform and its
+/// complete OCI layout.
 pub struct Verified {
     pub id: String,
     pub labels: BTreeMap<String, String>,
@@ -219,6 +233,7 @@ pub fn receive(
     stream: &mut impl Read,
     staging: &Path,
     expected: &BTreeMap<String, String>,
+    end: &dyn Fn(),
 ) -> io::Result<Verified> {
     fs::DirBuilder::new().mode(0o700).create(staging)?;
     let received = (|| {
@@ -229,7 +244,7 @@ pub fn receive(
         loop {
             let (kind, bytes) = frame_header(stream)?;
             if kind == b'E' {
-                success(stream, &bytes)?;
+                success(stream, &bytes, end)?;
                 break;
             }
             let header: Header = serde_json::from_slice(&bytes).map_err(invalid_json)?;
@@ -392,8 +407,13 @@ struct Rootfs {
 
 fn native(platform: &Platform) -> bool {
     platform.os == "linux"
-        && platform.architecture == "amd64"
-        && platform.variant.as_deref().is_none_or(str::is_empty)
+        && platform.architecture == ARCHITECTURE
+        // `v8` is arm64's baseline, the same platform spelled out.
+        && match platform.variant.as_deref() {
+            None | Some("") => true,
+            Some("v8") => ARCHITECTURE == "arm64",
+            Some(_) => false,
+        }
 }
 
 fn descriptor(
@@ -454,7 +474,7 @@ fn validate(
     let mut referenced = BTreeSet::new();
     let runnable = &index.manifests[0];
     // Single-platform OCI export may omit descriptor.platform. The config
-    // below always supplies the required linux/amd64 platform check.
+    // below always supplies the required native platform check.
     if runnable.media_type != MANIFEST {
         return Err(invalid("image-output: unsupported manifest media"));
     }
@@ -889,7 +909,7 @@ pub fn publish(
         sources: verified.sources,
     };
     let target = image_dir(&verified.id)?;
-    claim_image_directory(&target, &verified.id)?;
+    directory(&target)?;
     let layout = target.join("oci");
     if !layout.exists() {
         // The receipt's layout contains only host-created fixed names.
@@ -1067,68 +1087,9 @@ pub fn remove(reference: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn owner_bytes(id: &str) -> Vec<u8> {
-    format!("pinfold-image-v1\n{id}\n").into_bytes()
-}
-
-fn owned_image_directory(path: &Path, id: &str) -> io::Result<bool> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir()
-        || metadata.uid() != nix::unistd::getuid().as_raw()
-        || metadata.mode() & 0o7777 != 0o700
-    {
-        return Ok(false);
-    }
-    let marker = path.join(IMAGE_OWNER);
-    let expected = owner_bytes(id);
-    let metadata = match fs::symlink_metadata(&marker) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    if !metadata.is_file()
-        || metadata.uid() != nix::unistd::getuid().as_raw()
-        || metadata.mode() & 0o7777 != 0o600
-        || metadata.len() != expected.len() as u64
-    {
-        return Ok(false);
-    }
-    let mut bytes = Vec::new();
-    File::options()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW)
-        .open(marker)?
-        .take(expected.len() as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes == expected)
-}
-
-fn claim_image_directory(path: &Path, id: &str) -> io::Result<()> {
-    match fs::DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => {
-            // Write ownership before any OCI/root bytes. An interruption before
-            // this small marker completes leaves an unowned directory intact.
-            let mut marker = new_file(&path.join(IMAGE_OWNER))?;
-            marker.write_all(&owner_bytes(id))?;
-            marker.sync_all()?;
-            File::open(path)?.sync_all()?;
-            File::open(path.parent().expect("image directory has a parent"))?.sync_all()
-        }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if owned_image_directory(path, id)? {
-                Ok(())
-            } else {
-                Err(invalid(
-                    "image-store: output directory has no matching ownership marker",
-                ))
-            }
-        }
-        Err(error) => Err(error),
-    }
-}
-
-/// Collect marked immutable output left before publication or after the last
-/// ref's removal. The catalog lock excludes publishers and new image leases.
+/// Collect immutable output left before publication or after the last ref's
+/// removal: an image directory the catalog does not name and no lease holds.
+/// The catalog lock excludes publishers and new image leases.
 pub fn collect_unreferenced() -> io::Result<()> {
     let directory = store()?;
     match fs::symlink_metadata(&directory) {
@@ -1148,8 +1109,8 @@ pub fn collect_unreferenced() -> io::Result<()> {
         };
         let id = format!("sha256:{name}");
         if digest_hex(&id).is_err()
+            || !entry.file_type()?.is_dir()
             || catalog.images.contains_key(&id)
-            || !owned_image_directory(&entry.path(), &id)?
             || leased(&id)?
         {
             continue;

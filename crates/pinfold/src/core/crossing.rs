@@ -147,7 +147,6 @@ pub type Refs = BTreeMap<String, String>;
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn push_cancellable(
     runtime: &'static dyn Runtime,
-    init: &Path,
     name: &str,
     repo: &Path,
     guest_repo: &str,
@@ -187,7 +186,6 @@ pub(crate) fn push_cancellable(
     let null = || File::options().write(true).open("/dev/null");
     let mut child = BoxChild::spawn(
         runtime,
-        init,
         name,
         guest_repo,
         script(
@@ -221,7 +219,6 @@ pub(crate) fn push_cancellable(
 /// or attempt a ref.
 pub(crate) fn pushed_cancellable(
     runtime: &'static dyn Runtime,
-    init: &Path,
     name: &str,
     repo: &Path,
     guest_repo: &str,
@@ -231,7 +228,6 @@ pub(crate) fn pushed_cancellable(
     let width = object_width(repo, cancel)?;
     let child = BoxChild::spawn(
         runtime,
-        init,
         name,
         guest_repo,
         script(PUSHED_SCRIPT, [guest_repo]),
@@ -309,7 +305,6 @@ impl Fetched {
 /// `refs/remotes/REMOTE/*` hold, and check every byte the box sends.
 pub(crate) fn fetch_cancellable(
     runtime: &'static dyn Runtime,
-    init: &Path,
     name: &str,
     guest_repo: &str,
     repo: &Path,
@@ -335,7 +330,6 @@ pub(crate) fn fetch_cancellable(
     .into_owned();
     let child = BoxChild::spawn(
         runtime,
-        init,
         name,
         guest_repo,
         script(FETCH_SCRIPT, [guest_repo]),
@@ -770,7 +764,6 @@ impl BoxChild {
     /// Each `None` in `stdio` is a pipe to this process.
     fn spawn(
         runtime: &'static dyn Runtime,
-        init: &Path,
         name: &str,
         guest_repo: &str,
         argv: Vec<String>,
@@ -812,16 +805,11 @@ impl BoxChild {
             ];
             (child, theirs)
         };
-        let (init, name, guest) = (
-            init.to_path_buf(),
-            name.to_string(),
-            PathBuf::from(guest_repo),
-        );
+        let (name, guest) = (name.to_string(), PathBuf::from(guest_repo));
         let stop = child.stop.clone();
         child.worker = Some(std::thread::Builder::new().spawn(move || {
             runtime.exec(
                 &name,
-                &init,
                 &ExecContext {
                     project_directory: Some((&guest, Path::new(""))),
                     cancel: Some(&stop),

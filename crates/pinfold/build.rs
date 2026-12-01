@@ -12,16 +12,12 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let embedded = out.join("pinfold-init");
     let target = env::var("TARGET").unwrap_or_default();
     if !target.ends_with("-apple-darwin") {
-        // The embedded-init code still has to compile on Linux so the lint
-        // gates check it; this placeholder is never mounted.
-        fs::write(&embedded, []).expect("write placeholder init");
-        println!("cargo:rustc-env=PINFOLD_INIT={}", embedded.display());
         return;
     }
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let embedded = out.join("pinfold-init");
     for path in [
         "src",
         "Cargo.toml",

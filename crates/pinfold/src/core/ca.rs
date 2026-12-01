@@ -9,11 +9,9 @@ use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
-pub use crate::init::BUNDLE;
-
-/// The variables a box with a routed host gets, each naming [`BUNDLE`]:
-/// OpenSSL's (Python, Ruby, PHP, curl), Node's and Bun's, and Python
-/// requests'.
+/// The variables a box with a routed host gets, each naming
+/// [`crate::init::BUNDLE`]: OpenSSL's (Python, Ruby, PHP, curl), Node's
+/// and Bun's, and Python requests'.
 pub const TRUST_ENV: [&str; 3] = ["SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE"];
 
 /// Back-dated so a guest clock behind the host's still accepts it.

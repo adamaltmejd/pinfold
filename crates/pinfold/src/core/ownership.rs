@@ -122,7 +122,12 @@ pub struct Record {
     /// owner is dead and the runtime lists the box stopped or not at all,
     /// and `prune` removes the record.
     pub disks: Vec<Attachment>,
-    /// The box as `list` reports it, once `up` knows it. Linux's inventory.
+    /// A build job's images, which its VMs may write: the formatter's
+    /// targets included. Empty for a box. Absent from records other
+    /// pinfold versions wrote.
+    #[serde(default)]
+    pub images: Vec<PathBuf>,
+    /// The box as `list` reports it, once `up` knows it: the inventory.
     pub described: Option<Described>,
 }
 
@@ -223,7 +228,6 @@ fn mark_retiring(record: &mut Record) -> io::Result<()> {
 }
 
 /// Authorize orphan mutations while the caller holds this name's lock.
-#[cfg(target_os = "linux")]
 pub fn retire_orphan(name: &str, _lock: &Flock<File>) -> io::Result<Option<Record>> {
     let Some(mut record) = record(name)? else {
         return Ok(None);
@@ -239,7 +243,6 @@ pub fn remove_record(name: &str, generation: &str) -> io::Result<()> {
         && record.generation == generation
     {
         if !record.retiring {
-            #[cfg(target_os = "linux")]
             crate::core::runtime::runtime().down(name)?;
         }
         mark_retiring(&mut record)?;
@@ -289,8 +292,13 @@ impl Claim {
     }
 
     /// With `fresh`: a random project name never authorizes replacing prior
-    /// evidence.
-    pub(crate) fn prepare(&mut self, state_dir: &Path, fresh: bool) -> io::Result<()> {
+    /// evidence. `images` is a build job's (`Record::images`).
+    pub(crate) fn prepare(
+        &mut self,
+        state_dir: &Path,
+        fresh: bool,
+        images: Vec<PathBuf>,
+    ) -> io::Result<()> {
         let endpoint = socket(&self.name)?;
         // The caller refused a recorded name while holding this claim.
         if fresh {
@@ -301,15 +309,10 @@ impl Claim {
                     Ok(_) => return Err(io::Error::other("fresh project name has existing state")),
                 }
             }
-        } else if let Some(old) = record(&self.name)? {
-            #[cfg(target_os = "linux")]
-            crate::core::runtime::runtime().down(&self.name)?;
-            if let Err(error) = remove_record(&self.name, &old.generation) {
-                if record(&self.name)?.is_some() {
-                    return Err(error);
-                }
-                eprintln!("pinfold: socket cleanup: {error}");
-            }
+        } else if record(&self.name)?.is_some() {
+            // A dead owner's claim stays until `clean`, `box prune` or
+            // `box down` retires it.
+            return Err(io::Error::other("the name has an unclean claim"));
         }
         if !fresh {
             absent_ok(fs::remove_dir_all(state_dir))?;
@@ -322,6 +325,7 @@ impl Claim {
             retiring: false,
             state_dir: state_dir.to_path_buf(),
             disks: Vec::new(),
+            images,
             described: None,
         });
         if fresh {
@@ -385,28 +389,6 @@ impl Claim {
         Ok(())
     }
 
-    /// Builder recovery must authorize mutations before restoring old state.
-    #[cfg(target_os = "linux")]
-    pub fn retire_previous(&mut self) -> io::Result<()> {
-        let old = record(&self.name)?;
-        if self.record.as_ref().is_some_and(|held| {
-            old.as_ref()
-                .is_none_or(|old| old.generation != held.generation)
-        }) {
-            return Err(io::Error::other("the retiring claim no longer matches"));
-        }
-        if let Some(mut old) = old {
-            crate::core::runtime::runtime().down(&self.name)?;
-            mark_retiring(&mut old)?;
-            if let Some(held) = self.record.as_mut()
-                && held.generation == old.generation
-            {
-                held.retiring = true;
-            }
-        }
-        Ok(())
-    }
-
     pub fn sockets(&self) -> &Sockets {
         self.sockets.as_ref().expect("prepared sockets")
     }
@@ -433,11 +415,6 @@ impl Claim {
 
     pub fn starting(&mut self) {
         self.running = true;
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    pub fn preparation_done(&mut self) {
-        self.running = false;
     }
 
     /// Acknowledge only completed teardown. Ownership stays held until Drop.
@@ -559,10 +536,15 @@ async fn receive_stop(
 
 impl Drop for Claim {
     fn drop(&mut self) {
+        // Unstarted, a claim's only VM is a formatter a panicked disk
+        // worker left; while it holds an image the claim stays.
         if !self.running
-            && let Some(record) = self.record.as_ref()
+            && self.record.is_some()
+            && crate::core::runtime::wait_released(&self.name).is_ok()
+            && self.retire().is_ok()
         {
-            let _ = remove_record(&self.name, &record.generation);
+            let generation = self.generation().to_string();
+            let _ = remove_record(&self.name, &generation);
         }
         if self.record.is_some() {
             let _ = socket(&self.name).and_then(|socket| sockets::remove_socket(&socket));

@@ -1,6 +1,6 @@
 //! Image builds. One path builds every family: a profile's or a project's
-//! image from its Containerfile alone, and a caller's image from the
-//! caller's own context.
+//! image from its recipe alone, and a caller's image from the caller's own
+//! context.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -11,21 +11,34 @@ use crate::core::r#box::RefusalReason;
 use crate::core::clean;
 use crate::core::plan;
 use crate::core::profile;
-#[cfg(target_os = "linux")]
-pub(crate) mod linux;
-pub(crate) mod service;
+pub(crate) mod preparation;
 
 use crate::dirs;
-pub use service::{BuildRequest, ImageInfo};
+pub use preparation::{
+    build_cache_bytes, list_images, purge_build_cache, remove_image, resolve_image,
+};
 
-/// The Containerfile bytes a managed image was built from.
+/// The recipe a managed image was built from ([`recipe_hash`]).
 pub const CONTAINERFILE_LABEL: &str = "dev.pinfold.containerfile-sha256";
+
+/// A recipe's identity: its Containerfile's SHA-256, or with share files,
+/// that of the Containerfile and the files together.
+pub fn recipe_hash(containerfile: &[u8], share: &[profile::ShareFile]) -> String {
+    if share.is_empty() {
+        return super::sha256_hex(containerfile);
+    }
+    super::sha256_hex(serde_json::to_vec(&(containerfile, share)).expect("bytes serialize"))
+}
 
 /// Where a build's files come from.
 pub enum Context<'a> {
-    /// A fresh, empty context holding only these Containerfile bytes, so
-    /// the Containerfile is the build's only input.
-    Alone(&'a [u8]),
+    /// A fresh context holding only a recipe: the Containerfile and a
+    /// profile's own `share/` files, which the build copies last into
+    /// [`profile::SHARE_GUEST`].
+    Alone {
+        containerfile: &'a [u8],
+        share: &'a [profile::ShareFile],
+    },
     /// A directory the caller vouches for, and a Containerfile that may lie
     /// outside it.
     Dir {
@@ -99,7 +112,10 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
     labels.insert(
         CONTAINERFILE_LABEL.to_string(),
         match &build.context {
-            Context::Alone(bytes) => super::sha256_hex(bytes),
+            Context::Alone {
+                containerfile,
+                share,
+            } => recipe_hash(containerfile, share),
             Context::Dir { .. } => String::new(),
         },
     );
@@ -111,10 +127,10 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
     let latest = format!("{repository}:latest");
     let reference = format!("{repository}:{id}");
     // Declared only by the agent resolver stage; other layers keep their cache.
-    let build_arg = matches!(&build.context, Context::Alone(_))
+    let build_arg = matches!(&build.context, Context::Alone { .. })
         .then(|| ("PINFOLD_AGENT_RESOLVE".to_string(), id.clone()));
     let request = |context: &Path, containerfile: &Path| {
-        service::build(BuildRequest {
+        preparation::build(BuildRequest {
             context: context.to_path_buf(),
             containerfile: containerfile.to_path_buf(),
             tags: vec![latest.clone(), reference.clone()],
@@ -125,12 +141,20 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
         })
     };
     let result = match build.context {
-        Context::Alone(bytes) => {
+        Context::Alone {
+            containerfile: bytes,
+            share,
+        } => {
             let context = dirs::cache_dir()?.join("build").join(&id);
             fs::create_dir_all(&context)?;
             let containerfile = context.join("Containerfile");
-            let result =
-                fs::write(&containerfile, bytes).and_then(|()| request(&context, &containerfile));
+            let mut recipe = bytes.to_vec();
+            if !share.is_empty() {
+                recipe.extend(format!("\nCOPY share/ {}/\n", profile::SHARE_GUEST).as_bytes());
+            }
+            let result = profile::write_share(share, &context.join("share"))
+                .and_then(|()| fs::write(&containerfile, recipe))
+                .and_then(|()| request(&context, &containerfile));
             let _ = fs::remove_dir_all(&context);
             result?
         }
@@ -145,7 +169,7 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
         eprintln!("pinfold: maintenance: {error}");
     }
     // A runtime that cannot answer does not fail a build that succeeded.
-    let id = service::resolve_image(&reference)
+    let id = resolve_image(&reference)
         .ok()
         .flatten()
         .map(|image| image.id);
@@ -198,15 +222,8 @@ pub fn build_image(request: ImageRequest) -> Result<Built, ImageError> {
             request.containerfile.display()
         ))
     })?;
-    // Linux's outer error is admission; running job errors are inner results.
-    // A missing Apple runtime binary shows first as a failed spawn.
-    let failed = |error: io::Error| {
-        if cfg!(target_os = "linux") || error.kind() == io::ErrorKind::NotFound {
-            ImageError::Refused(RefusalReason::Runtime, error.to_string())
-        } else {
-            ImageError::Failed(error.to_string())
-        }
-    };
+    // The outer error is admission; running job errors are inner results.
+    let failed = |error: io::Error| ImageError::Refused(RefusalReason::Runtime, error.to_string());
     eprintln!("pinfold: building image {}", request.name);
     build(Build {
         label: None,
@@ -225,9 +242,6 @@ pub fn build_image(request: ImageRequest) -> Result<Built, ImageError> {
 
 /// Build egress has exact DNS hosts only, independently of box egress.
 pub(crate) fn check_build_allow(hosts: &[String]) -> Result<(), String> {
-    if cfg!(target_os = "macos") && !hosts.is_empty() {
-        return Err("build-allow-unsupported: --allow is supported only for Linux builds".into());
-    }
     for host in hosts {
         if host.starts_with('.') || rustls::pki_types::DnsName::try_from(host.as_str()).is_err() {
             return Err(format!(
@@ -236,4 +250,35 @@ pub(crate) fn check_build_allow(hosts: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// One image the runtime knows about.
+#[derive(Debug, Clone)]
+pub struct ImageInfo {
+    /// The image's content digest; references to one image share it.
+    pub id: String,
+    /// A reference that names the image, for removal.
+    pub reference: String,
+    /// The labels recorded on the image.
+    pub labels: BTreeMap<String, String>,
+}
+
+/// One image build: a context, a Containerfile, the names to tag the result
+/// with, and the labels to record on it.
+pub struct BuildRequest {
+    /// The build context.
+    pub context: PathBuf,
+    /// The Containerfile, inside the context or not.
+    pub containerfile: PathBuf,
+    /// The image names to tag the built image with.
+    pub tags: Vec<String>,
+    /// Labels to put on the image, for Maintenance to find it by.
+    pub labels: BTreeMap<String, String>,
+    /// Whether the runtime may reuse its layer cache. Without it every step
+    /// reruns.
+    pub cache: bool,
+    /// Additional explicit build-egress hosts; independent of agent egress.
+    pub allow: Vec<String>,
+    /// One managed-build argument; absent for caller builds.
+    pub build_arg: Option<(String, String)>,
 }

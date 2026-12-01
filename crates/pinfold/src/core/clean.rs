@@ -8,9 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nix::fcntl::Flock;
 
-use crate::core::image::{ImageInfo, service};
+use crate::core::image::{self, ImageInfo};
 use crate::core::runtime::sockets::Sockets;
-use crate::core::runtime::{BoxInfo, Runtime, runtime, unreachable};
+use crate::core::runtime::{BoxInfo, Runtime};
 use crate::core::{artifacts, ownership, runs};
 use crate::dirs;
 
@@ -53,27 +53,15 @@ fn maintain_due() -> io::Result<()> {
     fs::create_dir_all(&state)?;
     fs::write(&stamp, [])?;
     // Every step is attempted; a failure is reported and the rest continue.
-    // One box list serves the boxes step; retention lists the boxes again
-    // after pruning, so a box started meanwhile or a dead box a failed
-    // prune left behind still pins its image.
+    // A dead box's claim stays until `clean`, `box prune` or `box down`
+    // retires it, and pins its image meanwhile.
     report(
         "artifacts",
         artifacts::unpinned_versions().and_then(remove_paths),
     );
     report("runs", runs::retired().and_then(remove_paths));
-    let runtime = runtime();
-    match boxes(runtime) {
-        // The command's own runtime call, if it makes one, reports it.
-        Err(error) if unreachable(&error) => return Ok(()),
-        listed => report(
-            "boxes",
-            listed.map(|boxes| {
-                prune_boxes(runtime, &boxes);
-            }),
-        ),
-    }
     report("images", keep_two_images(None));
-    report("sockets", prune_leftover_states(runtime));
+    report("sockets", sweep_sockets());
     Ok(())
 }
 
@@ -109,22 +97,12 @@ pub struct Boxes {
     pub running: Vec<(String, Option<u64>)>,
 }
 
-/// Whether `box_` is pinfold's: it carries the owner label. Another
-/// container may carry other `dev.pinfold.` labels, since a runtime copies
-/// an image's labels onto a container a user starts from it.
-pub fn pinfold_box(box_: &BoxInfo) -> bool {
-    box_.labels.contains_key(OWNER_LABEL)
-}
-
 /// Read the runtime's box list once.
 pub fn boxes(runtime: &dyn Runtime) -> io::Result<Boxes> {
     let mut dead = Vec::new();
     let mut live_projects = BTreeSet::new();
     let mut running = Vec::new();
     for box_ in runtime.list()? {
-        if !pinfold_box(&box_) {
-            continue;
-        }
         if box_.running {
             running.push((box_.id.clone(), box_.memory_limit));
         }
@@ -189,26 +167,18 @@ pub fn remove_orphan(
 ) -> io::Result<bool> {
     let mut removed = false;
     if let Some(current) = runtime.inspect(name)? {
-        if !pinfold_box(&current)
-            || current
-                .labels
-                .get(ownership::GENERATION_LABEL)
-                .map(String::as_str)
-                != generation
+        if current
+            .labels
+            .get(ownership::GENERATION_LABEL)
+            .map(String::as_str)
+            != generation
         {
             return Ok(false);
         }
-        runtime.down(name)?;
         removed = true;
     }
     if let Some(record) = ownership::record(name)? {
         if Some(record.generation.as_str()) == generation {
-            // Apple's `/tmp` volume outlives a removal that failed after
-            // the box went, which kept the record; finish it first.
-            #[cfg(not(target_os = "linux"))]
-            if !removed {
-                runtime.down(name)?;
-            }
             ownership::remove_record(name, &record.generation)?;
         }
     } else {
@@ -264,46 +234,42 @@ pub fn leftover_socket_dirs() -> io::Result<Vec<PathBuf>> {
         .collect())
 }
 
-pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
-    let mut corrupt = false;
+/// Retire every dead claim no VM holds, then sweep leftover sockets.
+pub fn prune_leftover_states() -> io::Result<()> {
     for result in ownership::record_results()? {
         let record = match result {
             Ok(record) => record,
             Err(error) => {
-                corrupt = true;
                 eprintln!("pinfold: prune: {error}");
                 continue;
             }
         };
         let result = (|| {
-            let Some(_lock) = ownership::try_name_lock(&record.name)? else {
+            let Some(lock) = ownership::try_name_lock(&record.name)? else {
                 return Ok(());
             };
-            #[cfg(target_os = "linux")]
+            // A claim replaced since inventory is never pruned by it.
+            if ownership::record(&record.name)?
+                .is_none_or(|current| current.generation != record.generation)
             {
-                // Linux inventory depends on every record. Check this claim
-                // directly so an unrelated corrupt record cannot block it.
-                if ownership::record(&record.name)?
-                    .is_none_or(|current| current.generation != record.generation)
-                {
-                    return Ok(());
-                }
-                runtime.down(&record.name)?;
-                ownership::remove_record(&record.name, &record.generation)
+                return Ok(());
             }
-            #[cfg(not(target_os = "linux"))]
-            remove_orphan(runtime, &record.name, Some(&record.generation), &_lock).map(|_| ())
+            // A build job's claim, from any cache root, is recovered as the
+            // build cache's is.
+            if !record.images.is_empty() {
+                return crate::core::image::preparation::retire_orphan_job(&record.name, &lock);
+            }
+            ownership::remove_record(&record.name, &record.generation)
         })();
         if let Err(error) = result {
             eprintln!("pinfold: prune {:?}: {error}", record.name);
         }
     }
-    if corrupt {
-        eprintln!(
-            "pinfold: socket cleanup: recordless sweep skipped because an ownership record is unreadable"
-        );
-        return Ok(());
-    }
+    sweep_sockets()
+}
+
+/// Remove generation socket directories no claim names.
+fn sweep_sockets() -> io::Result<()> {
     let protected = match ownership::records() {
         Ok(records) => records
             .into_iter()
@@ -321,10 +287,6 @@ pub fn prune_leftover_states(runtime: &dyn Runtime) -> io::Result<()> {
             if ownership::records()?
                 .iter()
                 .any(|record| record.generation == generation)
-                || runtime
-                    .list()?
-                    .iter()
-                    .any(|box_| box_.labels.get(ownership::GENERATION_LABEL) == Some(&generation))
             {
                 return Ok(());
             }
@@ -376,8 +338,8 @@ pub fn path_bytes(path: &Path) -> u64 {
 /// retention's one in-use rule. A failing source is reported and the rest
 /// continue.
 pub fn keep_two_images(only: Option<(Option<&str>, &str)>) -> io::Result<()> {
-    let images = service::list_images()?;
-    let in_use = in_use_images(runtime())?;
+    let images = image::list_images()?;
+    let in_use = in_use_images()?;
     let mut references = reference_counts(&images);
     let mut sources: BTreeSet<(Option<&'static str>, String)> = BTreeSet::new();
     for image in &images {
@@ -402,24 +364,21 @@ pub fn keep_two_images(only: Option<(Option<&str>, &str)>) -> io::Result<()> {
     Ok(())
 }
 
-/// The ids of the images every listed box runs: the one in-use rule
-/// [`keep_two_images`] and [`remove_images`] share. Dead or alive, every
-/// listed box counts.
-fn in_use_images(runtime: &dyn Runtime) -> io::Result<BTreeSet<String>> {
-    let records = ownership::records()?;
-    let mut ids: BTreeSet<String> = runtime
-        .list()?
+/// The ids of the images every claimed box runs, and every image a start
+/// leases: the one in-use rule [`keep_two_images`] and [`remove_images`]
+/// share. Dead or alive, every claim counts.
+fn in_use_images() -> io::Result<BTreeSet<String>> {
+    let mut ids = BTreeSet::new();
+    for record in ownership::records()?
         .into_iter()
-        .map(|box_| box_.image_id)
-        .collect();
-    for record in records.into_iter().filter(|record| !record.retiring) {
+        .filter(|record| !record.retiring)
+    {
         if let Some(described) = record.described {
             ids.insert(described.image_id);
         }
     }
-    #[cfg(target_os = "linux")]
-    for image in crate::core::image::linux::catalog::list()? {
-        if crate::core::image::linux::catalog::leased(&image.id)? {
+    for image in crate::core::image::preparation::catalog::list()? {
+        if crate::core::image::preparation::catalog::leased(&image.id)? {
             ids.insert(image.id);
         }
     }
@@ -495,7 +454,7 @@ fn keep_two_images_from(
             failures.push(format!("{reference}: in use"));
             continue;
         }
-        if let Err(error) = service::remove_image(&reference) {
+        if let Err(error) = image::remove_image(&reference) {
             // Every removal carries its reference in the runtime's error;
             // join them into the one line the caller prints.
             failures.push(error.to_string());
@@ -522,8 +481,8 @@ pub struct Removed {
 /// while a listed box uses it. Return the ids untagged and whose last tag
 /// stayed. Another name's tags on a shared image stay.
 pub fn remove_images(source: &str) -> io::Result<Removed> {
-    let listing = service::list_images()?;
-    let in_use = in_use_images(runtime())?;
+    let listing = image::list_images()?;
+    let in_use = in_use_images()?;
     // Every reference the store lists, so an image's last tag counts
     // another name's and another source's, not only this source's. Two
     // builds of unchanged inputs share one image, and two names one by tag.
@@ -536,7 +495,7 @@ pub fn remove_images(source: &str) -> io::Result<Removed> {
             kept.insert(image.id.clone());
             continue;
         }
-        service::remove_image(&image.reference)?;
+        image::remove_image(&image.reference)?;
         *count -= 1;
         untagged.insert(image.id.clone());
     }

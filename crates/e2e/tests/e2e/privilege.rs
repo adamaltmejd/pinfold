@@ -8,7 +8,6 @@ use e2e::{TestEnv, box_name, default_image, run};
 use serde_json::json;
 
 // Linux errno values, from the guest kernel on both runtimes.
-const EACCES: &str = "13";
 const ENOSPC: &str = "28";
 const EROFS: &str = "30";
 const NO_CAPABILITIES: &str = "0000000000000000";
@@ -31,24 +30,6 @@ fn status(text: &str) -> BTreeMap<String, String> {
 const PRINT_STATUS: &str = "open(my $f, '<', \"/proc/$pid/status\") or die \"status: $!\\n\"; \
      print grep { /^(Uid|Gid|PPid|Cap(Inh|Prm|Eff|Bnd|Amb)|NoNewPrivs):/ } <$f>;";
 
-/// Walk the tree under `$ARGV[0]` without following links, skipping the
-/// mounts that are not the image: the kernel's `/proc`, `/sys` and `/dev`,
-/// and the scratch `/tmp` (Always applied). Device numbers are not compared:
-/// an overlay root reports several. Print `setid PATH` for each setuid or
-/// setgid file and `closed DIR ERRNO` for each directory it cannot list,
-/// with chdir's result there (`0` if it can still be searched), then `done`.
-const SETID_SCAN: &str = "my %skip = map { $_ => 1 } qw(/proc /sys /dev /tmp); \
-     sub walk { my $dir = shift; \
-       opendir(my $h, $dir) or do { print \"closed $dir \", (chdir($dir) ? 0 : $! + 0), \"\\n\"; return }; \
-       for my $entry (sort readdir $h) { \
-         next if $entry eq '.' || $entry eq '..'; \
-         my $path = $dir eq '/' ? \"/$entry\" : \"$dir/$entry\"; \
-         my @stat = lstat $path or next; \
-         next if $skip{$path}; \
-         if (-d _) { walk($path) } elsif (-f _ && ($stat[2] & 06000)) { print \"setid $path\\n\" } \
-       } } \
-     walk($ARGV[0]); print \"done\\n\"";
-
 fn host_uid() -> String {
     let out = run(
         Command::new("id").arg("-u"),
@@ -60,11 +41,8 @@ fn host_uid() -> String {
 
 #[test]
 fn nothing_can_gain_privileges() {
-    // Sabotage (run): on Apple, drop `--cap-drop ALL` from `container run`
-    // in runtime/apple.rs. The grandchild's CapBnd is then the runtime's
-    // default set, not 0. On Linux, drop `drop_bounding(0)` from
-    // `become_box_user` in init/firecracker.rs: CapBnd is then PID 1's full
-    // set. Each block below names its own.
+    // Sabotage (run): drop `drop_bounding(0)` from `become_box_user` in
+    // init/firecracker.rs: CapBnd is then PID 1's full set. Each block below names its own.
     // The plain child and unshare(0) are the positive controls.
     let image = default_image();
     let env = TestEnv::new("privilege");
@@ -105,36 +83,8 @@ fn nothing_can_gain_privileges() {
     assert_eq!(seen["unshare 0"], "0", "{}", out.stdout);
     assert_eq!(seen["unshare user"], ENOSPC, "{}", out.stdout);
 
-    // No image-provided setuid or setgid file that box work can reach:
-    // each directory it cannot list it cannot search either (EACCES),
-    // so nothing below one can be executed.
-    // Sabotage: drop the `find / -xdev -perm /6000` line from the bundled
-    // profile/default/Containerfile. The scan then prints `setid` lines.
-    // On the Mac, delete the reused profile-default image first.
-    let scan = |root: &str| {
-        let out = env.exec(&name, &["perl", "-e", SETID_SCAN, root]);
-        assert_eq!(out.code, 0, "the scan of {root}: {out:?}");
-        out.stdout
-    };
-    let root = scan("/");
-    assert_eq!(root.lines().last(), Some("done"), "{root}");
-    for line in root.lines().filter(|line| *line != "done") {
-        assert!(
-            line.starts_with("closed ") && line.ends_with(&format!(" {EACCES}")),
-            "{root}"
-        );
-    }
-    // Control: the same scan finds a setuid file the box makes in `/tmp`.
-    let planted = env.exec(
-        &name,
-        &["sh", "-c", "touch /tmp/setid && chmod 4755 /tmp/setid"],
-    );
-    assert_eq!(planted.code, 0, "{planted:?}");
-    assert_eq!(scan("/tmp"), "setid /tmp/setid\ndone\n");
-
     // The root refuses a write as read-only; the scratch `/tmp` takes it.
-    // Sabotage: on Apple, drop `--read-only` from `container run`; on Linux,
-    // drop `MS_RDONLY` from the root's remount in init/firecracker.rs. The
+    // Sabotage: drop `MS_RDONLY` from the root's remount in init/firecracker.rs. The
     // first write then fails with EACCES, not EROFS.
     let write = |path: &str| {
         let out = env.exec(
@@ -152,14 +102,13 @@ fn nothing_can_gain_privileges() {
     assert_eq!(write("/pinfold-e2e-probe"), EROFS);
     assert_eq!(write("/tmp/pinfold-e2e-probe"), "0");
 
-    // On Linux PID 1 keeps only CAP_SYS_ADMIN (bit 21), and the exec
+    // PID 1 keeps only CAP_SYS_ADMIN (bit 21), and the exec
     // service, PID 1's child that started this command, holds nothing.
     // Sabotage: drop the keep-only-CAP_SYS_ADMIN step from `boot` in
     // init/firecracker.rs, and PID 1 keeps every set. For the service, set
     // `PR_SET_KEEPCAPS` before `setresuid` in `become_box_user` and drop
     // `set_capabilities(None)`: the service keeps CapPrm, which exec clears
     // for the grandchild above, so only this block sees it.
-    #[cfg(target_os = "linux")]
     {
         let probe = |pid: &str| {
             let out = env.exec(

@@ -21,10 +21,10 @@ use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, UnlinkatFlags, unlinkat};
 
 /// A generation directory's sockets, and those in its `v` directory.
-const SOCKETS: [&str; 2] = ["c.sock", "p.sock"];
+const SOCKETS: [&str; 1] = ["c.sock"];
 const VSOCKETS: [&str; 3] = ["v.sock", "v.sock_1000", "v.sock_3128"];
 /// A generation directory's entries.
-const ENTRIES: &[&[u8]] = &[b"generation", b"c.sock", b"p.sock", b"v"];
+const ENTRIES: &[&[u8]] = &[b"generation", b"c.sock", b"v"];
 
 #[derive(Clone)]
 pub struct Sockets {
@@ -101,7 +101,7 @@ fn check(file: &File, directory: bool) -> io::Result<()> {
 
 /// Open every component without following a link. Ancestors may be public;
 /// the final directory must be private and owned by this user.
-pub(crate) fn checked_directory(path: &Path) -> io::Result<File> {
+fn checked_directory(path: &Path) -> io::Result<File> {
     if !path.is_absolute() {
         return Err(failure("socket directory is not absolute"));
     }
@@ -251,20 +251,10 @@ impl Sockets {
         Ok(())
     }
 
-    pub fn proxy(&self) -> io::Result<PathBuf> {
-        self.validate()?;
-        #[cfg(target_os = "linux")]
-        return Ok(self.path.join("v/v.sock_3128"));
-        #[cfg(not(target_os = "linux"))]
-        return Ok(self.path.join("p.sock"));
-    }
-
+    #[cfg(target_os = "linux")]
     pub fn bind_proxy(&self) -> io::Result<std::os::unix::net::UnixListener> {
         self.validate()?;
-        #[cfg(target_os = "linux")]
-        return bind_at(&self.vsock, OsStr::new("v.sock_3128"));
-        #[cfg(not(target_os = "linux"))]
-        return bind_at(&self.directory, OsStr::new("p.sock"));
+        bind_at(&self.vsock, OsStr::new("v.sock_3128"))
     }
 
     pub fn bind_control(&self) -> io::Result<std::os::unix::net::UnixListener> {
@@ -292,13 +282,27 @@ impl Sockets {
         bind_at(&self.vsock, OsStr::new("v.sock_1000"))
     }
 
+    /// Unlink `leaf` in the `v` directory, so the next VMM in this
+    /// generation can bind it, or so nothing can reach it.
+    #[cfg(target_os = "linux")]
+    pub fn remove_vsock(&self, leaf: &str) -> io::Result<()> {
+        self.validate()?;
+        unlink_at(&self.vsock, OsStr::new(leaf), UnlinkatFlags::NoRemoveDir)
+    }
+
     #[cfg(target_os = "linux")]
     pub fn vsock_directory(&self) -> io::Result<&File> {
         self.validate()?;
         Ok(&self.vsock)
     }
 
-    #[cfg(target_os = "linux")]
+    /// On macOS the box owner answers here for VZ (`vz::Box`).
+    #[cfg(target_os = "macos")]
+    pub fn bind_vsock(&self) -> io::Result<std::os::unix::net::UnixListener> {
+        self.validate()?;
+        bind_at(&self.vsock, OsStr::new("v.sock"))
+    }
+
     pub fn connect(
         &self,
         deadline: Instant,
@@ -584,13 +588,6 @@ fn parent_leaf(path: &Path) -> io::Result<(File, &OsStr)> {
         .file_name()
         .ok_or_else(|| failure("socket has no name"))?;
     Ok((directory, leaf))
-}
-
-#[cfg(target_os = "linux")]
-pub(crate) fn bind(path: &Path) -> io::Result<std::os::unix::net::UnixListener> {
-    check_length(path)?;
-    let (directory, leaf) = parent_leaf(path)?;
-    bind_at(&directory, leaf)
 }
 
 pub(crate) fn bind_at(

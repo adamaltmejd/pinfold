@@ -1,8 +1,6 @@
 //! Pinned host helper and infrastructure, and this build's init.
 
-#[cfg(target_os = "linux")]
 use crate::core::process::CommandGuard;
-use crate::core::process::GroupChild;
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -34,7 +32,7 @@ static CODEX_HELPER: LazyLock<Artifact> = LazyLock::new(|| {
     helper
 });
 
-/// Firecracker and the guest kernel for Linux boxes.
+/// The guest kernel, and on Linux Firecracker.
 static VMM: LazyLock<Artifact> = LazyLock::new(|| {
     toml::from_str(include_str!("../../vmm.toml")).expect("the embedded vmm.toml parses")
 });
@@ -44,9 +42,18 @@ pub fn vmm_version() -> &'static str {
     &VMM.version
 }
 
+/// This host's `os-arch`, as the infrastructure pins name it.
+const OS_ARCH: &str = if cfg!(target_os = "macos") {
+    "darwin-arm64"
+} else {
+    "linux-x64"
+};
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Builder {
+    #[serde(rename = "os-arch")]
+    os_arch: String,
     url: String,
     archive_sha256: String,
     archive_bytes: u64,
@@ -55,11 +62,21 @@ struct Builder {
     recipe_sha256: String,
 }
 
+/// This host's builder bootstrap.
 static BUILDER: LazyLock<Builder> = LazyLock::new(|| {
-    toml::from_str(include_str!("../../builder.toml")).expect("the embedded builder.toml parses")
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct PinFile {
+        builder: Vec<Builder>,
+    }
+    toml::from_str::<PinFile>(include_str!("../../builder.toml"))
+        .expect("the embedded builder.toml parses")
+        .builder
+        .into_iter()
+        .find(|builder| builder.os_arch == OS_ARCH)
+        .expect("builder.toml pins this host's os-arch")
 });
 
-#[cfg(target_os = "linux")]
 pub fn builder_identity() -> &'static str {
     &BUILDER.archive_sha256
 }
@@ -71,14 +88,13 @@ fn builder_dir() -> io::Result<PathBuf> {
 }
 
 /// Install the pinned builder from its archive cache or public download.
-#[cfg(target_os = "linux")]
 pub fn builder(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
     let version = builder_dir()?;
-    let installed = version.join("linux-x64");
+    let installed = version.join(OS_ARCH);
     let deadline = Instant::now() + DOWNLOAD_TIMEOUT;
     dirs::install_dir(&installed, |staging| {
         let archive = version.join(format!(
-            "pinfold-builder-linux-x64-{}.tar.gz",
+            "pinfold-builder-{OS_ARCH}-{}.tar.gz",
             BUILDER.archive_sha256
         ));
         let snapshot = staging.join(".archive");
@@ -290,29 +306,17 @@ impl Artifact {
                 fs::create_dir(&unpacked)?;
                 let deadline = Instant::now() + DOWNLOAD_TIMEOUT;
                 super::pipe::remaining(deadline, cancel, "artifact extraction")?;
-                let mut child = GroupChild::spawn(
-                    Command::new("tar")
-                        .arg("-xzf")
-                        .arg(&download)
-                        .arg("-C")
-                        .arg(&unpacked)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null()),
-                )?;
-                let status = loop {
-                    super::pipe::remaining(deadline, cancel, "artifact extraction")?;
-                    if child.exited()? {
-                        break child.finish()?;
-                    }
-                    super::pipe::wait_ready(
-                        None,
-                        nix::poll::PollFlags::empty(),
-                        deadline,
-                        cancel,
-                        "artifact extraction",
-                    )?;
-                };
+                let child = Command::new("tar")
+                    .arg("-xzf")
+                    .arg(&download)
+                    .arg("-C")
+                    .arg(&unpacked)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn_guarded()?;
+                let status =
+                    super::process::wait_child(child, deadline, cancel, "artifact extraction")?;
                 if !status.success() {
                     return Err(io::Error::other(format!("tar {url}: {status}")));
                 }
@@ -331,26 +335,32 @@ impl Artifact {
     }
 }
 
-/// The installed VMM: the Firecracker binary and the guest kernel.
-#[cfg(target_os = "linux")]
+/// The installed VMM: on Linux the Firecracker binary, and the guest kernel.
 pub struct Vmm {
+    #[cfg(target_os = "linux")]
     pub firecracker: PathBuf,
     pub kernel: PathBuf,
 }
 
 /// Install [`VMM`] for this host if the cache lacks it.
-#[cfg(target_os = "linux")]
 pub fn vmm(cancel: Option<&AtomicBool>) -> io::Result<Vmm> {
-    let dir = VMM.install_os_arch("linux-x64", cancel)?;
-    let (firecracker, _) = VMM
-        .version
-        .split_once('+')
-        .expect("vmm.toml's version is firecracker+kernel");
+    let dir = VMM.install_os_arch(OS_ARCH, cancel)?;
+    #[cfg(target_os = "linux")]
+    {
+        let (firecracker, _) = VMM
+            .version
+            .split_once('+')
+            .expect("vmm.toml's version is firecracker+kernel");
+        Ok(Vmm {
+            firecracker: dir
+                .join("firecracker")
+                .join(format!("firecracker-v{firecracker}-x86_64")),
+            kernel: dir.join("vmlinux"),
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
     Ok(Vmm {
-        firecracker: dir
-            .join("firecracker")
-            .join(format!("firecracker-v{firecracker}-x86_64")),
-        kernel: dir.join("vmlinux"),
+        kernel: dir.join("Image"),
     })
 }
 
@@ -362,37 +372,30 @@ const HOST_OS_ARCH: &str = if cfg!(target_os = "macos") {
     "host-linux-x64"
 };
 
+/// The `aarch64-unknown-linux-musl` init the macOS CLI embeds (build.rs).
+#[cfg(target_os = "macos")]
 const INIT: &[u8] = include_bytes!(env!("PINFOLD_INIT"));
 
-/// The init path, without extracting the embedded binary.
-///
-/// On macOS the CLI embeds the `aarch64-unknown-linux-musl` build and
-/// extracts it once per content into the artifact cache. On Linux the CLI
-/// is itself a static Linux binary and mounts its own executable.
-pub(crate) fn init_path() -> io::Result<PathBuf> {
-    if cfg!(not(target_os = "macos")) {
-        return std::env::current_exe();
-    }
-    let dir = dirs::artifacts_dir()?
+/// The directory of this build's initramfs, without writing it.
+#[cfg(target_os = "macos")]
+pub(crate) fn initramfs_dir() -> io::Result<PathBuf> {
+    Ok(dirs::artifacts_dir()?
         .join("init")
         .join(super::hex(digest::digest(&digest::SHA256, INIT).as_ref()))
-        .join("linux-arm64");
-    Ok(dir.join("pinfold"))
+        .join("initramfs"))
 }
 
-/// Prepare this build's init for attachment.
-pub fn init() -> io::Result<PathBuf> {
-    let path = init_path()?;
-    if cfg!(not(target_os = "macos")) {
-        return Ok(path);
-    }
-    let dir = path.parent().expect("init has a directory");
-    dirs::install_dir(dir, |staging| {
-        let path = staging.join("pinfold");
-        fs::write(&path, INIT)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+/// This build's init as `/init` in a newc cpio initramfs, written once per
+/// content into the artifact cache. Every macOS VM boots from it.
+#[cfg(target_os = "macos")]
+pub fn initramfs() -> io::Result<PathBuf> {
+    let dir = initramfs_dir()?;
+    dirs::install_dir(&dir, |staging| {
+        let mut cpio = Vec::with_capacity(INIT.len() + 4096);
+        super::runtime::vz::initramfs::write(&mut cpio, INIT)?;
+        fs::write(staging.join("initramfs.cpio"), cpio)
     })?;
-    Ok(dir.join("pinfold"))
+    Ok(dir.join("initramfs.cpio"))
 }
 
 /// One pin's cache state, as `doctor` and `artifacts` report it. Nothing
@@ -419,7 +422,7 @@ struct PinAsset {
     bytes: Option<u64>,
 }
 
-/// The host helper and, on Linux x64, infrastructure cache state. Never downloads.
+/// The host helper and infrastructure cache state. Never downloads.
 pub fn pins() -> io::Result<Vec<Pin>> {
     let pin = |artifact: &'static Artifact,
                os_arch: &str,
@@ -446,28 +449,26 @@ pub fn pins() -> io::Result<Vec<Pin>> {
     let mut pins = vec![pin(&CODEX_HELPER, HOST_OS_ARCH, |dir| {
         dir.join("codex-app-server")
     })?];
-    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        pins.push(pin(&VMM, "linux-x64", |dir| dir)?);
-        let path = builder_dir()?.join("linux-x64");
-        pins.push(Pin {
-            name: "builder",
-            version: &BUILDER.archive_sha256,
-            cached: dirs::installed(&path)?
-                && builder_root(
-                    &path.join("root.ext4"),
-                    Instant::now() + DOWNLOAD_TIMEOUT,
-                    None,
-                )
-                .is_ok(),
-            path,
-            assets: vec![PinAsset {
-                url: &BUILDER.url,
-                sha256: &BUILDER.archive_sha256,
-                bytes: Some(BUILDER.archive_bytes),
-            }],
-            recipe_sha256: Some(&BUILDER.recipe_sha256),
-        });
-    }
+    pins.push(pin(&VMM, OS_ARCH, |dir| dir)?);
+    let path = builder_dir()?.join(OS_ARCH);
+    pins.push(Pin {
+        name: "builder",
+        version: &BUILDER.archive_sha256,
+        cached: dirs::installed(&path)?
+            && builder_root(
+                &path.join("root.ext4"),
+                Instant::now() + DOWNLOAD_TIMEOUT,
+                None,
+            )
+            .is_ok(),
+        path,
+        assets: vec![PinAsset {
+            url: &BUILDER.url,
+            sha256: &BUILDER.archive_sha256,
+            bytes: Some(BUILDER.archive_bytes),
+        }],
+        recipe_sha256: Some(&BUILDER.recipe_sha256),
+    });
     Ok(pins)
 }
 

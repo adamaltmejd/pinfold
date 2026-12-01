@@ -1,46 +1,46 @@
 //! A finite build transaction. The VMM sees only its fixed role's disks.
 
-use crate::core::process::CommandGuard;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::core::process::Listener as UnixListener;
-use nix::fcntl::{Flock, OFlag};
-use nix::sys::stat::Mode;
+use nix::dir::{Dir, Type};
+use nix::fcntl::{AtFlags, Flock, OFlag};
+use nix::sys::stat::{Mode, SFlag, fstatat};
 use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{SignalKind, signal};
 
 use super::catalog::{self, Verified};
+use super::vmm;
 use super::{LOCAL_BASE_BYTES, OCI_BYTES};
 use crate::core::image::BuildRequest;
 use crate::core::ownership::{self, Claim};
 use crate::core::pipe::check_cancel;
-use crate::core::plan::{Egress, Plan};
+use crate::core::plan::Egress;
 use crate::core::runtime::exec_transport::put;
-use crate::core::runtime::firecracker::{jail, vm};
 use crate::core::{artifacts, clean, pipe, proxy, runs, sha256_hex};
 use crate::formatting::terminal_text;
 use crate::init::exec_wire::{FAILED, write_frame};
-use crate::init::firecracker::{BOOT, BOOT_PORT, READY};
+use crate::init::{BOOT, READY};
 
-const CACHE_BYTES: u64 = 8 << 30;
+const CACHE_BYTES: u64 = 24 << 30;
 /// The build phase's work disk, in the cache directory.
 const CACHE_DISK: &str = "cache.ext4";
 /// The conversion's work disk, in the job's state directory.
 const CONVERTER_DISK: &str = "converter.ext4";
-const WORK_BYTES: u64 = 7 << 30;
-const JOB_TIME: Duration = Duration::from_secs(300);
+/// A job's input disk and selected-bases staging, in its phase directory.
+const INPUT_DISK: &str = "input.ext4";
+const STAGING_DISK: &str = "selected.staging.ext4";
+const WORK_BYTES: u64 = 24 << 30;
+pub(super) const JOB_TIME: Duration = Duration::from_secs(300);
 const INPUT_BYTES: u64 = 512 << 20;
 // Context and selected bases have independent limits. Each charged entry
 // costs at least 4 KiB; include the uncharged tree roots before overhead.
@@ -95,9 +95,7 @@ struct Job<'a> {
 }
 
 struct Prepared {
-    root: PathBuf,
-    vmm: artifacts::Vmm,
-    init: PathBuf,
+    boot: vmm::Boot,
     cache_disk: PathBuf,
     input: PathBuf,
     dirty: PathBuf,
@@ -180,7 +178,7 @@ impl Inputs {
     }
 }
 
-struct InputBudget {
+pub(super) struct InputBudget {
     bytes: u64,
     limit: u64,
 }
@@ -211,11 +209,17 @@ impl InputBudget {
     }
 }
 
-/// The images a build job's VMM may write, from the job's state directory:
-/// its claim's liveness (`firecracker::vmm_alive`).
-pub(crate) fn work_images(state: &Path) -> [PathBuf; 2] {
-    let cache = state.parent().unwrap_or(state);
-    [cache.join(CACHE_DISK), state.join(CONVERTER_DISK)]
+/// Every image a job's VMs may write, the macOS formatter's targets
+/// included. The claim records them before any VM starts, so its liveness
+/// covers them (`runtime::vm_alive`).
+fn job_images(state: &Path) -> Vec<PathBuf> {
+    vec![
+        state.parent().unwrap_or(state).join(CACHE_DISK),
+        state.join(CONVERTER_DISK),
+        state.join("build").join(INPUT_DISK),
+        state.join("build").join(STAGING_DISK),
+        state.join("convert").join(INPUT_DISK),
+    ]
 }
 
 pub fn build(request: BuildRequest) -> io::Result<Result<(), String>> {
@@ -230,27 +234,23 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let cancel = Arc::new(AtomicBool::new(false));
-    let name = super::cache_name()?;
+    let (name, cache) = super::cache()?;
     let mut claim = tokio::select! {
         result = Claim::take(&name) => result?,
         _ = interrupt.recv() => return Err(io::ErrorKind::Interrupted.into()),
         _ = terminate.recv() => return Err(io::ErrorKind::Interrupted.into()),
     }
     .ok_or_else(|| io::Error::other("builder-in-use: another build owns the cache"))?;
-    claim.retire_previous()?;
-    cleanup_abandoned_socket_dirs(&claim)?;
-    let state = super::cache_dir()?.join("job");
-    let restoring = {
-        let state = state.clone();
-        tokio::task::spawn_blocking(move || writable_snapshot(&state))
-    };
-    tokio::pin!(restoring);
-    tokio::select! {
-        result = &mut restoring => result.map_err(io::Error::other)??,
-        _ = interrupt.recv() => { let _ = restoring.await; return Err(io::ErrorKind::Interrupted.into()); },
-        _ = terminate.recv() => { let _ = restoring.await; return Err(io::ErrorKind::Interrupted.into()); },
+    let state = cache.join("job");
+    // A dead build's claim stays until `clean` or `box prune` retires it.
+    if ownership::record(&name)?.is_some() {
+        return Err(io::Error::other(
+            "builder-in-use: an earlier build ended uncleanly; `pinfold box prune` or `pinfold clean` resolves it",
+        ));
     }
-    claim.prepare(&state, false)?;
+    claim.prepare(&state, false, job_images(&state))?;
+    // Only a confirmed cleanup removes the record: a VM may hold its images.
+    claim.starting();
     let mut proxy = None;
     let result = {
         let work = run_transaction(
@@ -274,12 +274,13 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
         }
     };
     // Proxy workers end before retirement can authorize resource deletion.
-    let stopped_proxy = proxy.as_mut().map_or(Ok(()), proxy::Server::stop);
+    let stopped_proxy = proxy.as_mut().map_or(Ok(()), |(server, _)| server.stop());
     // A wait error is not proof of death. Recheck the VMM's image locks
-    // before deleting state.
+    // before deleting state: a VM still holding them keeps the claim.
     let cleanup = async {
         stopped_proxy?;
-        claim.retire_previous()?;
+        crate::core::runtime::wait_released(&name)?;
+        claim.retire()?;
         let writable = tokio::task::spawn_blocking(move || {
             writable_snapshot(&state)?;
             crate::core::absent_ok(fs::remove_dir_all(&state))
@@ -287,9 +288,8 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
         .await
         .map_err(io::Error::other)
         .and_then(|result| result);
-        let sockets = cleanup_generation_sockets(&claim);
-        let cleanup = claim.finish(writable.is_ok() && sockets.is_ok()).await;
-        writable.and(sockets).and(cleanup)
+        let cleanup = claim.finish(writable.is_ok()).await;
+        writable.and(cleanup)
     }
     .await;
     if let Err(error) = cleanup {
@@ -313,7 +313,7 @@ async fn run_transaction(
     state: PathBuf,
     cancel: Arc<AtomicBool>,
     claim: &mut Claim,
-    proxy: &mut Option<proxy::Server>,
+    proxy: &mut Option<(proxy::Server, vmm::Proxy)>,
 ) -> io::Result<Option<String>> {
     let preparing = {
         let state = state.clone();
@@ -328,7 +328,6 @@ async fn run_transaction(
     check_cancel(&cancel)?;
     let generation = claim.generation().to_string();
     runs::create(&generation)?;
-    let vsock = socket_dir(&generation, true)?;
     let mut hosts: Vec<String> = BUILD_HOSTS.iter().map(|host| (*host).to_string()).collect();
     hosts.extend_from_slice(&request.allow);
     runs::write_launch(
@@ -348,10 +347,10 @@ async fn run_transaction(
             },
         }),
     )?;
-    let proxy_socket = vsock.join("v.sock_3128");
     let egress_log = runs::egress_log(&generation)?;
-    *proxy = Some(proxy::start(
-        crate::core::runtime::sockets::bind(&proxy_socket)?,
+    let (incoming, port) = vmm::proxy(claim.sockets())?;
+    let server = proxy::start(
+        incoming,
         &Egress {
             allow: hosts,
             routes: BTreeMap::new(),
@@ -360,8 +359,9 @@ async fn run_transaction(
         None,
         None,
         egress_log.clone(),
-    )?);
-    let audit = proxy.as_mut().expect("started builder proxy");
+    )?;
+    let (audit, port) = proxy.insert((server, port));
+    let port = &*port;
     eprintln!(
         "pinfold: build run {generation}; egress log {}",
         egress_log.display()
@@ -377,6 +377,7 @@ async fn run_transaction(
         &cancel,
         claim,
         audit,
+        port,
     )
     .await?;
     let mut verified = match built {
@@ -398,6 +399,9 @@ async fn run_transaction(
             include_bytes!("../../../../src/init/builder.rs").as_slice(),
             include_bytes!("../../../../src/init/firecracker.rs").as_slice(),
         ]
+        .into_iter()
+        .chain(vmm::SOURCES.iter().copied())
+        .collect::<Vec<_>>()
         .concat(),
     );
     let converting = {
@@ -431,6 +435,7 @@ async fn run_transaction(
             &cancel,
             claim,
             audit,
+            port,
         )
         .await?
         {
@@ -440,6 +445,10 @@ async fn run_transaction(
         }
     };
     check_cancel(&cancel)?;
+    // VZ's handoff refuses past the connection cap before the proxy logs it.
+    // A refusal that exhausts the log, or a proxy worker that has exited,
+    // fails the build before the commit.
+    audit.audited()?;
     let worker_cancel = cancel.clone();
     let publishing = tokio::task::spawn_blocking(move || {
         check_cancel(&worker_cancel)?;
@@ -458,23 +467,8 @@ async fn run_transaction(
 
 fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Result<Prepared> {
     check_cancel(cancel)?;
-    let root = artifacts::builder(Some(cancel))?;
-    let vmm = artifacts::vmm(Some(cancel))?;
-    let init = state.join("init.ext4");
-    let init_tree = state.join("init.tree");
-    catalog::directory(&init_tree)?;
-    fs::create_dir(init_tree.join("dev"))?;
-    fs::create_dir(init_tree.join("mnt"))?;
-    copy_file(
-        &std::env::current_exe()?,
-        &init_tree.join("pinfold"),
-        cancel,
-        &mut InputBudget::default(),
-    )?;
-    fs::set_permissions(init_tree.join("pinfold"), fs::Permissions::from_mode(0o755))?;
-    input_disk(&init_tree, &init, cancel)?;
-    fs::remove_dir_all(init_tree)?;
-    let cache = super::cache_dir()?;
+    let boot = vmm::Boot::prepare(state, cancel)?;
+    let cache = state.parent().expect("the job is in the cache");
     let cache_disk = cache.join(CACHE_DISK);
     let dirty = cache.join("unclean");
     if dirty.exists() {
@@ -482,7 +476,7 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
     }
     mark_unclean(&dirty)?;
     if !cache_disk.exists() {
-        empty_disk(&cache_disk, CACHE_BYTES, cancel)?;
+        vmm::empty_disk(&cache_disk, CACHE_BYTES, cancel)?;
     }
     let bases = catalog::base_metadata(cancel)?;
     let input = state.join("input");
@@ -501,6 +495,20 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
         cancel,
         &mut budget,
     )?;
+    // BuildKit reads `<recipe>.dockerignore` beside the recipe in place of
+    // the context's `.dockerignore`, which the context copy carries.
+    let mut ignore = request.containerfile.clone().into_os_string();
+    ignore.push(".dockerignore");
+    match fs::canonicalize(&ignore) {
+        Ok(ignore) => copy_file(
+            &ignore,
+            &input.join("recipe/Dockerfile.dockerignore"),
+            cancel,
+            &mut budget,
+        )?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
     let context_bytes = budget.bytes;
     // A managed build's CLI resolved its base profile image before this
     // snapshot. Keep that identity even if another publisher has since
@@ -586,9 +594,7 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
     )?;
     check_cancel(cancel)?;
     Ok(Prepared {
-        root,
-        vmm,
-        init,
+        boot,
         cache_disk,
         input,
         dirty,
@@ -734,7 +740,7 @@ fn prepare_conversion(verified: &Verified, state: &Path, cancel: &AtomicBool) ->
     budget.charge(4096)?;
     fs::write(
         input.join("recipe/Dockerfile"),
-        b"FROM --platform=linux/amd64 prepared\n",
+        format!("FROM --platform=linux/{} prepared\n", catalog::ARCHITECTURE),
     )?;
     write_job(
         &input,
@@ -752,7 +758,7 @@ fn prepare_conversion(verified: &Verified, state: &Path, cancel: &AtomicBool) ->
         &mut budget,
     )?;
     source_policy(&input, "docker-image://*", &BTreeMap::new(), &mut budget)?;
-    empty_disk(&state.join(CONVERTER_DISK), WORK_BYTES, cancel)
+    vmm::empty_disk(&state.join(CONVERTER_DISK), WORK_BYTES, cancel)
 }
 
 fn conversion_base(
@@ -827,11 +833,11 @@ async fn run_job(
     cancel: &Arc<AtomicBool>,
     claim: &mut Claim,
     audit: &mut proxy::Server,
+    port: &vmm::Proxy,
 ) -> io::Result<Received> {
     check_cancel(cancel)?;
     catalog::directory(state)?;
-    let vsock = socket_dir(claim.generation(), phase.egress())?;
-    let disk = state.join("input.ext4");
+    let disk = state.join(INPUT_DISK);
     let selected_disk = state.join("selected.ext4");
     let formatting = {
         let input = input.to_path_buf();
@@ -839,7 +845,7 @@ async fn run_job(
         let selected_disk = selected_disk.clone();
         let cancel = cancel.clone();
         tokio::task::spawn_blocking(move || {
-            input_disk(&input, &disk, &cancel)?;
+            vmm::input_disk(&input, &disk, &cancel)?;
             if phase.egress() {
                 let file = catalog::new_file(&selected_disk)?;
                 file.set_len(SELECTED_BYTES)?;
@@ -851,66 +857,35 @@ async fn run_job(
     };
     let handoff = watch_worker(formatting, cancel, claim, Some(&mut audit.failure)).await?;
     check_cancel(cancel)?;
-    // These endpoints belong only to the current claimed finite job.
-    for name in ["v.sock".to_string(), format!("v.sock_{BOOT_PORT}")] {
-        crate::core::absent_ok(fs::remove_file(vsock.join(name)))?;
-    }
-    let vsock_directory = crate::core::runtime::sockets::checked_directory(&vsock)?;
-    let listener = crate::core::runtime::sockets::bind_at(
-        &vsock_directory,
-        OsStr::new(&format!("v.sock_{BOOT_PORT}")),
-    )?;
-    listener.set_nonblocking(true)?;
-    let listener = UnixListener::from_std(listener)?;
     let mut drives = vec![(work.to_path_buf(), true), (disk, false)];
     if handoff.is_some() {
         drives.push((selected_disk.clone(), false));
     }
-    let plan = Plan {
-        cpus: Some(2.0),
-        memory: Some("2560M".into()),
-        ..Plan::default()
-    };
-    let mut config = vm::config(&plan, &drives);
-    config["boot-source"]["boot_args"] =
-        "console=ttyS0 reboot=k panic=1 pci=off init=/pinfold -- init builder".into();
-    let config_path = state.join("config.json");
-    fs::write(&config_path, config.to_string())?;
-    let jail_root = state.join("jail");
-    catalog::directory(&jail_root)?;
-    let mut child = jail::spawn(&jail::Jail {
-        root: &jail_root,
-        firecracker: &prepared.vmm.firecracker,
-        kernel: &prepared.vmm.kernel,
-        root_disk: &prepared.root,
-        init_disk: &prepared.init,
-        disks: &drives,
-        vsock: &vsock_directory,
-        config: &config_path,
-    })?;
+    let mut vm = vmm::Vm::start(
+        &prepared.boot,
+        state,
+        claim.sockets(),
+        phase.egress().then_some(port),
+        &drives,
+    )?;
     let deadline = Instant::now() + JOB_TIME;
-    // All fallible work after spawn is inside this future. Every result flows
-    // through kill/wait below before the caller can release ownership.
+    // All fallible work after start is inside this future. Every result flows
+    // through the VM's stop below before the caller can release ownership.
     let received = async {
-        let accepted = tokio::select! {
-            accepted = listener.accept() => accepted.map(|(stream,_)|stream),
+        let stream = tokio::select! {
+            stream = vm.boot() => stream,
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => Err(io::Error::other("resource: builder job deadline")),
-            status = child.wait() => Err(io::Error::other(match status {
-                Ok(code) => format!("builder exited before handshake: exit code {code}"),
-                Err(error) => format!("builder exited before handshake: {error}"),
-            })),
             _ = cancelled(cancel) => Err(io::ErrorKind::Interrupted.into()),
             _ = claim.stop_requested() => { cancel.store(true, Ordering::Release); Err(io::ErrorKind::Interrupted.into()) },
             _ = &mut audit.failure => { cancel.store(true, Ordering::Release); Err(io::Error::other("audit-log: builder audit failed")) },
         }?;
-        drop(listener);
-        let stream = accepted.into_std()?;
         stream.set_nonblocking(true)?;
+        let end = vm.ender();
         let cancellation = cancel.clone();
         let expected = expected.clone();
         let destination = output_path.to_path_buf();
         let selected = state.join("selected");
-        let staging = state.join("selected.staging.ext4");
+        let staging = state.join(STAGING_DISK);
         let inputs = prepared.inputs.clone();
         let input_bytes = prepared.input_bytes;
         let cache = prepared.cache;
@@ -918,14 +893,15 @@ async fn run_job(
             let mut reader = JobReader { stream, deadline, cancel: cancellation };
             let mut request = vec![0; 8];
             request.push(u8::from(phase.egress()));
-            put(&mut request, b"vdb");
+            put(&mut request, vmm::ROOT.as_bytes());
             put(&mut request, b""); // A build keeps a tmpfs /tmp.
+            let [work_device, input_device, selected_device] = vmm::ATTACHMENTS.map(str::as_bytes);
             let mut attachments = vec![
-                (b"vdc".as_slice(), b"/work".as_slice(), true),
-                (b"vdd".as_slice(), b"/input".as_slice(), false),
+                (work_device, b"/work".as_slice(), true),
+                (input_device, b"/input".as_slice(), false),
             ];
             if phase.egress() {
-                attachments.push((b"vde", b"/selected", false));
+                attachments.push((selected_device, b"/selected", false));
             }
             request.extend((attachments.len() as u32).to_be_bytes());
             for (device, path, writable) in attachments {
@@ -933,6 +909,7 @@ async fn run_job(
                 request.push(u8::from(writable));
                 request.push(0); // Builder attachments are never new managed disks.
                 request.push(0); // Builder mounts are not deferred.
+                request.push(0); // Each is a block device.
             }
             request.extend(0u32.to_be_bytes());
             request.extend(0u32.to_be_bytes());
@@ -961,7 +938,7 @@ async fn run_job(
                     let resolutions = catalog::discovery(&payload)?;
                     let mut inputs = inputs.lock().map_err(|_| io::Error::other("builder inputs poisoned"))?;
                     select_bases(&mut inputs, &selected, input_bytes, resolutions, &expected, cache, &reader.cancel)?;
-                    input_disk(&selected, &staging, &reader.cancel)?;
+                    vmm::input_disk(&selected, &staging, &reader.cancel)?;
                     populate(handoff.take().ok_or_else(|| io::Error::other("image-output: missing input slot"))?,
                         &staging, &selected_disk, deadline, &reader.cancel)?;
                     write_frame(&mut reader, b'G', &[])?;
@@ -973,7 +950,7 @@ async fn run_job(
                     let detail = terminal_text(&detail);
                     // A bare F still reports its bounded diagnostic, but proves
                     // nothing about the writable cache's shutdown.
-                    catalog::receive_failure_end(&mut reader)
+                    catalog::receive_failure_end(&mut reader, &end)
                         .map_err(|_| io::Error::other(detail.clone()))?;
                     return Ok(Received::Failed(detail));
                 },
@@ -981,32 +958,43 @@ async fn run_job(
                 }
             }
             match phase {
-                Phase::Build => catalog::receive(&mut reader, &destination, &expected).map(Received::Oci),
-                Phase::Convert => catalog::receive_root(&mut reader, &destination).map(|(sha,size)| Received::Root(sha,size)),
+                Phase::Build => catalog::receive(&mut reader, &destination, &expected, &end).map(Received::Oci),
+                Phase::Convert => catalog::receive_root(&mut reader, &destination, &end).map(|(sha,size)| Received::Root(sha,size)),
             }
         });
         tokio::pin!(reader);
         tokio::select! {
             result = &mut reader => result.map_err(io::Error::other)?,
+            // A FAILED's detail says more than the failure; the reader's
+            // own cancellation (`JobReader::error`) says less.
+            failure = vm.failed() => {
+                cancel.store(true, Ordering::Release);
+                match reader.await {
+                    Ok(Err(error)) if error.kind() != io::ErrorKind::ConnectionAborted => Err(error),
+                    _ => Err(failure),
+                }
+            },
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
-                cancel.store(true, Ordering::Release); let _ = reader.await;
+                cancel.store(true, Ordering::Release);
+                let _ = reader.await;
                 Err(io::Error::other("resource: builder job deadline"))
             },
             _ = claim.stop_requested() => {
-                cancel.store(true, Ordering::Release); let _ = reader.await;
+                cancel.store(true, Ordering::Release);
+                let _ = reader.await;
                 Err(io::ErrorKind::Interrupted.into())
             },
             _ = &mut audit.failure => {
-                cancel.store(true, Ordering::Release); let _ = reader.await;
+                cancel.store(true, Ordering::Release);
+                let _ = reader.await;
                 Err(io::Error::other("audit-log: builder audit failed"))
             },
         }
     }.await;
-    let killed = child.kill();
-    let reaped = child.wait().await;
-    killed?;
-    reaped?;
-    let received = received?;
+    // The job's own error says more than the VM's; the VM's still fails an
+    // otherwise complete job.
+    let stopped = vm.stop().await;
+    let received = received.and_then(|received| stopped.map(|()| received))?;
     if phase.egress() && matches!(&received, Received::Oci(_) | Received::Failed(_)) {
         clean_cache(prepared, cancel, claim, audit).await?;
     }
@@ -1036,31 +1024,11 @@ async fn clean_cache(
         fs::remove_file(&dirty)?;
         File::open(dirty.parent().expect("cache marker has a parent"))?.sync_all()
     });
-    let result = watch_worker(cleaning, cancel, claim, Some(&mut audit.failure))
+    // The marker goes only after the VM's stop and the cache's sync, so a
+    // failure here leaves a clean cache or its marker; neither needs undoing.
+    watch_worker(cleaning, cancel, claim, Some(&mut audit.failure))
         .await
-        .and_then(|()| check_cancel(cancel));
-    if let Err(error) = result {
-        audit.stop()?;
-        claim.retire_previous()?;
-        // The watcher joined the cleaner. Try restoring the marker or retiring
-        // the cache. A removed marker already followed guest shutdown and host
-        // sync, so two recovery errors cannot expose an active cache writer.
-        let dirty = prepared.dirty.clone();
-        let cache_disk = prepared.cache_disk.clone();
-        tokio::task::spawn_blocking(move || {
-            mark_unclean(&dirty).or_else(|marker_error| {
-                crate::core::absent_ok(fs::remove_file(cache_disk))?;
-                File::open(dirty.parent().expect("cache marker has a parent"))?.sync_all()?;
-                Err(marker_error)
-            })
-        })
-        .await
-        .map_err(io::Error::other)??;
-        return Err(error);
-    }
-    // This watched transition is complete. A later stop need not dirty a
-    // cache that no subsequent job has attached writable.
-    Ok(())
+        .and_then(|()| check_cancel(cancel))
 }
 
 async fn cancelled(cancel: &AtomicBool) {
@@ -1162,117 +1130,6 @@ impl Write for JobReader {
     }
 }
 
-fn socket_prefix() -> io::Result<String> {
-    Ok(format!(
-        "b-{}-",
-        super::cache_name()?.trim_start_matches("builder-")
-    ))
-}
-
-fn socket_path(generation: &str, build: bool) -> io::Result<PathBuf> {
-    if generation.len() != 64 || !generation.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(io::Error::other("invalid builder generation"));
-    }
-    Ok(ownership::host_dir()?.join(format!(
-        "{}{}-{}",
-        socket_prefix()?,
-        &generation[..24],
-        if build { 'b' } else { 'c' }
-    )))
-}
-
-fn socket_dir(generation: &str, build: bool) -> io::Result<PathBuf> {
-    // The cache claim checked this common namespace through open_lock.
-    // Only sockets leave the cache path; immutable OCI staging stays there.
-    let path = socket_path(generation, build)?;
-    match fs::DirBuilder::new().mode(0o700).create(&path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
-    }
-    check_socket_dir(&path)?;
-    Ok(path)
-}
-
-fn check_socket_dir(path: &Path) -> io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir()
-        || metadata.uid() != nix::unistd::getuid().as_raw()
-        || metadata.mode() & 0o077 != 0
-    {
-        return Err(io::Error::other("unsafe builder socket directory"));
-    }
-    Ok(())
-}
-
-// Called only after both VMMs and host workers ended, before finishing this
-// claim. It names this generation's two paths, never another job's sockets.
-fn cleanup_generation_sockets(claim: &Claim) -> io::Result<()> {
-    for build in [true, false] {
-        let path = socket_path(claim.generation(), build)?;
-        match fs::symlink_metadata(&path) {
-            Ok(_) => {
-                check_socket_dir(&path)?;
-                fs::remove_dir_all(path)?;
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-// Taking this cache's exclusive Claim precedes orphan recovery. An old job's
-// ordinary state may already be pruned, so its cache-specific prefix is durable.
-fn cleanup_abandoned_socket_dirs(_cache_claim: &Claim) -> io::Result<()> {
-    let prefix = socket_prefix()?;
-    for entry in crate::dirs::entries(&ownership::host_dir()?)? {
-        let name = entry.file_name();
-        let Some(suffix) = name.to_str().and_then(|name| name.strip_prefix(&prefix)) else {
-            continue;
-        };
-        let Some((generation, role)) = suffix.split_once('-') else {
-            continue;
-        };
-        if generation.len() != 24
-            || !generation.bytes().all(|byte| byte.is_ascii_hexdigit())
-            || !matches!(role, "b" | "c")
-        {
-            continue;
-        }
-        check_socket_dir(&entry.path())?;
-        fs::remove_dir_all(entry.path())?;
-    }
-    Ok(())
-}
-
-fn empty_disk(path: &Path, bytes: u64, cancel: &AtomicBool) -> io::Result<()> {
-    check_cancel(cancel)?;
-    catalog::new_file(path)?.set_len(bytes)?;
-    let mut command = mkfs()?;
-    command.arg(path);
-    run_process(command, cancel)
-}
-
-fn mkfs() -> io::Result<Command> {
-    let mut command = Command::new(crate::core::runtime::firecracker::preflight::mkfs_ext4()?);
-    command.args(["-q", "-F", "-m", "0"]);
-    Ok(command)
-}
-
-fn input_disk(input: &Path, disk: &Path, cancel: &AtomicBool) -> io::Result<()> {
-    let (kib, entries) = vm::tree_size(input, Some(cancel))?;
-    let mut command = mkfs()?;
-    command
-        .args(["-O", "^has_journal", "-N"])
-        .arg((entries + 1024).to_string())
-        .arg("-d")
-        .arg(input)
-        .arg(disk)
-        .arg(format!("{}k", kib + kib / 10 + entries / 4 + 16384));
-    run_process(command, cancel)
-}
-
 fn populate(
     mut destination: File,
     staging: &Path,
@@ -1337,24 +1194,7 @@ fn populate(
     Ok(())
 }
 
-fn run_process(mut command: Command, cancel: &AtomicBool) -> io::Result<()> {
-    check_cancel(cancel)?;
-    let child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn_guarded()?;
-    let deadline = Instant::now() + JOB_TIME;
-    let status = crate::core::process::wait_child(child, deadline, Some(cancel), "image-prepare")?;
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "image-prepare: mkfs.ext4 exited {status}"
-        )));
-    }
-    check_cancel(cancel)
-}
-
-fn copy_file(
+pub(super) fn copy_file(
     from: &Path,
     to: &Path,
     cancel: &AtomicBool,
@@ -1427,36 +1267,63 @@ fn copy_directory(
     budget: &mut InputBudget,
 ) -> io::Result<()> {
     budget.charge(4096)?;
-    let anchored = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
-    for entry in fs::read_dir(anchored)? {
+    let mut entries = Dir::from_fd(directory.try_clone()?.into())?;
+    for entry in entries.iter() {
         check_cancel(cancel)?;
         let entry = entry?;
-        let name = entry.file_name();
-        let target = to.join(&name);
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
+        let name = OsStr::from_bytes(entry.file_name().to_bytes());
+        if name == "." || name == ".." {
+            continue;
+        }
+        let target = to.join(name);
+        // Every snapshot entry is created exclusively. Two context names one
+        // filesystem keeps apart and the cache's folds together (`assets`
+        // and `Assets` on case-insensitive APFS) fail instead of merging.
+        let collided = |error: io::Error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                io::Error::other(format!(
+                    "build-input: {name:?} collides with another name in its directory on this filesystem"
+                ))
+            } else {
+                error
+            }
+        };
+        let kind = match entry.file_type() {
+            Some(kind) => kind,
+            None => {
+                let mode = fstatat(directory, name, AtFlags::AT_SYMLINK_NOFOLLOW)?.st_mode;
+                match SFlag::from_bits_truncate(mode & SFlag::S_IFMT.bits()) {
+                    SFlag::S_IFDIR => Type::Directory,
+                    SFlag::S_IFREG => Type::File,
+                    SFlag::S_IFLNK => Type::Symlink,
+                    _ => Type::Fifo,
+                }
+            }
+        };
+        if kind == Type::Directory {
             let child = File::from(nix::fcntl::openat(
                 directory,
-                name.as_os_str(),
+                name,
                 OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
                 Mode::empty(),
             )?);
-            catalog::directory(&target)?;
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&target)
+                .map_err(collided)?;
             copy_directory(&child, &target, cancel, budget)?;
-        } else if kind.is_file() {
+        } else if kind == Type::File {
             let source = File::from(nix::fcntl::openat(
                 directory,
-                name.as_os_str(),
+                name,
                 OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
                 Mode::empty(),
             )?);
-            copy_open_file(source, &target, cancel, budget)?;
-        } else if kind.is_symlink() {
+            copy_open_file(source, &target, cancel, budget).map_err(collided)?;
+        } else if kind == Type::Symlink {
             budget.charge(4096)?;
-            std::os::unix::fs::symlink(
-                nix::fcntl::readlinkat(directory, name.as_os_str())?,
-                target,
-            )?;
+            std::os::unix::fs::symlink(nix::fcntl::readlinkat(directory, name)?, target)
+                .map_err(collided)?;
         } else {
             return Err(io::Error::other(
                 "build-input: unsupported context file type",
