@@ -1,0 +1,10 @@
+xpc=12253 retry=10 start=1796162711.834
+write-start 1796162716.858
+3145728000 bytes (3.1 GB, 2.9 GiB) copied, 3.87282 s, 812 MB/s
+4194304000 bytes (4.2 GB, 3.9 GiB) copied, 5.49431 s, 763 MB/s
+MemAvailable:    7859344 kB
+Shmem:              1028 kB
+write-end 1796162726.916 level=2
+mp-start 1796162726.923
+mp-end 1796162816.957
+end 1796162846.979 level=1

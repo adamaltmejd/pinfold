@@ -1,0 +1,57 @@
+The system has 25769803776 (1572864 pages with a page size of 16384).
+
+Stats: 
+Pages free: 9006 
+Pages purgeable: 891 
+Pages purged: 8163875 
+
+Swap I/O:
+Swapins: 106558 
+Swapouts: 374540 
+
+Page Q counts:
+Pages active: 395095 
+Pages inactive: 393212 
+Pages speculative: 476 
+Pages throttled: 0 
+Pages wired down: 166816 
+
+Compressor Stats:
+Pages used by compressor: 566893 
+Pages decompressed: 110763297 
+Pages compressed: 128236609 
+
+File I/O:
+Pageins: 72809358 
+Pageouts: 878536 
+
+System-wide memory free percentage: 51%
+
+CMD: Allocating pages to go from level: 1 to level: 2.....
+Stats: 
+Pages free: 4556 
+Pages purgeable: 4798 
+Pages purged: 8164700 
+
+Swap I/O:
+Swapins: 106598 
+Swapouts: 374540 
+
+Page Q counts:
+Pages active: 341213 
+Pages inactive: 340061 
+Pages speculative: 903 
+Pages throttled: 0 
+Pages wired down: 164091 
+
+Compressor Stats:
+Pages used by compressor: 680614 
+Pages decompressed: 110812474 
+Pages compressed: 128439593 
+
+File I/O:
+Pageins: 72812448 
+Pageouts: 878537 
+
+
+Stabilizing at Percent: 44 Level: 2.................................................................................................................

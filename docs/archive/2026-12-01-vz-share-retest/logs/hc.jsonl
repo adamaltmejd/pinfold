@@ -1,0 +1,120 @@
+{"side": "host", "repo": "hc5201_1", "iter": 2, "odd_status": ["D  a", "D  b", "D  mine", "?? a", "?? b"], "out": "D  a\nD  b\nD  mine\nM  theirs\n?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 3, "odd_status": ["?? a", "?? b"], "out": "AM mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 4, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 5, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 6, "odd_status": ["?? a", "?? b"], "out": "?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 7, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 8, "odd_status": ["?? a", "?? b"], "out": "?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 9, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 10, "odd_status": ["?? a", "?? b"], "out": "M mine\n M theirs\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 11, "odd_status": ["?? a", "?? b"], "out": "?? a\n?? b\n?? mine\n?? theirs\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 12, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n?? theirs\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 13, "odd_status": ["?? a", "?? b"], "out": "?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 14, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 15, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 16, "odd_status": ["?? a", "?? b"], "out": "M mine\n M theirs\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 17, "odd_status": ["?? a", "?? b"], "out": "M mine\n M theirs\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 18, "odd_status": ["?? a", "?? b"], "out": "?? a\n?? b\n?? mine\n?? theirs\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 19, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n?? theirs\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 20, "odd_status": ["?? a", "?? b"], "out": "R  mine -> theirs\n?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 21, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 22, "odd_status": ["D  mine", "?? a", "?? b"], "out": "D  mine\nM  theirs\n?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 23, "odd_status": ["D  mine", "D  theirs", "?? a", "?? b"], "out": "D  mine\nD  theirs\n?? a\n?? b\n?? mine\n?? theirs\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 24, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n?? theirs\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 25, "odd_status": ["?? a", "?? b"], "out": "?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 26, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 27, "odd_status": ["D  mine", "?? a", "?? b"], "out": "D  mine\nM  theirs\n?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 28, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_1", "iter": 29, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "guest", "repo": "hc5201_1", "iter": 6, "odd_status": ["?? a", "?? b"], "line": "6 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_1", "iter": 7, "odd_status": ["?? a", "?? b"], "line": "7 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_1", "iter": 8, "odd_status": ["?? a", "?? b"], "line": "8 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_1", "iter": 9, "odd_status": ["?? a", "?? b"], "line": "9 rc=1 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_1", "iter": 10, "odd_status": ["?? a", "?? b"], "line": "10 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_1", "iter": 11, "odd_status": ["?? a", "?? b"], "line": "11 rc=128 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_1", "iter": 12, "odd_status": ["?? a", "?? b"], "line": "12 rc=1 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_1", "iter": 13, "odd_status": ["?? a", "?? b"], "line": "13 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_1", "iter": 14, "odd_status": ["?? a", "?? b"], "line": "14 rc=1 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_1", "iter": 15, "odd_status": ["?? a", "?? b"], "line": "15 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_1", "iter": 16, "odd_status": ["?? a", "?? b"], "line": "16 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_1", "iter": 17, "odd_status": ["?? a", "?? b"], "line": "17 rc=1 st=?? a;?? b;?? mine;?? theirs; err="}
+{"summary": true, "repo": "hc5201_1", "host_iters": 30, "host_bad": 28, "host_first_bad": 2, "host_refusals": 0, "host_refused": [], "host_committed": 30, "host_on_main": 3, "guest_iters": 17, "guest_bad": 12, "guest_first_bad": 6, "guest_refusals": 5, "guest_refused": ["", "", "", "", ""], "guest_committed": 12, "guest_on_main": 1, "commits_on_main": 4, "roots": 1, "reflog_entries": 37, "tree": ["theirs"], "mine_lines": 0, "theirs_lines": 17, "cached": "D\ttheirs", "status": ["D  theirs", "?? a", "?? b", "?? mine", "?? theirs"], "fsck_rc": 0, "fsck": "f35333157d610811efc1aed\ndangling commit 8abc86849fc36be1a30cc96767709fea52e8481d\ndangling blob 07193989308c972f8a2d0f1b3a15c29ea4ac565b\ndangling blob 6329732945d5d61d3744466179a05ff65029a252\ndangling blob 749b1855dd7561acbc7b34c70e9e858406959db0\ndangling blob b033488efab1e39523a9506d74c2ea5fbb1e39d1", "clean": false}
+{"side": "host", "repo": "hc5201_2", "iter": 1, "odd_status": ["D  a", "D  b", "D  mine", "?? a", "?? b"], "out": "D  a\nD  b\nD  mine\nM  theirs\n?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 2, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 3, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 4, "odd_status": ["?? a", "?? b"], "out": "?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 5, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 6, "odd_status": ["D  mine", "?? a", "?? b"], "out": "D  mine\nM  theirs\n?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 7, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 8, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 9, "odd_status": ["?? a", "?? b"], "out": "?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 10, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 11, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 12, "odd_status": ["?? a", "?? b"], "out": "?? a\n?? b\n?? mine\n?? theirs\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 13, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n?? theirs\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 14, "odd_status": ["?? a", "?? b"], "out": "?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 15, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 16, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=128\nfatal: Unable to create '/private/tmp/claude-501/-Users-adam-code-pinfold/5a217beb-34fb-42a7-95a3-cb20eb8e5ad9/scratchpad/proj/hc5201_2/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale"}
+{"side": "host", "repo": "hc5201_2", "iter": 17, "odd_status": ["?? a", "?? b"], "out": "?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 18, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 19, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 20, "odd_status": ["?? a", "?? b"], "out": "?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 21, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 22, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=128\nfatal: Unable to create '/private/tmp/claude-501/-Users-adam-code-pinfold/5a217beb-34fb-42a7-95a3-cb20eb8e5ad9/scratchpad/proj/hc5201_2/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale"}
+{"side": "host", "repo": "hc5201_2", "iter": 23, "odd_status": ["?? a", "?? b"], "out": "?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 24, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 25, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=128\nfatal: Unable to create '/private/tmp/claude-501/-Users-adam-code-pinfold/5a217beb-34fb-42a7-95a3-cb20eb8e5ad9/scratchpad/proj/hc5201_2/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale"}
+{"side": "host", "repo": "hc5201_2", "iter": 26, "odd_status": ["?? a", "?? b"], "out": "?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 27, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 28, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_2", "iter": 29, "odd_status": ["?? a", "?? b"], "out": "M mine\n M theirs\n?? a\n?? b\n--\nrc=0"}
+{"side": "guest", "repo": "hc5201_2", "iter": 8, "odd_status": ["?? a", "?? b"], "line": "8 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_2", "iter": 9, "odd_status": ["?? a", "?? b"], "line": "9 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_2", "iter": 10, "odd_status": ["?? a", "?? b"], "line": "10 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_2", "iter": 11, "odd_status": ["?? a", "?? b"], "line": "11 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_2", "iter": 12, "odd_status": ["?? a", "?? b"], "line": "12 rc=1 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_2", "iter": 13, "odd_status": ["?? a", "?? b"], "line": "13 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_2", "iter": 14, "odd_status": ["?? a", "?? b"], "line": "14 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_2", "iter": 15, "odd_status": ["?? a", "?? b"], "line": "15 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_2", "iter": 16, "odd_status": ["?? a", "?? b"], "line": "16 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_2", "iter": 17, "odd_status": ["?? a", "?? b"], "line": "17 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_2", "iter": 18, "odd_status": ["?? a", "?? b"], "line": "18 rc=128 st=?? a;?? b;?? mine;?? theirs; err="}
+{"summary": true, "repo": "hc5201_2", "host_iters": 30, "host_bad": 29, "host_first_bad": 1, "host_refusals": 3, "host_refused": ["-cb20eb8e5ad9/scratchpad/proj/hc5201_2/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale", "-cb20eb8e5ad9/scratchpad/proj/hc5201_2/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale", "-cb20eb8e5ad9/scratchpad/proj/hc5201_2/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale"], "host_committed": 27, "host_on_main": 4, "guest_iters": 18, "guest_bad": 11, "guest_first_bad": 8, "guest_refusals": 2, "guest_refused": ["", ""], "guest_committed": 16, "guest_on_main": 1, "commits_on_main": 5, "roots": 1, "reflog_entries": 36, "tree": ["mine", "theirs"], "mine_lines": 30, "theirs_lines": 17, "cached": "", "status": ["M theirs", "?? a", "?? b"], "fsck_rc": 0, "fsck": "9b224be0ab74f4a597dad\ndangling commit 55c2ba0b33960875124fdb51e22684eb818d4546\ndangling commit 5808f71e473baa6878530fd9c85d44799092615c\ndangling blob a2f6ef71fa2e14980d85447e926e1e45ecee16db\ndangling blob 19df0a2d8aeab0e8737c2c84bae50ff92cb31d28\ndangling blob a951b2a299a95bda34d49abfcf0607cd304452db", "clean": false}
+{"side": "host", "repo": "hc5201_3", "iter": 2, "odd_status": [], "out": "M mine\n M theirs\n--\nrc=128\nfatal: Unable to create '/private/tmp/claude-501/-Users-adam-code-pinfold/5a217beb-34fb-42a7-95a3-cb20eb8e5ad9/scratchpad/proj/hc5201_3/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale"}
+{"side": "host", "repo": "hc5201_3", "iter": 3, "odd_status": [], "out": "M mine\n M theirs\n--\nrc=128\nfatal: Unable to create '/private/tmp/claude-501/-Users-adam-code-pinfold/5a217beb-34fb-42a7-95a3-cb20eb8e5ad9/scratchpad/proj/hc5201_3/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale"}
+{"side": "host", "repo": "hc5201_3", "iter": 4, "odd_status": [], "out": "M mine\n M theirs\n--\nrc=128\nfatal: Unable to create '/private/tmp/claude-501/-Users-adam-code-pinfold/5a217beb-34fb-42a7-95a3-cb20eb8e5ad9/scratchpad/proj/hc5201_3/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale"}
+{"side": "host", "repo": "hc5201_3", "iter": 5, "odd_status": ["D  a", "D  b", "D  mine", "?? a", "?? b"], "out": "D  a\nD  b\nD  mine\nM  theirs\n?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 6, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 7, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=128\nfatal: cannot lock ref 'HEAD': is at 5a0e2608e713755da2889424172ad9ce08cd1e35 but expected 57a367e3ebc0bfa6576f445b7f636bc5dcd24901"}
+{"side": "host", "repo": "hc5201_3", "iter": 8, "odd_status": ["?? a", "?? b"], "out": "?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 9, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 10, "odd_status": ["D  mine", "?? a", "?? b"], "out": "D  mine\nM  theirs\n?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 11, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 12, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=128\nfatal: Unable to create '/private/tmp/claude-501/-Users-adam-code-pinfold/5a217beb-34fb-42a7-95a3-cb20eb8e5ad9/scratchpad/proj/hc5201_3/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale"}
+{"side": "host", "repo": "hc5201_3", "iter": 13, "odd_status": ["?? a", "?? b"], "out": "?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 14, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 15, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=128\nfatal: Unable to create '/private/tmp/claude-501/-Users-adam-code-pinfold/5a217beb-34fb-42a7-95a3-cb20eb8e5ad9/scratchpad/proj/hc5201_3/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale"}
+{"side": "host", "repo": "hc5201_3", "iter": 16, "odd_status": ["D  mine", "?? a", "?? b"], "out": "D  mine\nM  theirs\n?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 17, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 18, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 19, "odd_status": ["?? a", "?? b"], "out": "M mine\n M theirs\n?? a\n?? b\n--\nrc=128\nfatal: Unable to create '/private/tmp/claude-501/-Users-adam-code-pinfold/5a217beb-34fb-42a7-95a3-cb20eb8e5ad9/scratchpad/proj/hc5201_3/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale"}
+{"side": "host", "repo": "hc5201_3", "iter": 20, "odd_status": ["?? a", "?? b"], "out": "M mine\n M theirs\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 21, "odd_status": ["D  mine", "D  theirs", "?? a", "?? b"], "out": "D  mine\nD  theirs\n?? a\n?? b\n?? mine\n?? theirs\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 22, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n?? theirs\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 23, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n?? theirs\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 24, "odd_status": ["D  mine", "?? a", "?? b"], "out": "D  mine\nA  theirs\n?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 25, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 26, "odd_status": ["?? a", "?? b"], "out": "M mine\n M theirs\n?? a\n?? b\n--\nrc=128\nfatal: Unable to create '/private/tmp/claude-501/-Users-adam-code-pinfold/5a217beb-34fb-42a7-95a3-cb20eb8e5ad9/scratchpad/proj/hc5201_3/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale"}
+{"side": "host", "repo": "hc5201_3", "iter": 27, "odd_status": ["D  mine", "?? a", "?? b"], "out": "D  mine\nM  theirs\n?? a\n?? b\n?? mine\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 28, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "host", "repo": "hc5201_3", "iter": 29, "odd_status": ["?? a", "?? b"], "out": "M mine\n?? a\n?? b\n--\nrc=0"}
+{"side": "guest", "repo": "hc5201_3", "iter": 4, "odd_status": ["?? a", "?? b"], "line": "4 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_3", "iter": 5, "odd_status": ["?? a", "?? b"], "line": "5 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_3", "iter": 6, "odd_status": ["?? a", "?? b"], "line": "6 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_3", "iter": 7, "odd_status": ["?? a", "?? b"], "line": "7 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_3", "iter": 8, "odd_status": ["?? a", "?? b"], "line": "8 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_3", "iter": 9, "odd_status": ["?? a", "?? b"], "line": "9 rc=1 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_3", "iter": 10, "odd_status": ["?? a", "?? b"], "line": "10 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_3", "iter": 11, "odd_status": ["?? a", "?? b"], "line": "11 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"side": "guest", "repo": "hc5201_3", "iter": 12, "odd_status": ["?? a", "?? b"], "line": "12 rc=0 st=?? a;?? b;?? mine;?? theirs; err="}
+{"summary": true, "repo": "hc5201_3", "host_iters": 30, "host_bad": 28, "host_first_bad": 2, "host_refusals": 8, "host_refused": ["-cb20eb8e5ad9/scratchpad/proj/hc5201_3/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale", "-cb20eb8e5ad9/scratchpad/proj/hc5201_3/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale", "-cb20eb8e5ad9/scratchpad/proj/hc5201_3/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale", "rc=128\nfatal: cannot lock ref 'HEAD': is at 5a0e2608e713755da2889424172ad9ce08cd1e35 but expected 57a367e3ebc0bfa6576f445b7f636bc5dcd24901", "-cb20eb8e5ad9/scratchpad/proj/hc5201_3/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale", "-cb20eb8e5ad9/scratchpad/proj/hc5201_3/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale", "-cb20eb8e5ad9/scratchpad/proj/hc5201_3/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale", "-cb20eb8e5ad9/scratchpad/proj/hc5201_3/.git/index.lock': File exists.\n\nAnother git process seems to be running in this repository, or the lock file may be stale"], "host_committed": 22, "host_on_main": 0, "guest_iters": 12, "guest_bad": 9, "guest_first_bad": 4, "guest_refusals": 1, "guest_refused": [""], "guest_committed": 11, "guest_on_main": 1, "commits_on_main": 1, "roots": 1, "reflog_entries": 26, "tree": ["theirs"], "mine_lines": 0, "theirs_lines": 12, "cached": "", "status": ["?? a", "?? b", "?? mine"], "fsck_rc": 0, "fsck": "54bf8d69288fbee4904\ndangling blob 55bf894a0ef5e74ffa361cf22ade9d58059bfc0f\ndangling blob 95caba1b1b3ba3cfa31ad8aae8af2c5998e7969b\ndangling commit 979e1b1736bdb9dc429ab1aac9d2312d861a7752\ndangling commit c3ae8f0c08c6e7a0773a36955cfe1457f9066b7a\ndangling commit cb7c218a42685aa436006481b7f22e4e88aa27ab", "clean": false}

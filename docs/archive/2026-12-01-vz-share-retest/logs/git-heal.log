@@ -1,0 +1,18 @@
+== rep 1
+delay=0 elapsed=0.44 log=STALE:fatal: your current branch 'main' does not have any commits yet status=[?? f|]
+delay=0 elapsed=0.45 log=ok status=[ M f|]
+delay=0.5 elapsed=0.95 log=ok status=[D  f|?? f|]
+delay=1 elapsed=1.44 log=ok status=[]
+delay=2 elapsed=2.49 log=ok status=[]
+== rep 2
+delay=0 elapsed=0.34 log=STALE:fatal: your current branch 'main' does not have any commits yet status=[?? f|]
+delay=0 elapsed=0.44 log=ok status=[ M f|]
+delay=0.5 elapsed=0.95 log=ok status=[D  f|?? f|]
+delay=1 elapsed=1.49 log=ok status=[]
+delay=2 elapsed=2.48 log=ok status=[]
+== rep 3
+delay=0 elapsed=0.45 log=STALE:fatal: your current branch 'main' does not have any commits yet status=[?? f|]
+delay=0 elapsed=0.44 log=ok status=[ M f|]
+delay=0.5 elapsed=0.95 log=ok status=[D  f|?? f|]
+delay=1 elapsed=1.45 log=ok status=[]
+delay=2 elapsed=2.49 log=ok status=[]

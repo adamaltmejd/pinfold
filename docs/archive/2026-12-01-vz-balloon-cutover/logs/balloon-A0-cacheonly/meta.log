@@ -1,0 +1,8 @@
+xpc=3423 retry=100000 start=1796161964.934
+write-start 1796161969.967
+4194304000 bytes (4.2 GB, 3.9 GiB) copied, 5.11503 s, 820 MB/s
+write-end 1796161975.803 level=1
+idle-end 1796162035.834 level=1
+mp-start 1796162035.845
+mp-end 1796162155.934
+end 1796162185.955 level=2
