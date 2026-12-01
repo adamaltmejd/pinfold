@@ -1351,7 +1351,9 @@ Only the pinned immutable bootstrap, this binary's init (a read-only disk on
 Linux, an initramfs on macOS), host-written
 read-only inputs and owned writable storage attach. No host bind, agent home,
 host auth, registry credential, agent disk or unrelated device enters any
-role, except as the formatter's rules below state. A builder exclusively owns one version-keyed cache.
+role, except as the formatter's rules below state. A builder exclusively owns one version-keyed cache,
+a 24 GiB disk that also holds the build's OCI export. When the builder
+starts, BuildKit's garbage collection trims the cache to 8 GiB.
 A build that ends abnormally leaves its claim (Lifecycle): the next build
 on that cache root is refused `builder-in-use` until `clean` or `box
 prune` retires it. A converter gets a
@@ -2112,31 +2114,17 @@ cross. The helper:
   `refs/remotes/host/BRANCH`, which host Git 2.29 or later reads, so Git
   leaves `refs/remotes/box/BRANCH` where the last fetch put it;
 - at `list for-push`, reads the box's `refs/remotes/host/*` and
-  `refs/tags/*` through Fetch's listing checks (line bound, object id width, 4096 refs, prefixes,
-  `check-ref-format`); a byte after the empty line fails it, and
-  nothing of it is written to disk. pinfold then keeps only entries
-  whose id is the id of a host `refs/heads/*` or `refs/tags/*` ref (a
-  tag ref's own id), from one `git for-each-ref`; it looks up no
-  box-supplied id, and every id Git sees is one a host ref points at.
-  It answers Git with the tags only, and Git plans the push from them:
-  - every branch looks absent: Git sends a branch the push names,
-    explicitly or by the push default, each time as a new reference,
-    and a matching push (`:`) sends none; pinfold bundles and pushes
-    only a branch whose box `host/NAME` is not at the host's tip, and
-    runs no push in the box when none is;
-  - an unchanged tag is up to date;
-  - a box tag at an object no host ref points at looks absent, so
-    `push.followTags` sends the host's tag of that name when Git
-    selects it (annotated, on a pushed commit), and the box's tag
-    check then fails the whole push unless forced;
-  - a box tag of that name at another host tip is listed, so
-    `push.followTags` skips it, and Git rejects an explicit push of it
-    unless forced.
-
-  pinfold always forces branches into `refs/remotes/host/*`. A
-  lying box can only make a push skip or attempt a ref, and the listing
-  never feeds a fetch. Any listing failure but a signal lists nothing
-  and the push goes ahead;
+  `refs/tags/*` through Fetch's listing checks (Crossing); a byte
+  after the empty line fails it, and nothing of it is written to disk.
+  pinfold then keeps only entries whose id is the id of a host
+  `refs/heads/*` or `refs/tags/*` ref (a tag ref's own id), from one
+  `git for-each-ref`; it looks up no box-supplied id, and every id Git
+  sees is one a host ref points at. It answers Git with the tags only,
+  and always forces branches into `refs/remotes/host/*`, bundling and
+  pushing only a branch whose box `host/NAME` is not at the host's tip;
+  it runs no push in the box when none is. A lying box can only make a
+  push skip or attempt a ref, and the listing never feeds a fetch. Any
+  listing failure but a signal lists nothing and the push goes ahead;
 - speaks Git's protocol on its own descriptors: its standard input is
   `/dev/null` and its standard output is stderr.
 

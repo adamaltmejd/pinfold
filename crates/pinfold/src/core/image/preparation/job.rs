@@ -31,6 +31,7 @@ use crate::formatting::terminal_text;
 use crate::init::exec_wire::{FAILED, write_frame};
 use crate::init::{BOOT, READY};
 
+/// The builder's `CACHE_KEEP_BYTES` (init/builder.rs) assumes this size.
 const CACHE_BYTES: u64 = 24 << 30;
 /// The build phase's work disk, in the cache directory.
 const CACHE_DISK: &str = "cache.ext4";

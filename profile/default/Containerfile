@@ -46,7 +46,8 @@ RUN printf '%s\n' \
 # resolver reruns and the install reruns only when a version changed.
 # GitHub releases resolve through github.com's latest-release redirect and
 # each release's SHA256SUMS, not api.github.com, whose unauthenticated rate
-# limit fails builds from shared addresses (#385).
+# limit fails builds from shared addresses (#385). github.com sometimes
+# answers with a transient HTTP 618, so those requests retry (#554).
 FROM base AS agent-resolve
 ARG TARGETARCH
 ARG PINFOLD_AGENT_RESOLVE=default
@@ -58,11 +59,11 @@ RUN set -eu; \
         *) echo "unsupported architecture ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     github_latest() { \
-        location=$(curl -fsS -o /dev/null -w '%{redirect_url}' -H 'Cache-Control: no-cache' "https://github.com/$1/releases/latest"); \
+        location=$(curl -fsS --retry 3 --retry-all-errors -o /dev/null -w '%{redirect_url}' -H 'Cache-Control: no-cache' "https://github.com/$1/releases/latest"); \
         printf '%s\n' "${location#"https://github.com/$1/releases/tag/"}" | grep -Ex "$2"; \
     }; \
     github_asset() { \
-        curl -fsSL "https://github.com/$1/releases/download/$2/$3" -o /tmp/SHA256SUMS; \
+        curl -fsSL --retry 3 --retry-all-errors "https://github.com/$1/releases/download/$2/$3" -o /tmp/SHA256SUMS; \
         jq -nRec --arg name "$4" --arg url "https://github.com/$1/releases/download/$2/$4" \
             '[inputs | capture("^(?<sha256>[a-f0-9]{64})  (?<name>.+)$") | select(.name == $name)] | select(length == 1) | {url: $url, sha256: .[0].sha256}' /tmp/SHA256SUMS; \
     }; \

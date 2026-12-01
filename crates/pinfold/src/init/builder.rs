@@ -19,6 +19,10 @@ use super::exec_wire::{FAILED, read_frame, write_frame};
 use super::firecracker::{self, READY};
 use crate::image_limits::{OCI_BYTES, ROOT_BYTES};
 
+/// What BuildKit's garbage collection keeps of the 24 GiB cache disk when a
+/// builder starts. One build then adds at most a root and its OCI export on
+/// the same disk, with room left for ingest.
+const CACHE_KEEP_BYTES: u64 = 8 << 30;
 const PATH: &str = "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const PROXY: &str = "http://127.0.0.1:3128";
 const SOCKET: &str = "unix:///run/buildkit/buildkitd.sock";
@@ -327,8 +331,13 @@ impl Daemon {
                 "--oci-worker-snapshotter=overlayfs",
                 "--oci-worker-net=host",
                 "--containerd-worker=false",
-                "--oci-worker-gc=false",
             ])
+            // BuildKit collects about a second after it starts, and after
+            // each solve; this flag counts decimal megabytes.
+            .arg(format!(
+                "--oci-worker-gc-keepstorage={}",
+                CACHE_KEEP_BYTES / 1_000_000
+            ))
             .stdout(writer.try_clone()?)
             .stderr(writer);
         let child = command.spawn()?;
