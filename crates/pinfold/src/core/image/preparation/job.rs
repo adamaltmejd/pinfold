@@ -31,7 +31,7 @@ use crate::formatting::terminal_text;
 use crate::init::exec_wire::{FAILED, write_frame};
 use crate::init::{BOOT, READY};
 
-const CACHE_BYTES: u64 = 8 << 30;
+const CACHE_BYTES: u64 = 24 << 30;
 /// The build phase's work disk, in the cache directory.
 const CACHE_DISK: &str = "cache.ext4";
 /// The conversion's work disk, in the job's state directory.
@@ -39,7 +39,7 @@ const CONVERTER_DISK: &str = "converter.ext4";
 /// A job's input disk and selected-bases staging, in its phase directory.
 const INPUT_DISK: &str = "input.ext4";
 const STAGING_DISK: &str = "selected.staging.ext4";
-const WORK_BYTES: u64 = 16 << 30;
+const WORK_BYTES: u64 = 24 << 30;
 pub(super) const JOB_TIME: Duration = Duration::from_secs(300);
 const INPUT_BYTES: u64 = 512 << 20;
 // Context and selected bases have independent limits. Each charged entry

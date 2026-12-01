@@ -1411,7 +1411,7 @@ object is admitted. Exactly one direct runnable manifest is admitted;
 attachments, attestation manifests, nested indexes and unsupported media are
 refused.
 
-The converter has a 16 GiB work disk. A completed raw root is at most 8 GiB. An
+The converter has a 24 GiB work disk. A completed raw root is at most 8 GiB. An
 admitted image's aggregate OCI payload is at most 4 GiB; selected local-base
 payloads together are at most 4 GiB. Caller context keeps its separate 512 MiB
 bound. Snapshot accounting includes filesystem allocation and directory
