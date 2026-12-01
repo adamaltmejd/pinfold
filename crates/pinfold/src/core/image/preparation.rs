@@ -28,7 +28,7 @@ pub use catalog::{list as list_images, remove as remove_image, resolve as resolv
 pub use job::build;
 
 pub(crate) use crate::image_limits::{OCI_BYTES, ROOT_BYTES};
-pub(crate) const LOCAL_BASE_BYTES: u64 = 1 << 30;
+pub(crate) const LOCAL_BASE_BYTES: u64 = 4 << 30;
 
 /// The builder cache's claim name and directory, from one resolution of
 /// the cache root, so the paths a claim records are the ones its name
