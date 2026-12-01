@@ -430,7 +430,7 @@ fn prepare(host: &mut UnixStream, builder: bool) -> io::Result<(Request, OwnedFd
         None,
     )?;
     // The image's root is read-only; an overlay on tmpfs makes the mount
-    // points and the empty resolv.conf, then becomes read-only itself.
+    // points, the empty resolv.conf and hosts, then becomes read-only itself.
     let root = Path::new(NEW_ROOT);
     mount(
         "overlay",
@@ -445,6 +445,8 @@ fn prepare(host: &mut UnixStream, builder: bool) -> io::Result<(Request, OwnedFd
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => File::create(etc.join("resolv.conf")).map(drop)?,
     }
+    // Container runtimes supply /etc/hosts, so images ship without one.
+    fs::write(etc.join("hosts"), "127.0.0.1\tlocalhost\n::1\tlocalhost\n")?;
     if !request.trust.is_empty() {
         write_bundle(root, &request.trust)
             .map_err(|error| io::Error::other(format!("write {}: {error}", super::BUNDLE)))?;
