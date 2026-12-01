@@ -188,8 +188,9 @@ Each `pinfold -- CMD` starts or joins a session; the box ends when no session, G
 keep remains, and `pinfold stop` ends everything. When a client leaves early,
 its command's process group gets TERM, then KILL. Joining keeps the running
 policy and credentials; changed host roots or effective configuration refuse as
-`config-changed`, so stop the box first. `start` and `stop` take no arguments
-and print nothing to stdout. Edits to a share remain after stop.
+`config-changed`, so stop the box first. `start` and `stop` print nothing to stdout. Edits to a share remain after stop.
+`pinfold stop NAME` stops another project's box from anywhere, by project
+name (its folder's name) or, where two share a name, by the id `stop` lists.
 
 Arguments after `--` pass literally to the command, including `--help`.
 Command exit codes pass through; a pinfold failure exits 125. CMD owns

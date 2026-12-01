@@ -224,7 +224,7 @@ const SYNTAX: &str = "\
 pinfold init
 pinfold -- CMD [args…]
 pinfold start
-pinfold stop
+pinfold stop [NAME]
 pinfold build [--profile NAME] [--no-cache] [--allow HOST]…
 pinfold image build NAME --containerfile PATH --context DIR [--label KEY=VALUE]… [--no-cache] [--allow HOST]… [--json]
 pinfold image rm NAME [--json]

@@ -28,6 +28,14 @@ worktree is admitted only when its common Git directory is that main root’s
 refused. A moved or renamed project has a new identity and no configuration.
 _Avoid_: repo, workspace
 
+**Project name**: the project root's folder name, each character outside
+`[A-Za-z0-9._-]` replaced by `-`, cut to 32 bytes; `root` for `/`. It
+does not depend on the caller's folder and changes only with the project's
+identity. Two projects can share one.
+
+**Project id**: the project name, `-`, and 12 hex digits of the SHA-256
+of the canonical root. One project has one id.
+
 **Profile**: data that shapes a box: an optional image recipe, seeds,
 read-only shared files, and config defaults.
 
@@ -149,9 +157,8 @@ Not protected:
   credentials in its response.
 - A box that does not trust its CA, or pins certificates, cannot reach
   routed hosts. Trust in the box is configuration, not a control.
-- Configuration is keyed by the project id: the folder name, sanitised and
-  cut to 32 bytes, and 12 hex digits of the canonical path's hash. Another
-  repository placed at that path gets its configuration.
+- Configuration is keyed by the project id (Terms). Another repository
+  placed at that path gets its configuration.
 - The Rex relay (pi layer, Rex) lets the box's Rex server reach the Mac Rex
   app. Accepted: macOS notifications the guest raises;
   clipboard writes while the guest's window is in front; following a link
@@ -1888,11 +1895,10 @@ its project.
 - **Command:** `pinfold -- CMD` runs the complete literal argv in the image.
   No shell or implicit agent is added.
 - **State:** a project has host state under
-  `~/.local/state/pinfold/projects/<name>-<hash>/` and a persistent
-  `pin-<name>-<hash>-home` disk at `/home/pinfold`. A disk project also has
-  `pin-<name>-<hash>-project`. The hash is of the canonical project root
-  path. Agent settings, sessions and caches sit at their default paths in
-  the home disk. The cosmetic name is at most 32 ASCII bytes.
+  `~/.local/state/pinfold/projects/<id>/` and a persistent
+  `pin-<id>-home` disk at `/home/pinfold`, `<id>` its project id (Terms).
+  A disk project also has `pin-<id>-project`. Agent settings, sessions and
+  caches sit at their default paths in the home disk.
 - **Project mount:** a share appears at the canonical host project path,
   exposes host files directly and creates no project disk. A disk appears
   at `/project`, is created empty and is reused across owners; code enters
@@ -1929,7 +1935,14 @@ its project.
   Rex lines. `pinfold stop` targets the observed
   generation and succeeds only after
   teardown or confirmed absence, printing on stderr `pinfold stop: stopped`
-  or `pinfold stop: no box running`. For a share, it revokes that box’s filesystem
+  or `pinfold stop: no box running here`, then any other running project
+  boxes by name and host path and how to stop one. `pinfold stop NAME`
+  targets the running project box whose project name or id (Terms) is
+  NAME, without project discovery. An unknown NAME, or one two running
+  projects share, is refused (exit 125), naming the running candidates.
+  Wherever two running projects share a name, each is shown by its id.
+  Listing and lookup read owners' locators and name locks only, and never
+  start or select a box. For a share, it revokes that box’s filesystem
   access; existing edits remain. It neither commits nor rolls back files and
   cannot stop host processes already executing box-written content. Stop from the recorded main root remains
   possible without configuration, including a hostile Git marker acquired
@@ -2323,7 +2336,7 @@ the project recipe's path, or `profile` for a profile recipe.
 ```
 pinfold -- CMD [args…]           start or join a project session
 pinfold start                   keep this project's box
-pinfold stop                    stop its observed box
+pinfold stop [NAME]             stop its observed box, or the named project's
 pinfold build [--profile NAME] [--no-cache] [--allow HOST]…   build this project's image, or a profile's; prints the ref
 pinfold profile [list]           list profiles: base, and editable directory or built in
 pinfold profile new NAME [--from PROFILE]   copy a profile to edit as files
@@ -2381,8 +2394,9 @@ empty command name exits 125 before project setup. Arguments must be UTF-8.
 Host paths in human diagnostics are control-character escaped; JSON uses
 normal JSON serialization.
 
-`start` and `stop` take no arguments and print nothing to stdout on success.
-They return 0 on success or 125 for a project infrastructure failure; host
+`start` takes no arguments and `stop` at most a project name; neither prints
+to stdout on success.
+They return 0 on success, or 125 for a refused NAME or a project infrastructure failure; host
 signals retain `128+n`.
 
 Project discovery (Terms) reads metadata only. No configuration is parsed before a live

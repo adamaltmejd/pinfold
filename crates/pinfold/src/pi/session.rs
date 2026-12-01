@@ -214,10 +214,17 @@ fn read_locator(root: &Path) -> io::Result<Option<Locator>> {
     let Some((host, _)) = sockets::open_host(false)? else {
         return Ok(None);
     };
+    let Some(locator) = read_locator_file(&host.join(format!("{}.project", key(root))))? else {
+        return Ok(None);
+    };
+    locator.validate(root)?;
+    Ok(Some(locator))
+}
+fn read_locator_file(path: &Path) -> io::Result<Option<Locator>> {
     let mut file = match File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(host.join(format!("{}.project", key(root))))
+        .open(path)
     {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -233,9 +240,91 @@ fn read_locator(root: &Path) -> io::Result<Option<Locator>> {
     }
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
-    let locator: Locator = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
-    locator.validate(root)?;
-    Ok(Some(locator))
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| unavailable())
+}
+
+/// The roots of the host's live project owners, read from their locators
+/// and name locks. Starts and selects nothing.
+fn running_roots() -> io::Result<Vec<PathBuf>> {
+    let Some((host, _)) = sockets::open_host(false)? else {
+        return Ok(Vec::new());
+    };
+    let mut roots = Vec::new();
+    for entry in crate::dirs::entries(&host)? {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "project") {
+            continue;
+        }
+        // An unreadable locator is a claim another command resolves.
+        let Ok(Some(locator)) = read_locator_file(&path) else {
+            continue;
+        };
+        if path.file_stem() == Some(key(&locator.root).as_ref())
+            && locator.validate(&locator.root).is_ok()
+            && ownership::name_alive(&locator.name)?
+        {
+            roots.push(locator.root);
+        }
+    }
+    roots.sort();
+    Ok(roots)
+}
+
+/// How `stop` names `root` to a caller: its project name, or its id when
+/// another running project shares the name.
+fn stop_target_name(root: &Path, running: &[PathBuf]) -> String {
+    let name = state::project_name(root);
+    if running
+        .iter()
+        .filter(|other| state::project_name(other) == name)
+        .count()
+        > 1
+    {
+        state::project_id(root)
+    } else {
+        name
+    }
+}
+
+/// The running project `target` names, by project name or id.
+fn named_root(target: &str) -> io::Result<PathBuf> {
+    let running = running_roots()?;
+    let matches: Vec<&PathBuf> = running
+        .iter()
+        .filter(|root| state::project_name(root) == target || state::project_id(root) == target)
+        .collect();
+    let list = |roots: &[&PathBuf]| {
+        roots
+            .iter()
+            .map(|root| {
+                format!(
+                    "{} ({})",
+                    stop_target_name(root, &running),
+                    terminal_text(&root.to_string_lossy())
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match matches[..] {
+        [root] => Ok(root.clone()),
+        [] if running.is_empty() => Err(io::Error::other(format!(
+            "no running project box is named {}; none is running",
+            terminal_text(target)
+        ))),
+        [] => Err(io::Error::other(format!(
+            "no running project box is named {}; running: {}",
+            terminal_text(target),
+            list(&running.iter().collect::<Vec<_>>())
+        ))),
+        _ => Err(io::Error::other(format!(
+            "{} names more than one running project box; stop one by its id: {}",
+            terminal_text(target),
+            list(&matches)
+        ))),
+    }
 }
 
 // Flock's destructor explicitly unlocks the shared open description. These
@@ -2016,9 +2105,11 @@ async fn draining_reply(event: Event, root: &Path, generation: &str) {
 }
 
 pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
-    if !args.is_empty() {
-        return Err(cli::usage("stop", "stop takes no arguments"));
-    }
+    let named = match args {
+        [] => None,
+        [name] if !name.is_empty() && !name.starts_with('-') => Some(name.as_str()),
+        _ => return Err(cli::usage("stop", "stop takes at most a project name")),
+    };
     let executor = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -2026,15 +2117,10 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
         let mut signals = Signals::with_hangup()?;
         let _executable = crate::update::working()?;
         let result = async {
-            let cwd = state::canonical(&std::env::current_dir()?)?;
-            let root = if cfg!(target_os = "macos") && read_locator(&cwd)?.is_some() {
-                cwd
+            let root = if let Some(named) = named {
+                named_root(named)?
             } else {
-                match Context::discover(&cwd) {
-                    Ok(context) => context.root,
-                    Err(_) if cfg!(target_os = "macos") && state::recorded(&cwd)? => cwd,
-                    Err(error) => return Err(error),
-                }
+                here()?
             };
             let _maintenance = maintenance(&root, &mut signals).await?;
             let stopped = async {
@@ -2103,21 +2189,62 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
             {
                 rex::remove_left(&state::project_id(&root));
             }
-            Ok(stopped)
+            Ok::<_, io::Error>((root, stopped))
         }
         .await;
         if let Some(signal) = signals.last() {
             return Ok(128 + signal as i32);
         }
-        // The exit status is settled; the line's write cannot change it.
-        let line = if result? {
-            "pinfold stop: stopped"
-        } else {
-            "pinfold stop: no box running"
+        // The exit status is settled; the lines' writes cannot change it.
+        let (root, stopped) = result?;
+        let lines = match (stopped, named) {
+            (true, _) => vec!["pinfold stop: stopped".to_string()],
+            (false, Some(_)) => vec!["pinfold stop: no box running".to_string()],
+            (false, None) => elsewhere(&root),
         };
-        let _ = forward_diagnostics(line, &mut signals).await;
+        for line in lines {
+            if forward_diagnostics(&line, &mut signals).await.is_err() {
+                break;
+            }
+        }
         Ok(0)
     })
+}
+
+/// The canonical project root `stop` without a name targets.
+fn here() -> io::Result<PathBuf> {
+    let cwd = state::canonical(&std::env::current_dir()?)?;
+    if cfg!(target_os = "macos") && read_locator(&cwd)?.is_some() {
+        return Ok(cwd);
+    }
+    match Context::discover(&cwd) {
+        Ok(context) => Ok(context.root),
+        Err(_) if cfg!(target_os = "macos") && state::recorded(&cwd)? => Ok(cwd),
+        Err(error) => Err(error),
+    }
+}
+
+/// `stop`'s report when `root` has no box: the other running project
+/// boxes and how to stop one.
+fn elsewhere(root: &Path) -> Vec<String> {
+    let mut lines = vec!["pinfold stop: no box running here".to_string()];
+    // The listing is advice; a failure to read it leaves the report as it is.
+    let running = running_roots().unwrap_or_default();
+    let others: Vec<&PathBuf> = running.iter().filter(|other| *other != root).collect();
+    if others.is_empty() {
+        return lines;
+    }
+    let names: Vec<String> = others
+        .iter()
+        .map(|other| stop_target_name(other, &running))
+        .collect();
+    let width = names.iter().map(String::len).max().unwrap_or(0);
+    lines.push("Running project boxes:".to_string());
+    for (name, other) in names.iter().zip(&others) {
+        lines.push(format!("  {name:width$}  {}", other.to_string_lossy()));
+    }
+    lines.push("Stop one with `pinfold stop NAME`.".to_string());
+    lines
 }
 
 async fn stop_target(
