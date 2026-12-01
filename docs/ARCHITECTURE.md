@@ -747,7 +747,8 @@ run ...` (or `events`); it may never have existed or have been removed
   artifacts); `vcpu_count` and memory from `cpus` and `memory`, or 4 and
   1G when the box spec omits them (a project box's spec always names
   both, from Configuration); no swap; the image's `Env` as defaults under
-  the spec's `env`; an empty `/etc/resolv.conf`; a memory balloon
+  the spec's `env`; an empty `/etc/resolv.conf`; an `/etc/hosts` naming
+  only `localhost`; a memory balloon
   (Memory); on macOS, an entropy device, as every VZ VM has.
   Firecracker adds its own seccomp filters. The box owner runs it as the
   user in the VMM jail with a parent-death signal.
