@@ -46,6 +46,17 @@ pub use firecracker::{Prepared, Proxy, Vm as Child, prepare, proxy};
 #[cfg(target_os = "macos")]
 pub use vz::boxes::{Box as Child, Prepared, Proxy, prepare, proxy};
 
+/// How a requested stop left the VM (Transport).
+pub enum Stopped {
+    /// The guest synced and unmounted the box's disks.
+    Clean,
+    /// The unmount failed or went unanswered.
+    Unclean,
+    /// The VM ended on its own before the unmount reply: the `exited`
+    /// detail.
+    Exited(String),
+}
+
 /// An exit code, or `128+n` for signal `n`, as an exit status: a SIGKILLed
 /// VMM's is 137.
 pub(crate) fn exit_status(code: i32) -> ExitStatus {

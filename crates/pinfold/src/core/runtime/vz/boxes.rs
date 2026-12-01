@@ -28,7 +28,7 @@ use crate::core::plan::{Plan, Values};
 use crate::core::runtime::boot::{self, Boot, Drives};
 use crate::core::runtime::sockets::Sockets;
 use crate::core::runtime::vsock::{self, Dial};
-use crate::core::runtime::{Runtime, running, tmp_image};
+use crate::core::runtime::{Runtime, Stopped, running, tmp_image};
 use crate::core::{artifacts, pipe, proxy};
 use crate::init::exec_wire::{FrameReader, read_frame, write_frame};
 use crate::init::{CONTROL_PORT, EXEC_PORT, HEARTBEAT};
@@ -278,8 +278,8 @@ enum Request {
     /// The memory stream, once ready.
     Heartbeat(UnixStream),
     /// Stop the VM, unless it already ended, and answer once VZ reports it
-    /// stopped.
-    Stop(oneshot::Sender<io::Result<()>>),
+    /// stopped: the `exited` detail when it ended on its own.
+    Stop(oneshot::Sender<io::Result<Option<String>>>),
 }
 
 /// A box's VM, owned by its `box up`.
@@ -434,15 +434,12 @@ impl Box {
     }
 
     /// Unmount the box's disks through PID 1, end the broker's relays,
-    /// then stop the VM through VZ. True when the guest synced and
-    /// unmounted them. An error leaves the VM's state unconfirmed, so the
-    /// caller keeps the claim. The watcher classifies an end until the
-    /// stop: the memory stream outlives the unmount.
-    pub async fn down(&mut self) -> io::Result<bool> {
+    /// then stop the VM through VZ. An error leaves the VM's state
+    /// unconfirmed, so the caller keeps the claim. The watcher classifies
+    /// an end until the stop: the memory stream outlives the unmount.
+    pub async fn down(&mut self) -> io::Result<Stopped> {
         let worker = self.cancel_boot().await;
-        let clean = if self.ended.borrow().is_some() {
-            false
-        } else {
+        let clean = self.ended.borrow().is_none() && {
             let guest = Guest(self.connector.clone());
             matches!(
                 tokio::task::spawn_blocking(move || vsock::unmount(&guest)).await,
@@ -460,7 +457,13 @@ impl Box {
                 .unwrap_or_else(|_| Err(io::Error::other("the box's watcher ended"))),
             Err(_) => Err(io::Error::other("the box's watcher ended")),
         };
-        stopped.and(worker).map(|()| clean)
+        stopped
+            .and_then(|exited| worker.map(|()| exited))
+            .map(|exited| match exited {
+                _ if clean => Stopped::Clean,
+                Some(detail) => Stopped::Exited(detail),
+                None => Stopped::Unclean,
+            })
     }
 }
 
@@ -538,9 +541,9 @@ fn watch_vm(
             Some(Request::Heartbeat(stream)) => heartbeat = Some((stream, FrameReader::default())),
             Some(Request::Stop(answer)) => {
                 let result = match (vm.take(), stopped.take()) {
-                    (Some(vm), _) => vm.stop(),
-                    (None, Some(result)) => result,
-                    (None, None) => Ok(()),
+                    (Some(vm), _) => vm.stop().map(|()| None),
+                    (None, Some(result)) => result.map(|()| ended.borrow().clone()),
+                    (None, None) => Ok(None),
                 };
                 end("stopped");
                 let _ = answer.send(result);

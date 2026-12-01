@@ -918,7 +918,9 @@ a host kernel bug.
 - **Firecracker:** the socket is the VM's vsock path for host port 3128,
   mode 0600 in a 0700 dir; a guest connection to CID 2 port 3128 reaches
   it. Exec and the unmount request run over the VM's own vsock socket,
-  in the same directory.
+  in the same directory. A guest restart ends the VMM; one that ends
+  before a successful unmount reply ends the box as `exited`, detail its
+  exit status.
 - **VZ:** the proxy listens on the VM's vsock device for host port 3128,
   inside the pinfold process; no host socket file exists for it. Exec,
   the memory stream (Memory) and the unmount request are connections the
@@ -937,8 +939,10 @@ a host kernel bug.
   owner requested, the owner ends and the claim stays unclean (Lifecycle). Either event the owner has handled
   before the boot handshake completes follows the `failed` contract
   (Process interface); a later one may instead be `exited` after `ready`.
-- **Both:** the host listens for init's boot connection only until the
-  box is ready, and closes that listener then. No other host port has a
+- **Both:** an end classified before a successful unmount reply is the
+  run's `down` reason and terminal record even during a requested stop;
+  only an audit failure takes precedence. The host listens for init's
+  boot connection only until the box is ready, and closes that listener then. No other host port has a
   listener once the box is ready, so a guest connection to CID 2 on any
   other port is reset. pinfold's guest
   kernel has no vsock loopback, so only the host can connect to a guest

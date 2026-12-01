@@ -13,7 +13,7 @@ use crate::core::disk::Seeding;
 use crate::core::plan::{Disk, Env, Login, Mount, MountKind, Plan, Route, Values, valid_name};
 use crate::core::profile::{Profile, Seed};
 use crate::core::runs::{self, Terminal};
-use crate::core::runtime::{self, BoxInfo, Child, Prepared, runtime};
+use crate::core::runtime::{self, BoxInfo, Child, Prepared, Stopped, runtime};
 use crate::core::{ca, disk, login, ownership, proxy};
 use crate::dirs;
 
@@ -42,6 +42,9 @@ pub struct Box {
     /// every handoff is dropped.
     _endpoint: Option<runtime::Proxy>,
     audit_done: Option<bool>,
+    /// The `exited` detail when the VM ended on its own during `down`,
+    /// before the unmount reply: it overrides the caller's reason.
+    exited: Option<String>,
     terminal_attempted: bool,
     down: bool,
 }
@@ -512,6 +515,7 @@ impl Box {
             proxy: progress.proxy,
             _endpoint: progress.endpoint,
             audit_done: progress.audit_done,
+            exited: None,
             terminal_attempted: false,
             down: false,
             child: progress.child.expect("a started box has a runtime child"),
@@ -531,6 +535,8 @@ impl Box {
             .await;
         let reason = if self.audit_failed() {
             Ok(Shutdown::AuditLog)
+        } else if let Some(detail) = self.exited.clone() {
+            Ok(Shutdown::BoxExited(detail))
         } else {
             reason
         }?;
@@ -581,7 +587,9 @@ impl Box {
 
     /// Stop and remove the box, write `terminal` as the run's terminal
     /// record, then delete its state directory and acknowledge `box down`.
-    /// `None` writes no terminal record unless the egress audit failed.
+    /// `None` writes no terminal record unless the egress audit failed. A
+    /// VM that ended on its own before the unmount reply records `exited`
+    /// over the caller's reason (Transport).
     pub async fn down(&mut self, terminal: Option<Terminal>) -> io::Result<()> {
         if self.down {
             return Ok(());
@@ -590,15 +598,22 @@ impl Box {
         // already sees the end. A box that may still run gets none.
         let removed = self.child.down().await;
         let workers = stop_proxy(&mut self.proxy);
+        if let Ok(Stopped::Exited(detail)) = &removed
+            && terminal.is_some()
+        {
+            self.exited = Some(detail.clone());
+        }
         let terminal = if self.audit_failed() {
             Some(Shutdown::AuditLog.terminal())
+        } else if let Some(detail) = self.exited.clone() {
+            Some(Shutdown::BoxExited(detail).terminal())
         } else {
             terminal
         };
         let result = removed
-            .and_then(|synced| workers.map(|()| synced))
-            .and_then(|synced| {
-                if synced {
+            .and_then(|stopped| workers.map(|()| stopped))
+            .and_then(|stopped| {
+                if matches!(stopped, Stopped::Clean) {
                     disk::detached(&self.disks)
                 } else {
                     Ok(())
