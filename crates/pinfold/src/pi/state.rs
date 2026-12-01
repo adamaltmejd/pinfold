@@ -81,9 +81,8 @@ pub(crate) fn canonical(path: &Path) -> io::Result<PathBuf> {
     })
 }
 
-/// The id for an already canonical `root`. The project's configuration
-/// directory uses the same id.
-pub fn project_id(root: &Path) -> String {
+/// The project name (Terms) of an already canonical `root`.
+pub fn project_name(root: &Path) -> String {
     let mut name = root
         .file_name()
         .and_then(|name| name.to_str())
@@ -94,10 +93,15 @@ pub fn project_id(root: &Path) -> String {
             )
         })
         .unwrap_or_else(|| "root".to_string());
-    // The cosmetic name is at most 32 ASCII bytes (pi layer).
     name.truncate(32);
+    name
+}
+
+/// The project id (Terms) of an already canonical `root`. The project's
+/// configuration directory uses the same id.
+pub fn project_id(root: &Path) -> String {
     let hash = sha256_hex(root.as_os_str().as_encoded_bytes());
-    format!("{name}-{}", &hash[..12])
+    format!("{}-{}", project_name(root), &hash[..12])
 }
 
 /// One project state dir, as Maintenance sees it.
