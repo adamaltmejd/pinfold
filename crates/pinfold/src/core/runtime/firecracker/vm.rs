@@ -21,7 +21,7 @@ use crate::core::pipe::check_cancel;
 use crate::core::plan::{Plan, Values};
 use crate::core::proxy;
 use crate::core::runtime::sockets::Sockets;
-use crate::core::runtime::{TMP_BYTES, TMP_MKFS_OPTIONS, tmp_image};
+use crate::core::runtime::{Stopped, TMP_BYTES, TMP_MKFS_OPTIONS, tmp_image};
 
 /// Exactly these: no secret ever reaches a kernel command line.
 const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1 pci=off init=/pinfold -- init boot";
@@ -313,23 +313,25 @@ impl Vm {
         Ok(())
     }
 
-    /// Unmount the box's disks through PID 1, then end the VMM. True when
-    /// the guest synced and unmounted them.
-    pub async fn down(&mut self) -> io::Result<bool> {
+    /// Unmount the box's disks through PID 1, then end the VMM.
+    pub async fn down(&mut self) -> io::Result<Stopped> {
         let worker = self.cancel_boot().await;
         // A failed check takes the full path: unmount, then kill.
-        if matches!(self.vmm.exited(), Ok(true)) {
-            self.vmm.wait().await?;
-            return worker.map(|()| false);
-        }
-        let sockets = self.sockets.clone();
-        let clean = matches!(
-            tokio::task::spawn_blocking(move || vsock::unmount(&sockets)).await,
-            Ok(Ok(()))
-        );
+        let clean = !matches!(self.vmm.exited(), Ok(true)) && {
+            let sockets = self.sockets.clone();
+            matches!(
+                tokio::task::spawn_blocking(move || vsock::unmount(&sockets)).await,
+                Ok(Ok(()))
+            )
+        };
         self.vmm.kill()?;
-        self.vmm.wait().await?;
-        worker.map(|()| clean)
+        // A guest restart ends the VMM itself; only this kill is 137.
+        let stopped = match self.vmm.wait().await? {
+            _ if clean => Stopped::Clean,
+            137 => Stopped::Unclean,
+            code => Stopped::Exited(super::super::exit_status(code).to_string()),
+        };
+        worker.map(|()| stopped)
     }
 }
 
