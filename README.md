@@ -190,7 +190,7 @@ its command's process group gets TERM, then KILL. Joining keeps the running
 policy and credentials; changed host roots or effective configuration refuse as
 `config-changed`, so stop the box first. `start` and `stop` print nothing to stdout. Edits to a share remain after stop.
 `pinfold stop NAME` stops another project's box from anywhere, by project
-name (its folder's name) or, where two share a name, by the id `stop` lists.
+name (its folder's name, sanitised) or id, as bare `pinfold stop` lists them.
 
 Arguments after `--` pass literally to the command, including `--help`.
 Command exit codes pass through; a pinfold failure exits 125. CMD owns

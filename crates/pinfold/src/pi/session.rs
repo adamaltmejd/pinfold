@@ -245,13 +245,13 @@ fn read_locator_file(path: &Path) -> io::Result<Option<Locator>> {
         .map_err(|_| unavailable())
 }
 
-/// The roots of the host's live project owners, read from their locators
-/// and name locks. Starts and selects nothing.
-fn running_roots() -> io::Result<Vec<PathBuf>> {
+/// The host's live project owners, by root, read from their locators and
+/// name locks. Starts and selects nothing.
+fn running_owners() -> io::Result<Vec<Locator>> {
     let Some((host, _)) = sockets::open_host(false)? else {
         return Ok(Vec::new());
     };
-    let mut roots = Vec::new();
+    let mut owners = Vec::new();
     for entry in crate::dirs::entries(&host)? {
         let path = entry.path();
         if path.extension().is_none_or(|e| e != "project") {
@@ -265,11 +265,15 @@ fn running_roots() -> io::Result<Vec<PathBuf>> {
             && locator.validate(&locator.root).is_ok()
             && ownership::name_alive(&locator.name)?
         {
-            roots.push(locator.root);
+            owners.push(locator);
         }
     }
-    roots.sort();
-    Ok(roots)
+    owners.sort_by(|a, b| a.root.cmp(&b.root));
+    Ok(owners)
+}
+
+fn running_roots() -> io::Result<Vec<PathBuf>> {
+    Ok(running_owners()?.into_iter().map(|o| o.root).collect())
 }
 
 /// How `stop` names `root` to a caller: its project name, or its id when
@@ -288,9 +292,11 @@ fn stop_target_name(root: &Path, running: &[PathBuf]) -> String {
     }
 }
 
-/// The running project `target` names, by project name or id.
-fn named_root(target: &str) -> io::Result<PathBuf> {
-    let running = running_roots()?;
+/// The running project owner `target` names, by project name or id: the
+/// observation `stop` then targets, so it never stops a replacement.
+fn named_owner(target: &str) -> io::Result<Locator> {
+    let owners = running_owners()?;
+    let running: Vec<PathBuf> = owners.iter().map(|o| o.root.clone()).collect();
     let matches: Vec<&PathBuf> = running
         .iter()
         .filter(|root| state::project_name(root) == target || state::project_id(root) == target)
@@ -309,7 +315,10 @@ fn named_root(target: &str) -> io::Result<PathBuf> {
             .join(", ")
     };
     match matches[..] {
-        [root] => Ok(root.clone()),
+        [root] => Ok(owners
+            .into_iter()
+            .find(|o| &o.root == root)
+            .expect("a match is a listed owner")),
         [] if running.is_empty() => Err(io::Error::other(format!(
             "no running project box is named {}; none is running",
             terminal_text(target)
@@ -2117,15 +2126,16 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
         let mut signals = Signals::with_hangup()?;
         let _executable = crate::update::working()?;
         let result = async {
-            let root = if let Some(named) = named {
-                named_root(named)?
+            let (root, observed) = if let Some(named) = named {
+                let owner = named_owner(named)?;
+                (owner.root.clone(), Some(owner))
             } else {
-                here()?
+                (here()?, None)
             };
             let _maintenance = maintenance(&root, &mut signals).await?;
             let stopped = async {
                 let deadline = Instant::now() + CONTROL;
-                let mut target: Option<Locator> = None;
+                let mut target: Option<Locator> = observed;
                 loop {
                     if target.is_none() {
                         target = read_locator(&root)?;
