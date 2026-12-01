@@ -1365,7 +1365,10 @@ Daemon and RUN use the production proxy and audit. The initial build hosts are
 `release-assets.githubusercontent.com`, `downloads.claude.ai`,
 `registry.npmjs.org` and `cli.github.com`. `build` and `image build`
 accept repeatable `--allow HOST` exact DNS additions, independently of agent
-policy. A recipe grants no network authority. Denials keep the proxy's stable
+policy. `build` also adds the configured `build_allow` hosts (Configuration),
+validated the same way; `image build` reads no configuration. A Containerfile
+grants no network authority; only the caller's flags and configuration do.
+Denials keep the proxy's stable
 reasons. Build records name their audit log on stderr and use normal retained
 run records. Each build's egress log has the same cap; exhausting
 it fails the build before the catalog commit and
@@ -2229,7 +2232,9 @@ automatic maintenance or notices.
 Layers: environment > the project's file > the profile's `pinfold.toml` >
 each base's `pinfold.toml`, nearest first > built-in defaults. Each key takes the highest layer that sets it, lists
 included: a list replaces the ones below it, and `allow = []` allows
-nothing. An environment variable that is set, even empty, sets its key.
+nothing. `build_allow` only adds to a build's initial build hosts, so
+`build_allow = []` adds none. `pinfold build` builds each image of the chain
+with the one merged list; `build --profile` reads the profile's chain only. An environment variable that is set, even empty, sets its key.
 An override containing non-UTF-8 bytes is refused, naming only its key.
 A `PINFOLD_ENV_` variable whose name is not UTF-8 is refused the same
 way, as `PINFOLD_ENV_*`, naming no part of its name or value; its value
@@ -2270,6 +2275,7 @@ variable, without its value. Secrets belong in `from`.
 | `base` | — | — | The profile this one builds on (Profiles); profile file only |
 | `image` | — | — | Local image reference, independent of the profile; project overrides profile |
 | `allow` | `PINFOLD_ALLOW` | `api.anthropic.com`, `platform.claude.com`, `api.openai.com`, `auth.openai.com`, `chatgpt.com`, `openrouter.ai`, `opencode.ai`, `registry.npmjs.org`, `pi.dev` | Hosts the proxy lets through |
+| `build_allow` | — | `[]` | Exact hosts `pinfold build` adds to its build hosts (Image preparation); not box policy |
 | `routes` | `PINFOLD_ROUTES` | `{}` | Proxy routes: `name = "host:port"` for a host service, an injecting route `name = { to = "https://…", headers = { Authorization = { from = "VAR", prefix = "Bearer " } } }`, a pi login route `name = { login = "pi", provider = "openrouter", from = "OPENROUTER_API_KEY" }`, or a github login route `name = { login = "github", from = "op://…" }` (see Egress proxy) |
 | `mounts` | — | — | The project mount, then folders (above); project file only |
 | `cpus` | `PINFOLD_CPUS` | 4 | |
@@ -2305,7 +2311,8 @@ and `mount`, containing `kind`, canonical `host` and `guest` (Project mount).
 `project.folders` lists each folder as `{host, guest, kind}`,
 `host` as configured with `~/` expanded, `kind` `readonly` or `share`.
 `project.disks.home` names the persistent home disk. `project.disks.project`
-names the disk for a disk project and is null for a share. `home_disk_size`
+names the disk for a disk project and is null for a share. `build_allow`
+lists the configured build hosts. `home_disk_size`
 and `project_disk_size` give the size a new disk is created at, the default
 when unset; `project_disk_size` is null for a share. `config` is the
 project’s configuration file. `profile_chain` lists the selected profile,
