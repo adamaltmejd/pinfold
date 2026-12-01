@@ -1,0 +1,29 @@
+mode=primed trial=1 elapsed=.457 history_kept=y head=guest-primed-1 parents=54907cc3b559079999e49f9746db08ff87d97c04 tree=[a b g ] status=[] fsck=0 box=[rc=0 ]
+mode=primed trial=2 elapsed=.430 history_kept=n head=guest-primed-2 parents= tree=[g ] status=[?? a;?? b;] fsck=0 box=[rc=0 ]
+  reset main to the host commit
+mode=primed trial=3 elapsed=.351 history_kept=n head=guest-primed-3 parents= tree=[g ] status=[?? a;?? b;] fsck=0 box=[rc=0 ]
+  reset main to the host commit
+mode=primed trial=4 elapsed=.461 history_kept=n head=guest-primed-4 parents= tree=[g ] status=[?? a;?? b;] fsck=0 box=[rc=0 ]
+  reset main to the host commit
+mode=primed trial=5 elapsed=.522 history_kept=n head=guest-primed-5 parents= tree=[g ] status=[?? a;?? b;] fsck=0 box=[rc=0 ]
+  reset main to the host commit
+mode=primed trial=6 elapsed=.446 history_kept=n head=guest-primed-6 parents= tree=[g ] status=[?? a;?? b;] fsck=0 box=[rc=0 ]
+  reset main to the host commit
+mode=primed trial=7 elapsed=.458 history_kept=n head=guest-primed-7 parents= tree=[g ] status=[?? a;?? b;] fsck=0 box=[rc=0 ]
+  reset main to the host commit
+mode=primed trial=8 elapsed=.527 history_kept=n head=guest-primed-8 parents= tree=[g ] status=[?? a;?? b;] fsck=0 box=[rc=0 ]
+  reset main to the host commit
+mode=primed trial=9 elapsed=.493 history_kept=n head=guest-primed-9 parents= tree=[g ] status=[?? a;?? b;] fsck=0 box=[rc=0 ]
+  reset main to the host commit
+mode=primed trial=10 elapsed=.474 history_kept=n head=guest-primed-10 parents= tree=[g ] status=[?? a;?? b;] fsck=0 box=[rc=0 ]
+  reset main to the host commit
+mode=unprimed trial=1 elapsed=.471 history_kept=y head=guest-unprimed-1 parents=c7f0f757b1638b7a7072a99cca5b08376a357f2c tree=[a b g ] status=[] fsck=0 box=[rc=0 ]
+mode=unprimed trial=2 elapsed=.468 history_kept=y head=guest-unprimed-2 parents=791a9891ab6dd3ea9632f039fc8b3a7e4dd3fdf8 tree=[a b g ] status=[] fsck=0 box=[rc=0 ]
+mode=unprimed trial=3 elapsed=.454 history_kept=y head=guest-unprimed-3 parents=062706ef42ecf0f948157a46ec8c3994a74784a1 tree=[a b g ] status=[] fsck=0 box=[rc=0 ]
+mode=unprimed trial=4 elapsed=.505 history_kept=y head=guest-unprimed-4 parents=0e76f0575f4938c9d732b10b3001f9b056b98192 tree=[a b g ] status=[] fsck=0 box=[rc=0 ]
+mode=unprimed trial=5 elapsed=.508 history_kept=y head=guest-unprimed-5 parents=df73190c73c7577c3659be8a034d69a7d6070fd5 tree=[a b g ] status=[] fsck=0 box=[rc=0 ]
+mode=unprimed trial=6 elapsed=.481 history_kept=y head=guest-unprimed-6 parents=86d0cb39296d3b91476a22c88b9f90337cc86731 tree=[a b g ] status=[] fsck=0 box=[rc=0 ]
+mode=unprimed trial=7 elapsed=.551 history_kept=y head=guest-unprimed-7 parents=8260523148dc74311dcdd327b1b7cb5e13e228db tree=[a b g ] status=[] fsck=0 box=[rc=0 ]
+mode=unprimed trial=8 elapsed=.379 history_kept=y head=guest-unprimed-8 parents=76a958a9b8806e87850c8fa05297a51793d9fff3 tree=[a b g ] status=[] fsck=0 box=[rc=0 ]
+mode=unprimed trial=9 elapsed=.282 history_kept=y head=guest-unprimed-9 parents=7f11f720a6f9ef15ca4a2cc4fc45facc1cc77359 tree=[a b g ] status=[] fsck=0 box=[rc=0 ]
+mode=unprimed trial=10 elapsed=2.826 history_kept=y head=guest-unprimed-10 parents=00a3cab60c5a15ef0f37d0d3f3aed69c5a8c50ed tree=[a b g ] status=[] fsck=0 box=[rc=0 ]

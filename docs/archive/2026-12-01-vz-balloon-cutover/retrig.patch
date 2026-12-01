@@ -1,0 +1,61 @@
+--- /Users/adam/code/pinfold/.claude/worktrees/vz-measurements/crates/pinfold/src/core/runtime/vz/balloon.rs	2026-12-01 22:03:51
++++ retrig/crates/pinfold/src/core/runtime/vz/balloon.rs	2026-12-01 23:05:04
+@@ -69,6 +69,8 @@
+     /// When the host returned to normal, and whether the margin relaxed
+     /// since.
+     normal: Option<(Instant, bool)>,
++    /// Scratch trial only: after a shrink, restore to full once and reshrink.
++    retry: Option<(Instant, u64, u8)>,
+ }
+ 
+ impl Controller {
+@@ -80,6 +82,7 @@
+             high: 0,
+             recent: VecDeque::new(),
+             normal: None,
++            retry: None,
+         }
+     }
+ 
+@@ -100,6 +103,17 @@
+         {
+             self.recent.pop_front();
+         }
++        if let Some((at, saved, stage)) = self.retry {
++            let wait = std::fs::read_to_string("/private/tmp/claude-501/-Users-adam-code-pinfold/5a217beb-34fb-42a7-95a3-cb20eb8e5ad9/scratchpad/retry.conf").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(u64::MAX);
++            if stage == 0 && now.duration_since(at) >= Duration::from_secs(wait) {
++                self.retry = Some((at, saved, 1));
++                return Some(self.full);
++            }
++            if stage == 1 {
++                self.retry = Some((at, saved, 2));
++                return Some(saved);
++            }
++        }
+         if pressure {
+             self.normal = None;
+         } else if self.normal.is_none() {
+@@ -127,6 +141,7 @@
+             return None;
+         }
+         self.high = used;
++        self.retry = Some((now, wanted.min(self.full), 0));
+         self.set(wanted)
+     }
+ 
+--- /Users/adam/code/pinfold/.claude/worktrees/vz-measurements/crates/pinfold/src/core/runtime/vz/boxes.rs	2026-12-01 22:03:51
++++ retrig/crates/pinfold/src/core/runtime/vz/boxes.rs	2026-12-01 22:59:18
+@@ -572,6 +572,13 @@
+                     && let Some(target) =
+                         controller.sample(&sample, balloon::host_pressure(), Instant::now())
+                 {
++                    if let Ok(path) = std::fs::read_to_string("/private/tmp/claude-501/-Users-adam-code-pinfold/5a217beb-34fb-42a7-95a3-cb20eb8e5ad9/scratchpad/targets-path.conf").map(|p| p.trim().to_string()) {
++                        use std::io::Write as _;
++                        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
++                            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
++                            let _ = writeln!(f, "{:.3} target {}", t.as_secs_f64(), target);
++                        }
++                    }
+                     running.set_balloon(target);
+                 }
+             });

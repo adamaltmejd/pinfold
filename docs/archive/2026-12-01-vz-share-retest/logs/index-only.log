@@ -1,0 +1,40 @@
+delay=0 trial=1 replaced=y elapsed=.485 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0 trial=2 replaced=y elapsed=.465 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0 trial=3 replaced=y elapsed=.462 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0 trial=4 replaced=y elapsed=.454 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0 trial=5 replaced=y elapsed=.462 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0 trial=6 replaced=y elapsed=.442 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0 trial=7 replaced=y elapsed=.471 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0 trial=8 replaced=y elapsed=.468 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0 trial=9 replaced=y elapsed=.439 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0 trial=10 replaced=y elapsed=.440 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0.5 trial=1 replaced=y elapsed=.948 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0.5 trial=2 replaced=y elapsed=.943 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0.5 trial=3 replaced=y elapsed=.948 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0.5 trial=4 replaced=y elapsed=.981 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0.5 trial=5 replaced=y elapsed=.980 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0.5 trial=6 replaced=y elapsed=.950 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0.5 trial=7 replaced=y elapsed=.979 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0.5 trial=8 replaced=y elapsed=.976 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0.5 trial=9 replaced=y elapsed=.978 box=[st=D a;D b;?? a;?? b; cached=D a;D b; log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=0.5 trial=10 replaced=y elapsed=.980 box=[st=D a;D b;?? a;?? b; cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=1 trial=1 replaced=y elapsed=1.479 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=1 trial=2 replaced=y elapsed=1.475 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=1 trial=3 replaced=y elapsed=1.451 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=1 trial=4 replaced=y elapsed=1.440 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=1 trial=5 replaced=y elapsed=1.466 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=1 trial=6 replaced=y elapsed=1.477 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=1 trial=7 replaced=y elapsed=1.482 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=1 trial=8 replaced=y elapsed=1.483 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=1 trial=9 replaced=y elapsed=1.503 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=1 trial=10 replaced=y elapsed=1.501 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=2 trial=1 replaced=y elapsed=2.517 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=2 trial=2 replaced=y elapsed=2.503 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=2 trial=3 replaced=y elapsed=2.502 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=2 trial=4 replaced=y elapsed=2.466 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=2 trial=5 replaced=y elapsed=2.508 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=2 trial=6 replaced=y elapsed=2.477 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=2 trial=7 replaced=y elapsed=2.521 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=2 trial=8 replaced=y elapsed=2.512 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=2 trial=9 replaced=y elapsed=2.517 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
+delay=2 trial=10 replaced=y elapsed=2.514 box=[st= cached= log=c0 ] host_status=[] host_cached=[] fsck=0
