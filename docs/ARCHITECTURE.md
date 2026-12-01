@@ -1938,7 +1938,7 @@ its project.
   the control deadline, and remain signal-cancellable. Teardown failure is reported as
   `teardown-failed` on stderr and in the run record.
 - **Rex (macOS):** `pinfold start` asks its owner for a Rex relay when
-  `REX_SESSION` is set and stdin, stdout and stderr are terminals. The relay is
+  `REX_BLOCK` is set and stdin, stdout and stderr are terminals. The relay is
   set up only when `rex` runs in the box (`rex --autostart=false version`
   succeeds) and the Rex app's Remote Control preference (`defaults read
   com.superlogical.rex rex.client.remoteControl`) reads `0`, both before and

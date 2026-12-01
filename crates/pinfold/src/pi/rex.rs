@@ -49,7 +49,7 @@ pub(crate) enum Status {
 /// A start asks for the relay only in a Rex pane, with terminals.
 pub(crate) fn wanted() -> bool {
     cfg!(target_os = "macos")
-        && std::env::var_os("REX_SESSION").is_some()
+        && std::env::var_os("REX_BLOCK").is_some()
         && io::stdin().is_terminal()
         && io::stdout().is_terminal()
         && io::stderr().is_terminal()
