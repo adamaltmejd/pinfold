@@ -441,12 +441,17 @@ fn prepare(host: &mut UnixStream, builder: bool) -> io::Result<(Request, OwnedFd
     )?;
     let etc = root.join("etc");
     fs::create_dir_all(&etc)?;
-    match fs::remove_file(etc.join("resolv.conf")) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => File::create(etc.join("resolv.conf")).map(drop)?,
-    }
     // Container runtimes supply /etc/hosts, so images ship without one.
-    fs::write(etc.join("hosts"), "127.0.0.1\tlocalhost\n::1\tlocalhost\n")?;
+    // Each file is made new, so an image's symlink or mode never carries over.
+    for (name, contents) in [
+        ("resolv.conf", ""),
+        ("hosts", "127.0.0.1\tlocalhost\n::1\tlocalhost\n"),
+    ] {
+        match fs::remove_file(etc.join(name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => fs::write(etc.join(name), contents)?,
+        }
+    }
     if !request.trust.is_empty() {
         write_bundle(root, &request.trust)
             .map_err(|error| io::Error::other(format!("write {}: {error}", super::BUNDLE)))?;
