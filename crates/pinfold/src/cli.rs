@@ -1845,6 +1845,7 @@ fn config_report(
         "image_error": image_error,
         "containerfile": if config.image.is_some() { None } else { Some(match &config.containerfile { Some((path, _)) => utf8(path, "project Containerfile")?, None => "profile" }) },
         "egress": { "allow": &config.allow, "routes": &config.routes },
+        "build_allow": &config.build_allow,
         "cpus": config.cpus,
         "memory": &config.memory,
         "home_disk_size": config.home_disk_size.as_deref().unwrap_or(crate::core::plan::DEFAULT_DISK_SIZE),
@@ -1956,9 +1957,13 @@ pub fn build(args: &[String]) -> io::Result<i32> {
             }
         }
     }
-    image::check_build_allow(&allow).map_err(|error| usage("build", &error))?;
-    let (profile, project) = match profile_name {
-        Some(name) => (Profile::load(name)?, None),
+    image::check_build_allow("build --allow", &allow).map_err(|error| usage("build", &error))?;
+    let (profile, project, configured) = match profile_name {
+        Some(name) => {
+            let profile = Profile::load(name)?;
+            let configured = crate::config::profile_build_allow(&profile)?;
+            (profile, None, configured)
+        }
         None => {
             let (root, config) = project_config(&std::env::current_dir()?)?;
             config.check_host_paths(&root)?;
@@ -1971,9 +1976,11 @@ pub fn build(args: &[String]) -> io::Result<i32> {
             let project = config
                 .containerfile
                 .map(|(_, bytes)| (crate::pi::state::project_id(&root), bytes));
-            (config.profile, project)
+            (config.profile, project, config.build_allow)
         }
     };
+    // Both add to the initial build hosts.
+    let allow: Vec<String> = configured.into_iter().chain(allow).collect();
     if project.is_none() && profile.recipe().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

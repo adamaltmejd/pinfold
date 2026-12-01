@@ -82,6 +82,8 @@ impl ProjectMount {
 # image = \"localhost/pinfold/image-my-image:latest\"
 # Hosts the box may reach; replaces the default list:
 # allow = [\"api.anthropic.com\", \"github.com\"]
+# Exact hosts `pinfold build` may reach besides its own; replaces the profile's list:
+# build_allow = [\"cloud.r-project.org\"]
 # HTTP services on this machine the box may reach as http://NAME:
 # routes = {{ api = \"127.0.0.1:8080\" }}
 # CPUs and memory for the box:
@@ -287,6 +289,8 @@ pub struct Config {
     /// and its bytes, read once at load time so a build uses what was read.
     pub containerfile: Option<(PathBuf, Vec<u8>)>,
     pub allow: Vec<String>,
+    /// Exact hosts a build adds to its initial build hosts; never box policy.
+    pub build_allow: Vec<String>,
     pub routes: BTreeMap<String, Route>,
     pub cpus: f64,
     pub memory: String,
@@ -399,16 +403,7 @@ impl Config {
             ));
         }
         let top = project.over(Layer::from_env()?);
-        // The chain's root first: each profile's keys replace its base's.
-        let mut merged = Layer::default();
-        for link in profile.links() {
-            let source = format!("profile {:?} pinfold.toml", link.name);
-            let layer = Layer::parse(&link.config, &source)?;
-            if layer.mounts.is_some() {
-                return Err(invalid(&source, "`mounts` is a project key"));
-            }
-            merged = merged.over(layer);
-        }
+        let merged = Layer::profile_chain(&profile)?;
         let containerfile = read_optional(&dir.join("Containerfile"))?
             .map(|bytes| (dir.join("Containerfile"), bytes));
         let merged = merged.over(top);
@@ -450,6 +445,7 @@ impl Config {
         };
         let home_disk_size = disk_size("home_disk_size", merged.home_disk_size)?;
         let project_disk_size = disk_size("project_disk_size", merged.project_disk_size)?;
+        let build_allow = checked_build_allow(merged.build_allow)?;
         Ok(Config {
             mount,
             folders: Vec::new(),
@@ -462,6 +458,7 @@ impl Config {
             allow: merged
                 .allow
                 .unwrap_or_else(|| DEFAULT_ALLOW.iter().map(|host| host.to_string()).collect()),
+            build_allow,
             routes: merged.routes.unwrap_or_default(),
             cpus: merged.cpus.unwrap_or(DEFAULT_CPUS),
             memory: merged.memory.unwrap_or_else(|| DEFAULT_MEMORY.to_string()),
@@ -482,6 +479,19 @@ impl Config {
         let share = self.mount == ProjectMount::Share;
         check_paths_outside(root, root, Some(&self.profile), share)
     }
+}
+
+/// The build hosts a profile's chain configures, for a build with no
+/// project (`pinfold build --profile`).
+pub fn profile_build_allow(profile: &Profile) -> io::Result<Vec<String>> {
+    checked_build_allow(Layer::profile_chain(profile)?.build_allow)
+}
+
+fn checked_build_allow(hosts: Option<Vec<String>>) -> io::Result<Vec<String>> {
+    let hosts = hosts.unwrap_or_default();
+    crate::core::image::check_build_allow("build_allow", &hosts)
+        .map_err(|error| invalid("configuration", &format!("spec: {error}")))?;
+    Ok(hosts)
 }
 
 /// At a box start, before anything reads the folder's contents: its host
@@ -586,6 +596,7 @@ struct Layer {
     /// any other value is refused as `spec`.
     mounts: Option<toml::Value>,
     allow: Option<Vec<String>>,
+    build_allow: Option<Vec<String>>,
     routes: Option<BTreeMap<String, Route>>,
     cpus: Option<f64>,
     memory: Option<String>,
@@ -599,6 +610,21 @@ impl Layer {
     /// Parse one layer. `source` names the file in errors.
     fn parse(bytes: &[u8], source: &str) -> io::Result<Layer> {
         toml::from_slice(bytes).map_err(|error| invalid(source, &error.to_string()))
+    }
+
+    /// The selected profile's chain merged, root first: each profile's keys
+    /// replace its base's.
+    fn profile_chain(profile: &Profile) -> io::Result<Layer> {
+        let mut merged = Layer::default();
+        for link in profile.links() {
+            let source = format!("profile {:?} pinfold.toml", link.name);
+            let layer = Layer::parse(&link.config, &source)?;
+            if layer.mounts.is_some() {
+                return Err(invalid(&source, "`mounts` is a project key"));
+            }
+            merged = merged.over(layer);
+        }
+        Ok(merged)
     }
 
     /// The environment layer. An absent variable is not a layer; a present
@@ -630,6 +656,7 @@ impl Layer {
         self.home_disk_size = higher.home_disk_size.or(self.home_disk_size);
         self.project_disk_size = higher.project_disk_size.or(self.project_disk_size);
         self.allow = higher.allow.or(self.allow);
+        self.build_allow = higher.build_allow.or(self.build_allow);
         self.routes = higher.routes.or(self.routes);
         // Unlike the other keys, `env` is replaced name by name.
         self.env = match (self.env, higher.env) {

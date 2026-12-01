@@ -209,7 +209,7 @@ pub fn build_image(request: ImageRequest) -> Result<Built, ImageError> {
     let spec = |detail: String| ImageError::Refused(RefusalReason::Spec, detail);
     profile::check_name("image", &request.name).map_err(|error| spec(error.to_string()))?;
     plan::check_reserved_labels(&request.labels).map_err(spec)?;
-    check_build_allow(&request.allow).map_err(spec)?;
+    check_build_allow("build --allow", &request.allow).map_err(spec)?;
     if !request.context.is_dir() {
         return Err(spec(format!(
             "context {} is not a directory",
@@ -241,11 +241,12 @@ pub fn build_image(request: ImageRequest) -> Result<Built, ImageError> {
 }
 
 /// Build egress has exact DNS hosts only, independently of box egress.
-pub(crate) fn check_build_allow(hosts: &[String]) -> Result<(), String> {
+/// `source` names where the hosts came from: a flag or a configuration key.
+pub(crate) fn check_build_allow(source: &str, hosts: &[String]) -> Result<(), String> {
     for host in hosts {
         if host.starts_with('.') || rustls::pki_types::DnsName::try_from(host.as_str()).is_err() {
             return Err(format!(
-                "build --allow {host:?} must name an exact DNS host, without a scheme, port or suffix"
+                "{source} {host:?} must name an exact DNS host, without a scheme, port or suffix"
             ));
         }
     }

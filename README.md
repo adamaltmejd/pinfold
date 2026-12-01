@@ -213,7 +213,8 @@ its code-mode host on PATH. Built-in profiles seed `.pi/agent/APPEND_SYSTEM.md`,
 edited files and older seeds stay. Home settings follow the same rule.
 
 Build egress has its own allowlist. Add exact hosts with
-`pinfold build --allow HOST`.
+`pinfold build --allow HOST`, or for every build with `build_allow` in the
+project's or a profile's `pinfold.toml`.
 
 For a share, host edits are live and the box stages and commits in the
 host's `.git`; a box commit is the host's commit. Host and
