@@ -1340,7 +1340,9 @@ Only the pinned immutable bootstrap, this binary's init (a read-only disk on
 Linux, an initramfs on macOS), host-written
 read-only inputs and owned writable storage attach. No host bind, agent home,
 host auth, registry credential, agent disk or unrelated device enters any
-role, except as the formatter's rules below state. A builder exclusively owns one version-keyed cache.
+role, except as the formatter's rules below state. A builder exclusively owns one version-keyed cache,
+a 24 GiB disk that also holds the build's OCI export. When the builder
+starts, BuildKit's garbage collection trims the cache to 8 GiB.
 A build that ends abnormally leaves its claim (Lifecycle): the next build
 on that cache root is refused `builder-in-use` until `clean` or `box
 prune` retires it. A converter gets a
