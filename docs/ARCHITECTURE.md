@@ -1909,7 +1909,8 @@ measurement does not authorize a later deletion.
 
 The detached owner holds shared project-maintenance and executable ownership
 through teardown, including while kept without clients, so cleanup skips
-its project.
+its project. It releases it before it removes its locator or acknowledges
+teardown.
 
 ## pi layer
 

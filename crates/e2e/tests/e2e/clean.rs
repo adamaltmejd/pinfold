@@ -53,8 +53,8 @@ fn cleanup_removes_only_pinfolds_garbage() {
     ])
     .ok("write");
     // An idle project: one session, ended, and a host file in its
-    // checkout. Its owner holds the project's lock through teardown;
-    // `stop` returns once teardown is done or the box is gone.
+    // checkout. Its owner holds the project's lock through teardown and
+    // releases it before `stop` can see the box gone.
     let client =
         Client::spawn(idle.command(&["--", "sh", "-c", "echo started; read line; exit 0"]));
     assert_eq!(client.line(), "started");

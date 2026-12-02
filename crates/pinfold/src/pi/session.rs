@@ -1712,6 +1712,10 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
             result = &mut startup => break result,
         }}
         };
+        // The box, when up, holds its own copy through teardown and drops it
+        // first; every locator removal follows, so a `stop` that saw the
+        // owner leave finds the project lock free.
+        drop(own_maintenance);
         // Admission compares the encoded snapshot; the started proxy holds its own headers.
         drop(values);
         let box_ = match started {
@@ -1808,7 +1812,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 && locator.name == *name { let _ = locator.remove(); }
             if let Err(error) = down { eprintln!("pinfold: owner cleanup: {}", terminal_text(&error.to_string())); }
         }
-        drop((own_executable, own_maintenance));
+        drop(own_executable);
         result
     })
 }

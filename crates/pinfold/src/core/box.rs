@@ -35,7 +35,9 @@ pub struct Box {
     _image_lease: nix::fcntl::Flock<std::fs::File>,
     /// The spec's disks, recorded clean once `down` removes the box.
     disks: Vec<Disk>,
-    _project: Option<nix::fcntl::Flock<std::fs::File>>,
+    /// Released once `down` succeeds, before the claim's name lock, so a
+    /// caller that saw the box end finds the project lock free.
+    project: Option<nix::fcntl::Flock<std::fs::File>>,
     child: Child,
     proxy: Option<proxy::Server>,
     /// Held while the proxy serves: on macOS its connections stop once
@@ -511,7 +513,7 @@ impl Box {
             ownership: claim,
             _image_lease: image_lease,
             disks: plan.disks.clone(),
-            _project: project,
+            project,
             proxy: progress.proxy,
             _endpoint: progress.endpoint,
             audit_done: progress.audit_done,
@@ -626,6 +628,9 @@ impl Box {
         let cleanup = self.ownership.finish(result.is_ok()).await;
         let result = result.and(cleanup);
         self.down = result.is_ok();
+        if self.down {
+            self.project = None;
+        }
         if result.is_err() {
             runs::write_teardown_failure(&self.run_id);
         }
