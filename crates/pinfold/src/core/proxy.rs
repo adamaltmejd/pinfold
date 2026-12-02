@@ -648,17 +648,15 @@ fn connect(
     }
     // The routed set comes first: an allowlist entry naming a routed host
     // must not open a tunnel the proxy cannot read.
-    if let Some(upstream) = rules.routed.get(&lower) {
-        if port.parse::<u16>() != Ok(443) {
-            return refuse(client, log, host, Some("CONNECT"), 403, "port not allowed");
-        }
-        return intercept(socket, rules, log, host, upstream, connection);
-    }
-    if !rules.allows(host) {
+    let routed = rules.routed.get(&lower);
+    if routed.is_none() && !rules.allows(host) {
         return refuse(client, log, host, Some("CONNECT"), 403, "not allowlisted");
     }
     if port.parse::<u16>() != Ok(443) {
         return refuse(client, log, host, Some("CONNECT"), 403, "port not allowed");
+    }
+    if let Some(upstream) = routed {
+        return intercept(socket, rules, log, host, upstream, connection);
     }
     let Some(address) = resolve_checked(
         client,
