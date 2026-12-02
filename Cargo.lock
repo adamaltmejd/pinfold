@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "e2e"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "serde_json",
 ]
@@ -249,7 +249,7 @@ checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
 
 [[package]]
 name = "pinfold"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "pinfold-init"
-version = "0.12.2"
+version = "0.13.0"
 dependencies = [
  "nix",
  "serde",
