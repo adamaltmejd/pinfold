@@ -1287,17 +1287,13 @@ impl Plan {
     /// login. The value never enters the plan; the Codex token
     /// is returned for the proxy. A codex route and pi's `openai-codex`
     /// route share that one token, so the helper is asked once.
-    pub fn resolve_login(
-        &self,
-        values: &Values,
-        cancel: Option<&std::sync::atomic::AtomicBool>,
-    ) -> Result<Option<login::Token>, String> {
+    pub fn resolve_login(&self, values: &Values) -> Result<Option<login::Token>, String> {
         let mut token = None;
         for (route, login) in self.logins() {
             let resolved = if login.uses_host_codex() {
                 match token {
                     Some(_) => Ok(()),
-                    None => login::token_from_helper(cancel).map(|codex| token = Some(codex)),
+                    None => login::token_from_helper(None).map(|codex| token = Some(codex)),
                 }
             } else {
                 login.resolve(route, values).map(|_| ())
