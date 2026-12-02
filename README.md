@@ -123,15 +123,14 @@ For scripts, prepare the project first with `pinfold config edit` and
 `~/.config/pinfold/projects/<id>/pinfold.toml`. When the file is missing
 it first creates it with the default mount (share on macOS, disk on
 Linux) and commented examples of the other keys. A project recipe is a
-`Containerfile` beside it. Moving or renaming a project gives it a new
-configuration path.
+`Containerfile` beside it.
 
 Box work runs as your host uid. The project home, `/home/pinfold`, is a disk that persists.
 A disk project also retains its project disk. Both are created at 64G
 unless `home_disk_size = "128G"` or `project_disk_size = "…"` is set in
 the project's configuration before the first start (a whole number and `G`,
-at least 1G; a share has no project disk); a disk never grows. On Linux,
-free space inside a disk is returned to the host when pinfold stops the box.
+at least 1G; a share has no project disk); a disk never grows. Free space
+inside a disk is returned to the host when pinfold stops the box.
 `pinfold disk list` shows sizes and originating folders. `disk rm --all`
 removes unattached disks in the current state root.
 
@@ -187,7 +186,7 @@ Each `pinfold -- CMD` starts or joins a session; the box ends when no session, G
 keep remains, and `pinfold stop` ends everything. When a client leaves early,
 its command's process group gets TERM, then KILL. Joining keeps the running
 policy and credentials; changed host roots or effective configuration refuse as
-`config-changed`, so stop the box first. `start` and `stop` print nothing to stdout. Edits to a share remain after stop.
+`config-changed`, so stop the box first. `start` and `stop` print nothing to stdout.
 `pinfold stop NAME` stops another project's box from anywhere, by project
 name (its folder's name, sanitised) or id, as bare `pinfold stop` lists them.
 A name no running project has, or one two share, exits 125; use the id.
@@ -196,17 +195,13 @@ Arguments after `--` pass literally to the command, including `--help`.
 Command exit codes pass through; a pinfold failure exits 125. CMD owns
 stdout; pinfold diagnostics use stderr.
 
-Project reports use readable text, including when piped. Add `--json` to
-`config`, `doctor` and `disk` for structured output. Use
+Add `--json` to `config`, `doctor` and `disk` for structured output. Use
 `pinfold doctor --artifacts --json` for artifact pins.
 
 A managed build on the bundled `default` recipe re-resolves stable agent
 releases every time. Installation reruns when a resolved version changes or
 with `--no-cache`. Update with `pinfold build` or
-`pinfold build --profile NAME`. Launch never installs agents. A build
-first rebuilds the images beneath it: `default`, then the profile. Other
-projects and profiles on a rebuilt image report `image-outdated` at their
-next launch.
+`pinfold build --profile NAME`. Launch never installs agents.
 
 Every built-in image includes standalone Pi, native Claude and Codex with
 its code-mode host on PATH. Built-in profiles seed `.pi/agent/APPEND_SYSTEM.md`,
@@ -372,10 +367,7 @@ disk; shares use host files directly. To start fresh:
    to the project. Never delete state or disk files directly.
 4. Launch `pinfold -- pi` or `pinfold -- pi -p "TASK"` again.
 
-For a share, removing the home never clears host shared files. For a disk
-project, remove both disks for a fresh home and project. A deleted disk loses
-everything on it, including uncommitted work; `git fetch box` brings back
-commits only.
+For a disk project, remove both disks for a fresh home and project.
 
 `pinfold clean [--dry-run] [--idle AGE [--all-projects]]` reclaims disk
 space: it runs the automatic maintenance now and removes the unused build
