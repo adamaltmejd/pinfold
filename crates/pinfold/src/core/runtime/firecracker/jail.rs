@@ -11,7 +11,7 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use tokio::sync::oneshot;
 
@@ -159,11 +159,7 @@ pub fn spawn(jail: &Jail) -> io::Result<Vmm> {
                     return;
                 }
             };
-            if started_tx.send(Ok(pidfd)).is_err() {
-                let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
-                let _ = wait(pid);
-                return;
-            }
+            let _ = started_tx.send(Ok(pidfd));
             // `_alive`'s write end stays open until the VMM has ended.
             let _ = status_tx.send(wait(pid));
         })?;
@@ -183,30 +179,23 @@ pub fn spawn(jail: &Jail) -> io::Result<Vmm> {
 pub fn probe() -> io::Result<()> {
     let plan = Plan::probe()?;
     let (pid, _alive, pidfd) = start(&plan)?;
-    loop {
-        match crate::core::pipe::wait_ready(
-            Some(pidfd.as_fd()),
-            PollFlags::POLLIN,
-            Instant::now() + Duration::from_millis(100),
-            None,
-            "namespace probe",
-        ) {
-            Ok(()) => {
-                return match wait(pid)? {
-                    0 => Ok(()),
-                    code => Err(io::Error::other(format!(
-                        "the user namespace probe exited {code}"
-                    ))),
-                };
-            }
-            Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
-            Err(error) => {
-                // The unreaped child and retained pidfd still identify this probe.
-                let _ = kill(&pidfd);
-                let _ = wait(pid);
-                return Err(error);
-            }
-        }
+    if let Err(error) = crate::core::pipe::wait_ready(
+        Some(pidfd.as_fd()),
+        PollFlags::POLLIN,
+        None::<Instant>,
+        None,
+        "namespace probe",
+    ) {
+        // The unreaped child and retained pidfd still identify this probe.
+        let _ = kill(&pidfd);
+        let _ = wait(pid);
+        return Err(error);
+    }
+    match wait(pid)? {
+        0 => Ok(()),
+        code => Err(io::Error::other(format!(
+            "the user namespace probe exited {code}"
+        ))),
     }
 }
 
@@ -555,16 +544,13 @@ fn start(plan: &Plan) -> io::Result<(Pid, OwnedFd, OwnedFd)> {
         let mut filled = 0;
         while filled < report.len() {
             let received = if probe {
-                match crate::core::pipe::read(
+                crate::core::pipe::read(
                     &mut report_read,
                     &mut report[filled..],
-                    Instant::now() + Duration::from_millis(100),
+                    None::<Instant>,
                     None,
                     "namespace probe",
-                ) {
-                    Err(error) if error.kind() == io::ErrorKind::TimedOut => continue,
-                    result => result,
-                }
+                )
             } else {
                 match nix::unistd::read(&report_read, &mut report[filled..]) {
                     Ok(read) => Ok(read),
