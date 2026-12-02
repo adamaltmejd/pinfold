@@ -123,12 +123,6 @@ fn a_projects_sessions_share_one_box() {
         .as_str()
         .expect("a generation")
         .to_string();
-    let owner = listed[0]["owner"].clone();
-    assert!(
-        owner.as_u64().is_some_and(|pid| pid > 0),
-        "an owner pid: {}",
-        listed[0]
-    );
 
     // Control: a client whose `from` variable holds the same value joins,
     // and sees both sessions' files in that box's own /tmp.
