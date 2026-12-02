@@ -257,12 +257,10 @@ fn scan(
     }
 }
 
-/// A box disk: an `*.ext4` or `*.img` file under one of the box's own
-/// disk roots, its state and the disks.
-fn is_box_disk(path: &Path, roots: &[PathBuf]) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension == "ext4" || extension == "img")
-        && roots.iter().any(|root| path.starts_with(root))
+/// A disk box work writes to: the project's home disk, or a box's `/tmp`
+/// scratch image in its state directory under `boxes`.
+fn box_writes(path: &Path, home: &Path, boxes: &Path) -> bool {
+    path == home || (path.starts_with(boxes) && path.file_name() == Some("tmp.ext4".as_ref()))
 }
 
 #[test]
@@ -725,14 +723,16 @@ fn credentials_stay_on_the_host() {
     );
 
     // Nor in any file under the state, config or cache roots, the egress
-    // log included. One of the box's own disks may hold the `from`,
-    // `op` and `PINFOLD_ENV_` values, which the box has; it is searched
-    // for route credentials. The configuration's literal is found, in its
-    // file only.
-    let disks = vec![
-        env.state_home().join("pinfold/boxes"),
-        env.state_home().join("pinfold/disks"),
-    ];
+    // log included. The home disk and the `/tmp` scratch image, which box
+    // work writes, may hold the `from`, `op` and `PINFOLD_ENV_` values the
+    // box has; they are searched for route credentials. Every image
+    // pinfold writes itself is searched for every secret. The
+    // configuration's literal is found, in its file only.
+    let home = project.config()["project"]["disks"]["home"]
+        .as_str()
+        .map(|name| env.state_home().join(format!("pinfold/disks/{name}.ext4")))
+        .expect("home disk");
+    let boxes = env.state_home().join("pinfold/boxes");
     let roots = [
         env.state_home().to_path_buf(),
         env.config_home().to_path_buf(),
@@ -756,6 +756,9 @@ fn credentials_stay_on_the_host() {
     // Sabotage (named): in core/box.rs's `launch_record`, add only the
     // GitHub route's resolved Basic header value. Upstream headers stay correct; only
     // the Basic needle finds it.
+    // Sabotage (named): in firecracker/vm.rs's `write_init_disk`, also
+    // copy the box's environment into the init disk's tree. The `from`
+    // value is then found in `init.ext4`, an image pinfold writes.
     let prefixes = [
         PREFIX.to_string(),
         hex(PREFIX),
@@ -767,7 +770,7 @@ fn credentials_stay_on_the_host() {
         sweep(&root, &prefixes, &needles, &mut found);
     }
     found.retain(|(path, label)| {
-        !(is_box_disk(path, &disks)
+        !(box_writes(path, &home, &boxes)
             && (label.starts_with("from")
                 || label.starts_with("PINFOLD_ENV_")
                 || label.starts_with("op")))
