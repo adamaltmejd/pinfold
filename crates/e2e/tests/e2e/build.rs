@@ -99,6 +99,14 @@ fn image_work_stays_in_its_own_vm() {
         [("refused".to_string(), "not allowlisted".to_string())],
         "{log:?}"
     );
+    assert_eq!(
+        decisions(&log, "api.github.com")
+            .iter()
+            .map(|(decision, _)| decision.as_str())
+            .collect::<Vec<_>>(),
+        ["allowed"],
+        "{log:?}"
+    );
 
     // Control: the same build with `--allow example.com` reaches it.
     let (_, control) = build(&["--allow", "example.com"]);

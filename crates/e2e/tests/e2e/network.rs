@@ -243,12 +243,14 @@ fn only_allowlisted_hosts_get_through() {
     // Controls: the tunnel opens and TLS completes, and plain HTTP is
     // forwarded. GitHub's own status is not asserted: it may rate-limit a
     // shared CI address.
-    let github = connect(&["https://api.github.com/"]);
+    let (github, lines) = logged(&|| connect(&["https://api.github.com/"]));
     assert_eq!(
         (github.code, github.stdout.as_str()),
         (0, "200"),
         "{github:?}"
     );
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].1, "allowed", "{lines:?}");
     let (github, lines) = logged(&|| plain("http://api.github.com/"));
     assert_eq!(github.code, 0, "{github:?}");
     assert_ne!(
