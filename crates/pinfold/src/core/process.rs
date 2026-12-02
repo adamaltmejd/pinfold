@@ -622,27 +622,34 @@ pub(crate) fn drain<R: Read>(
 
 /// Wait for `child` until `deadline`, if any, or cancellation; on either,
 /// kill and reap it. A piped stderr is drained while the child runs, and
-/// its first 16 KiB returned.
+/// its latest 64 KiB returned (Disks).
 pub(crate) fn wait_child(
     mut child: Child,
     deadline: Option<Instant>,
     cancel: Option<&AtomicBool>,
     operation: &str,
 ) -> io::Result<Output> {
+    const KEPT: usize = 64 * 1024;
     let mut stderr = child.stderr.take();
     let mut text = Vec::new();
     let result = (|| -> io::Result<ExitStatus> {
         if let Some(pipe) = &stderr {
             super::pipe::nonblocking(pipe, operation)?;
         }
+        let mut drain_stderr = || {
+            drain(&mut stderr, &mut text, None)?;
+            text.drain(..text.len().saturating_sub(KEPT));
+            io::Result::Ok(())
+        };
         loop {
-            drain(&mut stderr, &mut text, Some(16 * 1024))?;
+            drain_stderr()?;
             if let Some(status) = child.try_wait()? {
-                drain(&mut stderr, &mut text, Some(16 * 1024))?;
+                drain_stderr()?;
                 return Ok(status);
             }
-            let pipe = stderr.as_ref().map(AsFd::as_fd);
-            super::pipe::wait_ready(pipe, PollFlags::POLLIN, deadline, cancel, operation)?;
+            // Not a wait on the pipe: a descendant holding it open would
+            // hide the child's exit.
+            super::pipe::wait_ready(None, PollFlags::empty(), deadline, cancel, operation)?;
         }
     })();
     if result.is_err() {
