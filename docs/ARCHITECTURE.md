@@ -48,7 +48,7 @@ _Avoid_: volume, workspace
 
 **Project disk**: a disk project's writable disk, at `/work`. Its folder
 `/work/<name>`, `<name>` the project name, is the guest project root, the only folder that
-crosses (Git); other folders in `/work` are the box's own.
+crosses (Git).
 _Avoid_: workspace
 
 **Seed**: a profile file copied into a project home only when missing.
@@ -1472,8 +1472,7 @@ Built-in images use `debian:trixie-slim`. `default` names uids 501 and 1000
 | `default` | shell, ca-certificates, git, curl, ripgrep, fd-find as `fd`, jq, less, procps, standalone Pi, native Claude, Codex and its code-mode host |
 | `adam` | default tools plus Bun, AnyDoc, Poppler, gh, fff (pi extension) and ponytail |
 
-`profile/<name>/Containerfile` is each built-in's recipe. `adam`'s
-recipe `FROM`s `default`'s stable ref and adds only its own tools.
+`profile/<name>/Containerfile` is each built-in's recipe.
 Infrastructure and tool assets use pinned `ADD --checksum` inputs.
 Only `default`'s recipe resolves and installs agents (Images); the other profiles
 inherit them from its image. A recipe not built on `default` controls
@@ -1549,13 +1548,12 @@ with or without a TTY.
   share/          built into its image at /opt/pinfold/profile
 ```
 
-- `default` and `adam` are built into the binary from `profile/<name>/`,
-  laid out as above; a file's path under `home/` or `share/` is its
-  path in the guest. A user profile with the same name replaces the whole
+- `default` and `adam` are built into the binary from `profile/`; `adam`
+  has `default`'s `home/` files and `operating-context.ts` extension as
+  its own. A user profile with the same name replaces the whole
   built-in; a user `default` is also what every other profile builds on.
 - A profile is complete: its `pinfold.toml`, `home/` and `share/` are its
   own, and nothing of `default`'s or another profile's applies with them.
-  Only the project's configuration lies over a profile's (Configuration).
 - Every profile but `default` builds on `default`. Its Containerfile
   `FROM`s `default`'s stable ref; pinfold does not read the `FROM`, and
   builds `default` beneath it and records it as its base whatever the
@@ -1577,8 +1575,7 @@ with or without a TTY.
   explicit image or, for project commands, a project recipe.
   Without either, core refuses as `profile`, with `image-source-missing`.
 - `home/` needs `$HOME` on a writable disk, with no mount between them and
-  no share where a seed would land, or the start is refused;
-  seeds (Terms) are copied in at each start.
+  no share where a seed (Terms) would land, or the start is refused.
 - Built-ins package pi, Claude and Codex on PATH and each seeds the same
   missing-only home defaults and instructions (`.pi/agent/APPEND_SYSTEM.md`,
   `.claude/CLAUDE.md`, `.codex/AGENTS.md`); instructions are guidance and
@@ -1910,13 +1907,11 @@ its project.
   settings, sessions and caches sit at their default paths in the home disk.
 - **Project mount:** a share appears at the canonical host project path,
   exposes host files directly and creates no project disk or `/work`. A project
-  disk is created empty and is reused across owners; code enters its guest
-  project root only through the box or an explicit push (Git). Other repositories in
+  disk is created empty and is reused across owners. Other repositories in
   `/work` are the box's own clones: no crossing guards them, and they reach
   their remotes through egress like any box process. Export, `disk rm` and `clean --idle`
-  take every folder in `/work`. The project name is fixed for a project disk's
-  life: a renamed or moved project is a new project with new disks, so
-  nothing keyed by the old guest path, an agent's memory included, follows
+  take every folder in `/work`. A renamed or moved project has new disks
+  (Terms), so nothing keyed by the old guest path, an agent's memory included, follows
   it. Git metadata directories and operational discovery errors never
   become non-Git projects. Independent nested repositories retain their own
   project discovery. The project's folders (Configuration)
@@ -2150,8 +2145,8 @@ higher in `/work` is never used. Fetch
 from a box path without a repository refuses as `spec`.
 
 **First start.** A new project disk starts empty, Git project or not.
-A start runs no host Git beyond admission's verification, pushes nothing
-and writes no host Git configuration. Code enters the disk only by an
+A start runs no host Git beyond admission's verification and pushes
+nothing. Code enters the disk only by an
 explicit step: a clone or `git init` in the box, or `git push box
 BRANCH`.
 
@@ -2293,7 +2288,7 @@ variable, without its value. Secrets belong in `from`.
 | `image` | — | — | Local image reference, independent of the profile; project overrides profile |
 | `allow` | `PINFOLD_ALLOW` | `api.anthropic.com`, `platform.claude.com`, `api.openai.com`, `auth.openai.com`, `chatgpt.com`, `openrouter.ai`, `opencode.ai`, `registry.npmjs.org`, `pi.dev` | Hosts the proxy lets through |
 | `build_allow` | — | `[]` | Exact hosts `pinfold build` adds to its build hosts (Image preparation); not box policy |
-| `routes` | `PINFOLD_ROUTES` | `{}` | Proxy routes: `name = "host:port"` for a host service, an injecting route `name = { to = "https://…", headers = { Authorization = { from = "VAR", prefix = "Bearer " } } }`, a pi login route `name = { login = "pi", provider = "openrouter", from = "OPENROUTER_API_KEY" }`, or a github login route `name = { login = "github", from = "op://…" }` (see Egress proxy) |
+| `routes` | `PINFOLD_ROUTES` | `{}` | Proxy routes: `name = "host:port"` for a host service, an injecting route `name = { to = "https://…", headers = { Authorization = { from = "VAR", prefix = "Bearer " } } }`, or a login route such as `name = { login = "pi", provider = "openrouter", from = "OPENROUTER_API_KEY" }` (`pi`, `claude`, `github` or `codex`; see Egress proxy) |
 | `mounts` | — | — | The project mount, then folders (above); project file only |
 | `cpus` | `PINFOLD_CPUS` | 4 | |
 | `memory` | `PINFOLD_MEMORY` | `8G` | |
