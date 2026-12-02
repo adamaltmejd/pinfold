@@ -242,12 +242,18 @@ fn entry_parent(
     Ok((parent, cstring(parts[parts.len() - 1])?))
 }
 
-async fn bytes(input: &mut (impl AsyncRead + Unpin), length: usize) -> io::Result<Vec<u8>> {
+/// A length-prefixed path or target, counted against the metadata budget.
+async fn bytes(input: &mut (impl AsyncRead + Unpin), metadata: &mut u64) -> io::Result<Vec<u8>> {
+    let length = input.read_u32().await? as usize;
     if length == 0 || length > PATH_BYTES {
         return Err(io::Error::other("limit: export path length"));
     }
     let mut bytes = vec![0; length];
     input.read_exact(&mut bytes).await?;
+    *metadata += length as u64;
+    if *metadata > METADATA_BYTES {
+        return Err(io::Error::other("limit: export metadata"));
+    }
     Ok(bytes)
 }
 
@@ -287,12 +293,7 @@ async fn receive(
         if seen.len() as u64 >= ENTRIES {
             return Err(io::Error::other("limit: export entries"));
         }
-        let length = input.read_u32().await? as usize;
-        let path = bytes(input, length).await?;
-        metadata += length as u64;
-        if metadata > METADATA_BYTES {
-            return Err(io::Error::other("limit: export metadata"));
-        }
+        let path = bytes(input, &mut metadata).await?;
         if !seen.insert(path.clone()) {
             return Err(io::Error::other("spec: duplicate export path"));
         }
@@ -305,12 +306,7 @@ async fn receive(
                 directories.insert(path);
             }
             STREAM_SYMLINK => {
-                let length = input.read_u32().await? as usize;
-                let target = bytes(input, length).await?;
-                metadata += length as u64;
-                if metadata > METADATA_BYTES {
-                    return Err(io::Error::other("limit: export metadata"));
-                }
+                let target = bytes(input, &mut metadata).await?;
                 symlinkat(cstring(&target)?.as_c_str(), &parent, name.as_c_str())?;
             }
             _ => {
