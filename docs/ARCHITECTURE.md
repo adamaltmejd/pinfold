@@ -2089,8 +2089,8 @@ cross. The helper:
 
 - offers `fetch` (with `list`) and `push`, never `connect`, `import` or
   `option`, so Git refuses `push --atomic` and `push --dry-run`;
-- refuses a remote name that is not a plain name, as Git passes a URL
-  given on the command line; a URL whose ROOT is not the project Git
+- refuses a remote not named `box`, a URL given on the command line
+  included, as Git passes it as the name; a URL whose ROOT is not the project Git
   runs in; a `GIT_DIR` other than ROOT's `.git`, so a linked worktree
   too; any of `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`,
   `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CONFIG`, `GIT_NAMESPACE`,

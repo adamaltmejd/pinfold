@@ -94,9 +94,6 @@ where
                     return Err(no_disk());
                 }
                 let image = resolve_image(&config, &id);
-                for warning in image_warnings(&config, &image)? {
-                    eprintln!("{warning}");
-                }
                 let plan = Plan {
                     disks: vec![empty_writable_disk(disk, Path::new(state::PROJECT), None)],
                     ..box_plan(&config, &id, &image)?
