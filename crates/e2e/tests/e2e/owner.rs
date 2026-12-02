@@ -2,7 +2,7 @@
 //! stays unclean until a prune, and the leftover can be removed.
 
 use e2e::{
-    COMMAND, Client, Fixture, Held, Leftover, Project, TestEnv, box_name, default_image,
+    Answer, COMMAND, Client, Fixture, Held, Leftover, Project, TestEnv, box_name, default_image,
     hold_maintenance, json_lines, run, spawn,
 };
 use serde_json::json;
@@ -21,7 +21,7 @@ fn losing_the_owner_fails_closed() {
     // A second state root, created before the hold below.
     let other = TestEnv::new("owner-other");
     let name = box_name("owner");
-    let fixture = Fixture::hold();
+    let fixture = Fixture::new(Answer::Hold);
     let spec = json!({
         "name": name,
         "image": image,

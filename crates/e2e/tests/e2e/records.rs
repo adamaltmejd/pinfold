@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use e2e::{BoxUp, COMMAND, Fixture, TestEnv, box_name, default_image, run};
+use e2e::{Answer, BoxUp, COMMAND, Fixture, TestEnv, box_name, default_image, run};
 use serde_json::{Value, json};
 
 /// Each box's egress log cap (Egress proxy, Log).
@@ -75,7 +75,7 @@ fn every_egress_decision_is_recorded_or_the_box_stops() {
     // run's log.
     // The second run's own two decisions are the positive control.
     let env = TestEnv::new("records");
-    let fixture = Fixture::start(418);
+    let fixture = Fixture::new(Answer::Status(418));
     let name = box_name("records");
     let literal = format!("pf-literal-{}", std::process::id());
     let spec = json!({

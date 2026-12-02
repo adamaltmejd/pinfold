@@ -1,7 +1,7 @@
 //! Guarantees 1 and 2: the box's only way out is its proxy, and the proxy
 //! lets out only allowlisted names and routes.
 
-use e2e::{Exec, Fixture, TestEnv, box_name, default_image};
+use e2e::{Answer, Exec, Fixture, TestEnv, box_name, default_image};
 use serde_json::{Value, json};
 
 // Linux errno values, from the guest kernel on both runtimes.
@@ -83,7 +83,7 @@ fn box_has_no_network_but_loopback() {
     // `egress`; the no-egress sweep then shows port 3128 connected.
     // The route through the proxy is the positive control.
     let env = TestEnv::new("network");
-    let fixture = Fixture::start(418);
+    let fixture = Fixture::new(Answer::Status(418));
 
     // Without `egress` the box has no proxy: its port refuses, and the
     // host resets a vsock connect on every port, 3128 included.
@@ -197,10 +197,10 @@ fn only_allowlisted_hosts_get_through() {
     // included) then no longer names its logged reason.
     // api.github.com and the route are the positive controls.
     let env = TestEnv::new("allowlist");
-    let fixture = Fixture::start(418);
+    let fixture = Fixture::new(Answer::Status(418));
     // Answers 200 only to a POST whose body holds this, else 400.
     let upload = format!("pf-upload-{}", std::process::id());
-    let model = Fixture::model("", &upload);
+    let model = Fixture::new(Answer::Model("".into(), upload.as_str().into()));
     let host = host_address();
     let name = box_name("allowlist");
     let up = env.up(&json!({
