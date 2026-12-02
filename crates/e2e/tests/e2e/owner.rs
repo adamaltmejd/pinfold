@@ -2,8 +2,8 @@
 //! stays unclean until a prune, and the leftover can be removed.
 
 use e2e::{
-    COMMAND, Client, Leftover, Project, TestEnv, box_name, default_image, hold_maintenance,
-    json_lines, run,
+    COMMAND, Client, Fixture, Held, Leftover, Project, TestEnv, box_name, default_image,
+    hold_maintenance, json_lines, run, spawn,
 };
 use serde_json::json;
 
@@ -21,11 +21,22 @@ fn losing_the_owner_fails_closed() {
     // A second state root, created before the hold below.
     let other = TestEnv::new("owner-other");
     let name = box_name("owner");
+    let fixture = Fixture::hold();
     let spec = json!({
         "name": name,
         "image": image,
+        "egress": { "routes": { "fixture.internal": fixture.route() } },
     });
     let up = env.up(&spec);
+
+    // The box's way out is open: a request through its proxy reaches the
+    // host fixture, which holds it.
+    let mut held = spawn(
+        env.command()
+            .args(["box", "exec", &name, "--", "curl", "-sS", "-o", "/dev/null"])
+            .arg("http://fixture.internal/"),
+    );
+    assert_eq!(fixture.held(), Held::Arrived);
 
     // Control: before the kill the other root sees the owner alive.
     let run_id = up.ready()["run_id"].as_str().expect("run_id").to_string();
@@ -41,6 +52,15 @@ fn losing_the_owner_fails_closed() {
 
     let hold = hold_maintenance();
     let leftover = up.kill_owner();
+
+    // The box loses its way out with its owner: the held request's
+    // connection closes, on macOS too, where nothing outside the binary
+    // shows the VM end. Sabotage (not run): run the proxy in a process
+    // that outlives the owner; the connection then stays open and
+    // `held` panics after COMMAND.
+    assert_eq!(fixture.held(), Held::Closed);
+    let _ = held.kill();
+    let _ = held.wait();
 
     // Another state root sees the owner dead and the box unclean.
     // Sabotage (not run): in core/clean.rs's `owner`, report `alive` true.
