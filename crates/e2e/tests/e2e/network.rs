@@ -190,11 +190,11 @@ fn only_allowlisted_hosts_get_through() {
     // Sabotage (run): skip the proxy's `100 Continue` in `forward`; the
     // 100-continue upload then waits past curl's bound (28); or forward a
     // body other than the box's, and the fixture answers 400. Sabotage
-    // (run): drop the 417 in `plain`; the other expectation then reaches
-    // the fixture (418). Sabotage (not run): give `refuse`'s
-    // `Proxy-Status` a fixed `details`, rename the parameter, drop the
-    // field, or send it only with a 403; a refusal's response (the 417
-    // included) then no longer names its logged reason.
+    // (not run): drop the 417 in both `plain` and `route`; the other
+    // expectation then reaches the fixture (418). Sabotage (not run): give
+    // `refuse`'s `Proxy-Status` a fixed `details`, rename the parameter,
+    // drop the field, or send it only with a 403; a refusal's response (the
+    // 417 included) then no longer names its logged reason.
     // api.github.com and the route are the positive controls.
     let env = TestEnv::new("allowlist");
     let fixture = Fixture::new(Answer::Status(418));
