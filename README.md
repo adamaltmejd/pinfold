@@ -311,13 +311,14 @@ To add a tool, append to the copy's Containerfile:
 RUN apt-get update && apt-get install -y --no-install-recommends tree && rm -rf /var/lib/apt/lists/*
 ```
 
-`pinfold build --profile mine` builds `default`, then `mine`. A profile's
-Containerfile starts `FROM localhost/pinfold/profile-default:latest`. Its
+`pinfold build --profile mine` builds `default`, then `mine`. A
+Containerfile that builds on `default`'s image starts
+`FROM localhost/pinfold/profile-default:latest`. A profile's
 `share/` files are built into its image at `/opt/pinfold/profile`, in
 place of `default`'s, so a profile with `share/` needs a `Containerfile`;
-without one a profile uses `default`'s image. When `default`, a recipe or
-a share file changes, the images on it report `image-outdated` until
-rebuilt. A profile named like a built-in replaces it; a `default` of your
+without one a profile uses `default`'s image. When a recipe or a share
+file changes, its image reports `image-outdated`, and when `default`'s
+image is rebuilt, so do the images on it, until rebuilt. A profile named like a built-in replaces it; a `default` of your
 own is what every profile builds on.
 
 Keep Pi settings, extensions and skills in their native files under

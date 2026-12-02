@@ -1559,11 +1559,13 @@ with or without a TTY.
 - Every profile but `default` builds on `default`. Its Containerfile
   `FROM`s `default`'s stable ref; pinfold does not read the `FROM`, and
   builds `default` beneath it and records it as its base whatever the
-  `FROM` names. A profile without a Containerfile uses `default`'s image. A
+  `FROM` names. A profile without a Containerfile uses `default`'s image,
+  its `/opt/pinfold/profile` included. A
   profile with a Containerfile when `default` has none refuses as `profile`.
 - A profile's `share/` files, bytes and executable bit, are the last step
   of its image's build: they replace whatever `/opt/pinfold/profile` held
-  in the image it builds on. A profile with `share/` files and no
+  in the image it builds on, so a built profile without `share/` has it
+  empty. A profile with `share/` files and no
   Containerfile refuses as `profile`. A spec's own `image` carries no
   profile share.
 - `pinfold profile new` writes a copy of `default`, or of the profile named
@@ -2248,9 +2250,9 @@ Layers: environment > the project's file > the selected profile's
 `pinfold.toml` > built-in defaults. Each key takes the highest layer that sets it, lists
 included: a list replaces the ones below it, and `allow = []` allows
 nothing. `build_allow` only adds to a build's initial build hosts, so
-`build_allow = []` adds none. `pinfold build` builds each image beneath
-the project's, `default`'s included, with the one merged list;
-`build --profile` reads that profile's file only and builds `default` with it. An environment variable that is set, even empty, sets its key.
+`build_allow = []` adds none. `pinfold build` builds every image it
+builds, `default`'s included, with the one merged list; `build --profile`
+reads that profile's file only and builds both images with it. An environment variable that is set, even empty, sets its key.
 An override containing non-UTF-8 bytes is refused, naming only its key.
 A `PINFOLD_ENV_` variable whose name is not UTF-8 is refused the same
 way, as `PINFOLD_ENV_*`, naming no part of its name or value; its value
