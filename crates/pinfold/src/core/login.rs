@@ -147,8 +147,9 @@ fn ask(
             .stderr(Stdio::null()),
     )
     .map_err(|_| io::Error::other("helper launch failed"))?;
-    let mut stdin = child.take_stdin().expect("piped stdin");
-    let mut stdout = child.take_stdout().expect("piped stdout");
+    let (Some(mut stdin), Some(mut stdout), _) = child.pipes() else {
+        unreachable!("piped stdin and stdout");
+    };
     nonblocking(&stdin, "helper")?;
     nonblocking(&stdout, "helper")?;
     let requests = [
@@ -243,7 +244,7 @@ pub fn op_read(reference: &str) -> Result<String, String> {
         io::ErrorKind::Interrupted => "op read was cancelled".to_string(),
         _ => "op read failed".to_string(),
     };
-    let mut stdout = child.take_stdout().expect("piped stdout");
+    let mut stdout = child.pipes().1.expect("piped stdout");
     nonblocking(&stdout, "op").map_err(failed)?;
     let mut value = Vec::new();
     let mut buffer = [0u8; 8192];

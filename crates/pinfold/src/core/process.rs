@@ -497,9 +497,7 @@ pub(crate) fn output_cancellable(
     }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = GroupChild::spawn(command)?;
-    let mut stdin = child.take_stdin();
-    let mut stdout = child.take_stdout();
-    let mut stderr = child.take_stderr();
+    let (mut stdin, mut stdout, mut stderr) = child.pipes();
     let fds = [
         stdin.as_ref().map(AsFd::as_fd),
         stdout.as_ref().map(AsFd::as_fd),
@@ -675,16 +673,13 @@ impl GroupChild {
         })
     }
 
-    pub(crate) fn take_stdin(&mut self) -> Option<ChildStdin> {
-        self.child.as_mut()?.stdin.take()
-    }
-
-    pub(crate) fn take_stdout(&mut self) -> Option<ChildStdout> {
-        self.child.as_mut()?.stdout.take()
-    }
-
-    pub(crate) fn take_stderr(&mut self) -> Option<ChildStderr> {
-        self.child.as_mut()?.stderr.take()
+    pub(crate) fn pipes(
+        &mut self,
+    ) -> (Option<ChildStdin>, Option<ChildStdout>, Option<ChildStderr>) {
+        let Some(child) = self.child.as_mut() else {
+            return (None, None, None);
+        };
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
     }
 
     /// Observe exit without reaping; descendants may still hold captured pipes.
