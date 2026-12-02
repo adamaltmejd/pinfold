@@ -6,9 +6,6 @@ sees its disks and declared host mounts. macOS shares expose host files
 writable, Git metadata included; other host mounts are read-only. Network
 egress uses the box's allowlisting proxy. A running box returns freed
 memory to the host (Memory).
-Disk-project branches cross through the project's Git remote, `box`;
-explicit disk export copies user-requested untrusted files into a new
-directory.
 
 ## Terms
 
@@ -331,8 +328,8 @@ print the following records. A successful build exits 0:
 ```
 
 `id` is the runnable OCI manifest SHA-256, the value a box's `ready` and
-`list` report as `image.id`; converter recipe, bootstrap identity and
-raw-root hash are separate. `labels` is every label the build put on the
+`list` report as `image.id`; the converter recipe and raw-root hash are
+separate. `labels` is every label the build put on the
 image. A failed build exits 1 with the last 40 lines of the builder's
 build output, bounded to 64 KiB even for an unterminated line:
 
@@ -698,8 +695,7 @@ An audit failure takes precedence in the final terminal reason and client
 notification, including a failure during teardown. Completed command status
 is retained.
 
-No record write failure but an egress log append failure, cap exhaustion
-or the proxy's serving ending on its own (Egress proxy) stops a running box. A launch record that cannot be
+No record write failure but an audit failure (Egress proxy) stops a running box. A launch record that cannot be
 written fails the start with `failed`, naming it. A terminal record that
 cannot be written is reported on stderr; `down`, its reason and the exit
 code are unchanged. A run-record write never delays or alters an audit
@@ -892,7 +888,7 @@ a host kernel bug.
   replies are escaped before becoming host diagnostics. The detached owner uses `/` as its working directory and retains only
   configuration roots/selectors, referenced static sources and PATH needed
   by runtime and Git helpers.
-  Commands use pinfold's vsock transport. Framed streams bound queued data with
+  Framed streams bound queued data with
   consumption credits. Command input cannot block window changes or status.
   Non-TTY execution preserves separate
   byte streams. Closing a non-TTY output consumer closes that guest stream's
@@ -1012,9 +1008,8 @@ Readiness inspects only its own claim and requires its VM alive.
 Inventory reports per-box errors and lists a box it cannot probe as
 running.
 Inventory and measurement report bad records and continue. A resource decision
-consults only claims that can reference that resource; a claim pins disks as
-Disks (Attachment) states, and recovery of other verified-dead claims
-continues.
+consults only claims that can reference that resource; recovery of other
+verified-dead claims continues.
 
 ## Egress proxy
 
@@ -1374,8 +1369,7 @@ role, except as the formatter's rules below state. A builder exclusively owns on
 a 24 GiB disk that also holds the build's OCI export. When the builder
 starts, BuildKit's garbage collection trims the cache to 8 GiB.
 A build that ends abnormally leaves its claim (Lifecycle): the next build
-on that cache root is refused `builder-in-use` until `clean` or `box
-prune` retires it. A converter gets a
+on that cache root is refused `builder-in-use` until it is retired. A converter gets a
 fresh work disk and never attaches that cache. A job stops and reaps its VMM
 before releasing ownership. On macOS, where the VM process is not the
 owner's child, the owner stops the VM through VZ once it has the job's
@@ -1388,7 +1382,8 @@ macOS sends its terminal frame only after a successful sync and unmount
 of every writable disk, then waits for the owner to stop the VM rather
 than exiting. Unclean work discards the derivable cache, and
 completed images survive its removal. A failed recipe keeps the cache only
-after clean teardown, sync and VMM reaping.
+after clean teardown, sync and VMM reaping. Preparation stderr retains only
+its latest 64 KiB in memory and is escaped when reported.
 
 Daemon and RUN use the production proxy and audit. The initial build hosts are
 `registry-1.docker.io`, `auth.docker.io`, `production.cloudfront.docker.com`,
@@ -1402,15 +1397,13 @@ validated the same way; `image build` reads no configuration. A Containerfile
 grants no network authority; only the caller's flags and configuration do.
 Denials keep the proxy's stable
 reasons. Build records name their audit log on stderr and use normal retained
-run records. Each build's egress log has the same cap; exhausting
-it fails the build before the catalog commit and
-leaves the outcome after it. No credential value enters argv or a file.
+run records. Each build's egress log has the same cap; exhausting it is
+an audit failure. No credential value enters argv or a file.
 
 On macOS a third role, the formatter, makes the ext4 images Disks
 lists. It runs only pinfold's init and the builder root's `mkfs.ext4`,
 with no workload. It has no network device, no proxy and no egress, and
-the converter's teardown. It boots this binary's init as an initramfs.
-Its attachments are exactly the builder root read-only and one new
+the converter's teardown. Its attachments are exactly the builder root read-only and one new
 empty disk, its only writable attachment, which it formats; that disk
 may be an agent disk. Its entropy device is a device, not an
 attachment. A host tree reaches it only as an image
@@ -1462,7 +1455,8 @@ reach the proxy. The converter runs no inherited image trigger and leaves the or
 configuration unchanged. Ownership, modes, links, whiteouts, capabilities and
 ACL metadata must survive. The host receives the raw root as opaque bounded
 hashed bytes and reuses only a completed representation whose manifest,
-converter recipe and bootstrap, and verified raw-root size and hash match.
+converter recipe, and verified raw-root size and hash match. The recipe is
+one hash of the builder bootstrap and VMM pins and the converter's code.
 
 Immutable OCI objects and the completed root are published before one atomic
 catalog generation that carries the unique ref and `latest` together. The
@@ -1484,11 +1478,6 @@ daemon.
 Built-in images use `debian:trixie-slim`. `default` names uids 501 and 1000
 `pinfold`, home `/home/pinfold`, where its base image leaves those uids free.
 
-| Profile | Tools |
-|---|---|
-| `default` | shell, ca-certificates, git, curl, ripgrep, fd-find as `fd`, jq, less, procps, standalone Pi, native Claude, Codex and its code-mode host |
-| `adam` | default tools plus Bun, AnyDoc, Poppler, gh, fff (pi extension) and ponytail |
-
 `profile/<name>/Containerfile` is each built-in's recipe.
 Infrastructure and tool assets use pinned `ADD --checksum` inputs.
 Only `default`'s recipe resolves and installs agents (Images); the other profiles
@@ -1499,7 +1488,7 @@ missing required asset fails it.
 
 ## Pinned artifacts
 
-Image agents resolve at build time and report their own versions. Only the
+Image agents report their own versions (Images). Only the
 host Codex authentication helper remains an agent-related pin. It never
 enters a box.
 
@@ -1515,8 +1504,7 @@ host helper, `codex-app-server`: its version and assets per host `os-arch`
 `up` with a codex or pi `openai-codex` login route. A missing recorded file reinstalls it. A checksum mismatch fails the login.
 
 `scripts/bump-pins.py` moves pins only with a pinfold release (its header holds
-the policy). An image-tool pin adopts a release only after it is seven full
-days old.
+the policy).
 
 `crates/pinfold/vmm.toml` pins the guest kernel for `linux-x64` and
 `darwin-arm64`, and Firecracker for `linux-x64`, each checked against its
@@ -1585,9 +1573,8 @@ with or without a TTY.
   profile share.
 - `pinfold profile new` writes a copy of `default`, or of the profile named
   by `--from`.
-- `pinfold profile` (or `profile list`) lists every profile: its
-  directory, editable, or that it is built in. In a configured project
-  it marks the selected one.
+- `pinfold profile` (or `profile list`) lists every profile and, in a
+  configured project, marks the selected one.
 - A profile with no recipe, when `default` has none either, needs an
   explicit image or, for project commands, a project recipe.
   Without either, core refuses as `profile`, with `image-source-missing`.
@@ -1598,7 +1585,8 @@ with or without a TTY.
   `.claude/CLAUDE.md`, `.codex/AGENTS.md`); instructions are guidance and
   enforce nothing. Each also seeds `~/.claude.json` with Claude's
   onboarding and auto-mode nudge done and `/work` trusted. Supported updater
-  switches are recipe environment defaults; route-generated system files
+  switches are Containerfile environment defaults for Pi and Claude and
+  seeded settings for Codex; route-generated system files
   contain authentication configuration only.
 
 ## Disks
@@ -1641,8 +1629,7 @@ in the generation's state directory.
   `disk-in-use`, naming the bad record. Starts using only new disks and
   measurement continue.
   A preparation error, the macOS formatter's included, is cleaned up as a
-  failed `up` is (Process interface). Preparation stderr retains only its
-  latest 64 KiB in memory and is escaped when reported.
+  failed `up` is (Process interface).
 - **Clean:** a writable attachment records the disk unclean. A stop
   pinfold requests of a running box (step 7) records each disk clean once
   init's unmount reply reports success, not failure, and the VM's exit is
@@ -1671,8 +1658,7 @@ direction touches a working tree.
   names Git's default branch, unborn, and `git switch -c BRANCH
   host/BRANCH` in the box checks a branch out. Two such pushes may both
   run it: a second `git init` on an existing repository leaves its refs
-  and objects, and HEAD stays unborn. A nonzero box exit fails the push.
-  The push reads nothing from the box but its exit status, and prints
+  and objects, and HEAD stays unborn. The push reads nothing from the box but its exit status, and prints
   none of the box's text; Git's push plan reads the checked listing
   (Git).
 - **Fetch** has the box bundle its repository's branches and tags, less
@@ -1905,7 +1891,8 @@ disk and not cleaned.
 state or artifacts. It reports allocated backing-file bytes without
 booting or reading a cache filesystem; catalog inspection needs no runtime.
 On Linux, failed preflight reports missing host requirements
-independently of each other: `root` names a run as uid 0, `kvm` an
+independently of each other: `root` names a run as uid 0, `static` a
+pinfold executable with a dynamic loader, `kvm` an
 inaccessible `/dev/kvm`, `mkfs` a missing `mkfs.ext4`, `userns`
 unprivileged user namespaces turned off, `userns-apparmor` them restricted
 by AppArmor without pinfold's profile, `landlock` no Landlock or an ABI
@@ -1917,15 +1904,16 @@ box teardown. Deleting project state or caches requires exclusive project
 ownership and fresh eligibility checks while holding it. A cleanup
 measurement does not authorize a later deletion.
 
-The detached owner holds shared project-maintenance and executable ownership
+The detached owner's box holds shared project-maintenance ownership
 through teardown, including while kept without clients, so cleanup skips
-its project. It releases it before it removes its locator or acknowledges
-teardown.
+its project; a completed teardown releases it before the owner removes its
+locator or acknowledges teardown. The owner holds shared executable
+ownership until it exits.
 
 ## pi layer
 
-- **Command:** `pinfold -- CMD` runs the complete literal argv in the image.
-  No shell or implicit agent is added.
+- **Command:** `pinfold -- CMD` runs the complete literal argv in the image,
+  empty arguments and `--help` included. No shell or implicit agent is added.
 - **State:** a project has host state under
   `~/.local/state/pinfold/projects/<id>/` and a persistent
   `pin-<id>-home` disk at `/home/pinfold`, `<id>` its project id (Terms).
@@ -2042,8 +2030,7 @@ teardown.
   client prints with a fixed sentence.
   Unavailable ownership refuses as `owner-unavailable`;
   a control deadline expires as `owner-timeout`.
-- **Arguments** pass through unchanged, including empty arguments and
-  `--help`. Commands start at the canonical invoking directory's path
+- **Working directory:** commands start at the canonical invoking directory's path
   relative to the project root, below the guest project root. On a project
   disk, trusted init first creates a missing `/work/<name>` as the box
   user, following no link. Trusted
@@ -2132,9 +2119,8 @@ cross. The helper:
   configured `remote.NAME.fetch`, from a file or `git -c`, whose
   destination lies outside `refs/remotes/NAME/`;
 - does the whole box exchange and every check at Git's `list`, answers
-  with the repository's object format, the checked branches and new
-  tags, each new annotated tag's peeled commit, and every host tag at its
-  own id, and moves the quarantine's packs in at
+  with the repository's object format, the checked branches and the tags
+  Fetch lists (Crossing), and moves the quarantine's packs in at
   Git's `fetch`; it serves one listing per process;
 - pushes each `refs/heads/SRC:refs/heads/BRANCH` Git sends to the box's
   `refs/remotes/host/BRANCH`, and each `refs/tags/SRC:refs/tags/TAG` to
@@ -2270,8 +2256,7 @@ automatic maintenance or notices.
 Layers: environment > the project's file > the selected profile's
 `pinfold.toml` > built-in defaults. Each key takes the highest layer that sets it, lists
 included: a list replaces the ones below it, and `allow = []` allows
-nothing. `build_allow` only adds to a build's initial build hosts, so
-`build_allow = []` adds none. `pinfold build` builds every image it
+nothing. `pinfold build` builds every image it
 builds, `default`'s included, with the one merged list; `build --profile`
 reads that profile's file only and builds both images with it. An environment variable that is set, even empty, sets its key.
 An override containing non-UTF-8 bytes is refused, naming only its key.
@@ -2295,18 +2280,13 @@ starts: the client names the key and the variable on stderr and exits 125. The v
 `PINFOLD_ENV_` value does: in the environment of the detached owner and
 in the admission snapshot, held in memory and
 sent over the private project socket. The owner starts the box with the
-snapshot's values. An `op` value is read by the starting client only
-(Process interface); a failed read names the key (`env` or `route`). A
-joining or keeping client never runs `op`, and the owner never does.
-The value travels to the owner beside the startup snapshot, never in a
+snapshot's values. The value travels to the owner beside the startup snapshot, never in a
 host environment or in any snapshot a joining client sends; the owner refuses
 as `session-protocol`, before recording anything, values that are not
 exactly the declared references, each once, within the read's bounds.
-`config --json` names
-the variable or the reference, never a value; elsewhere it follows the
-box spec's `env` rules (Process interface). A literal is configuration, not a secret:
-`config --json` shows it; the launch record names it, like every box
-variable, without its value. Secrets belong in `from`.
+A literal is configuration, not a secret: the launch
+record names it, like every box variable, without its value. Secrets
+belong in `from`.
 
 | Key | Env | Default | Meaning |
 |---|---|---|---|
@@ -2343,7 +2323,8 @@ file), is refused, naming the file and the key.
 `pinfold config` reads configuration without changing state, even when the
 runtime is unavailable.
 `pinfold config --json` prints the effective configuration. `env` maps each
-configured box variable to its literal or its `{"from": VAR}`, a `PINFOLD_ENV_<NAME>`
+configured box variable to its literal or its `{"from": VAR}`, VAR the
+variable or the reference and never a value, a `PINFOLD_ENV_<NAME>`
 as `{"from": "PINFOLD_ENV_<NAME>"}`; the box's default `PINFOLD_PROJECT` is not listed. Its `project` reports its id, home path
 and `mount`, containing `kind`, canonical `host` and `guest`, the guest project root (Project mount).
 `project.folders` lists each folder as `{host, guest, kind}`,
@@ -2392,9 +2373,8 @@ entries named `vmm` and `builder`: `name`, `version`, `path` (the helper
 executable or infrastructure install directory), `cached`, and
 `assets`, a list of `{url, sha256}` for this host's `os-arch`. Nothing is
 downloaded. The builder asset includes `url`, `sha256` and `bytes`; its
-entry also reports the recipe identity. Without `--json`, `doctor --artifacts`
-prints a readable inventory. Plain `doctor` leads with findings and remedies.
-In a configured project its `Logins` line names each effective login route.
+entry also reports the recipe identity.
+In a configured project plain `doctor`'s `Logins` line names each effective login route.
 It reads configuration only: no value, and not whether a variable is set.
 When the runtime is ready, doctor lists each running pinfold box host-wide
 with its memory limit.
