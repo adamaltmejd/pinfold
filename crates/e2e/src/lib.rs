@@ -1383,8 +1383,11 @@ fn serve(
             headers,
         });
         let _ = held.send(Held::Arrived);
-        // EOF, not the read timeout, is a close.
-        if std::io::copy(&mut reader, &mut std::io::sink()).is_ok() {
+        // Only EOF is a close. No read timeout: the wait for it is
+        // [`Fixture::held`]'s, which starts when the test asks.
+        if stream.set_read_timeout(None).is_ok()
+            && std::io::copy(&mut reader, &mut std::io::sink()).is_ok()
+        {
             let _ = held.send(Held::Closed);
         }
         return;
