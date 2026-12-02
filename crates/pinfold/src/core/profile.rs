@@ -1,5 +1,5 @@
 //! Profile lookup: the user's copy under the config dir, else the embedded
-//! profiles. A profile may name a `base`, applied beneath it.
+//! profiles. Every profile but `default` builds on `default`.
 
 use std::fs;
 use std::io;
@@ -24,10 +24,8 @@ macro_rules! bundled {
 
 // The order of every table below is part of `builtin_hash`.
 const DEFAULT: &[u8] = bundled!("default/Containerfile");
-const DOCUMENTS: &[u8] = bundled!("documents/Containerfile");
 const ADAM: &[u8] = bundled!("adam/Containerfile");
 const CONFIG: &[u8] = bundled!("default/pinfold.toml");
-const DOCUMENTS_CONFIG: &[u8] = bundled!("documents/pinfold.toml");
 const ADAM_CONFIG: &[u8] = bundled!("adam/pinfold.toml");
 // The two other instruction files link to APPEND_SYSTEM.md.
 const HOME: &[(&str, &[u8])] = &[
@@ -44,11 +42,12 @@ const DEFAULT_SHARE: &[(&str, &[u8])] = &[
     bundled!("default/share", "pi/package.json"),
     bundled!("default/share", "pi/extensions/operating-context.ts"),
 ];
-const DOCUMENTS_SHARE: &[(&str, &[u8])] = &[bundled!(
-    "documents/share",
-    "pi/skills/read-documents/SKILL.md"
-)];
-const ADAM_SHARE: &[(&str, &[u8])] = &[bundled!("adam/share", "pi/package.json")];
+// `adam` also has `default`'s home files and this extension as its own.
+const ADAM_SHARE: &[(&str, &[u8])] = &[
+    bundled!("adam/share", "pi/package.json"),
+    bundled!("default/share", "pi/extensions/operating-context.ts"),
+    bundled!("adam/share", "pi/skills/read-documents/SKILL.md"),
+];
 
 /// One `share/` file: its path under `share/`, its bytes and whether it
 /// is executable.
@@ -118,34 +117,24 @@ pub struct Seed {
     pub contents: Vec<u8>,
 }
 
-/// One profile, as much of it as pinfold uses. `containerfile`, `config`
-/// and `share` are this profile's own; `home` includes its base's beneath
-/// its own.
+/// One profile, as much of it as pinfold uses. Its files are its own.
 pub struct Profile {
     pub name: String,
     pub(crate) built_in: bool,
     pub containerfile: Option<Vec<u8>>,
-    /// The profile's `pinfold.toml`. Core reads only its `base`.
+    /// The profile's `pinfold.toml`, which core does not read.
     pub config: Vec<u8>,
     pub home: Vec<Seed>,
     /// The `share/` files its image holds at [`SHARE_GUEST`].
     pub share: Vec<ShareFile>,
+    /// `default`, which every other profile builds on.
     pub base: Option<Box<Profile>>,
 }
 
 impl Profile {
-    /// The profile named `name` with its base chain applied beneath it.
+    /// The profile named `name`, with `default` beneath it unless it is
+    /// `default`.
     pub fn load(name: &str) -> io::Result<Profile> {
-        Self::load_chain(name, &mut Vec::new())
-    }
-
-    fn load_chain(name: &str, above: &mut Vec<String>) -> io::Result<Profile> {
-        if above.iter().any(|link| link == name) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("base cycle back to profile {name:?}"),
-            ));
-        }
         let mut profile = Self::link(name)?;
         // Only an image carries share files.
         if profile.containerfile.is_none() && !profile.share.is_empty() {
@@ -154,24 +143,19 @@ impl Profile {
                 format!("profile {name:?} has share/ files but no Containerfile"),
             ));
         }
-        let Some(base) = base_name(&profile)? else {
+        if name == "default" {
             return Ok(profile);
-        };
-        above.push(name.to_string());
-        let base = Self::load_chain(&base, above)
+        }
+        let base = Self::load("default")
             .map_err(|error| io::Error::new(error.kind(), format!("profile {name:?}: {error}")))?;
-        // A recipe FROMs its base's own image, which only a base with a
+        // A recipe FROMs `default`'s own image, which only a `default` with a
         // recipe has; a stale image under its name would go unrecorded.
         if profile.containerfile.is_some() && base.containerfile.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!(
-                    "profile {name:?} has a Containerfile, so its base {:?} needs one too",
-                    base.name
-                ),
+                format!("profile {name:?} has a Containerfile, so default needs one too"),
             ));
         }
-        profile.home = overlay(base.home.clone(), std::mem::take(&mut profile.home));
         profile.base = Some(Box::new(base));
         Ok(profile)
     }
@@ -208,8 +192,7 @@ impl Profile {
     fn builtin(name: &str) -> Option<Profile> {
         let (containerfile, config, home, share): (_, _, &[(&str, &[u8])], _) = match name {
             "default" => (DEFAULT, CONFIG, HOME, DEFAULT_SHARE),
-            "documents" => (DOCUMENTS, DOCUMENTS_CONFIG, &[], DOCUMENTS_SHARE),
-            "adam" => (ADAM, ADAM_CONFIG, &[], ADAM_SHARE),
+            "adam" => (ADAM, ADAM_CONFIG, HOME, ADAM_SHARE),
             _ => return None,
         };
         Some(Profile {
@@ -232,18 +215,13 @@ impl Profile {
         })
     }
 
-    /// The chain from its root up to this profile.
+    /// `default`, when this profile builds on it, then this profile.
     pub fn links(&self) -> Vec<&Profile> {
-        let mut links = vec![self];
-        while let Some(base) = &links.last().expect("one link").base {
-            links.push(base);
-        }
-        links.reverse();
-        links
+        self.base.as_deref().into_iter().chain([self]).collect()
     }
 
-    /// The nearest profile in the chain with a Containerfile: this one, or
-    /// the base whose image a recipe-less profile uses.
+    /// The profile whose image this one uses: itself when it has a
+    /// Containerfile, else `default` when that has one.
     pub fn recipe(&self) -> Option<&Profile> {
         if self.containerfile.is_some() {
             return Some(self);
@@ -258,46 +236,11 @@ impl Profile {
 }
 
 /// The built-in profiles' names.
-pub const BUILT_IN: [&str; 3] = ["default", "documents", "adam"];
+pub const BUILT_IN: [&str; 2] = ["default", "adam"];
 
 /// The directory holding the user's profiles.
 pub fn user_dir() -> io::Result<PathBuf> {
     Ok(dirs::config_dir()?.join("profiles"))
-}
-
-/// `upper`'s files over `lower`'s, sorted by path. An upper path replaces
-/// the lower file at that path and, where one is a directory in the other
-/// link, everything lower beneath it or above it on that path.
-fn overlay(lower: Vec<Seed>, upper: Vec<Seed>) -> Vec<Seed> {
-    let mut files: Vec<Seed> = lower
-        .into_iter()
-        .filter(|low| {
-            !upper
-                .iter()
-                .any(|high| low.path.starts_with(&high.path) || high.path.starts_with(&low.path))
-        })
-        .collect();
-    files.extend(upper);
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    files
-}
-
-/// The `base` a profile's `pinfold.toml` names. Configuration checks the
-/// rest of the file.
-pub(crate) fn base_name(profile: &Profile) -> io::Result<Option<String>> {
-    let invalid = |message: String| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("profile {:?} pinfold.toml: {message}", profile.name),
-        )
-    };
-    let table: toml::Table =
-        toml::from_slice(&profile.config).map_err(|error| invalid(error.to_string()))?;
-    match table.get("base") {
-        None => Ok(None),
-        Some(toml::Value::String(base)) => Ok(Some(base.clone())),
-        Some(_) => Err(invalid("`base` must be a profile name".into())),
-    }
 }
 
 /// Hash all bundled inputs with their path/content boundaries preserved.
@@ -305,14 +248,11 @@ pub(crate) fn base_name(profile: &Profile) -> io::Result<Option<String>> {
 pub fn builtin_hash() -> io::Result<String> {
     Ok(super::sha256_hex(serde_json::to_vec(&(
         DEFAULT,
-        DOCUMENTS,
         ADAM,
         CONFIG,
-        DOCUMENTS_CONFIG,
         ADAM_CONFIG,
         HOME,
         DEFAULT_SHARE,
-        DOCUMENTS_SHARE,
         ADAM_SHARE,
     ))?))
 }
@@ -400,7 +340,7 @@ pub fn check_name(what: &str, name: &str) -> io::Result<()> {
     ))
 }
 
-/// Write one profile's own files, without its base, for `profile new`.
+/// Write one profile's files, for `profile new`.
 pub fn write_profile(source: &Profile, target: &Path) -> io::Result<()> {
     if let Some(bytes) = &source.containerfile {
         fs::write(target.join("Containerfile"), bytes)?;

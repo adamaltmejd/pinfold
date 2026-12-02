@@ -230,8 +230,8 @@ pub(crate) fn image_warnings(config: &Config, image: &str) -> io::Result<Vec<Str
         .map(|found| found.warnings())
 }
 
-/// The outdated images in the selected chain, root first, each with its
-/// reason, and the one build that refreshes them all.
+/// The outdated images beneath and including the selected one, `default`
+/// first, each with its reason, and the one build that refreshes them all.
 #[derive(Default)]
 pub(crate) struct Outdated {
     images: Vec<(String, String)>,
@@ -284,35 +284,34 @@ pub(crate) fn outdated_images(
         ));
     };
     // The selected image and the images it builds on, top first, each with
-    // its recipe: the project's, then each profile in the chain that has one.
+    // its recipe: the project's, the profile's and `default`'s, where each
+    // has one.
     let build = match &config.containerfile {
         Some(_) => "pinfold build".to_string(),
         None => format!("pinfold build --profile {}", config.profile.name),
     };
-    let mut chain = Vec::new();
+    let mut images_beneath = Vec::new();
     if let Some((_, bytes)) = &config.containerfile {
-        chain.push((Some(built.clone()), image::recipe_hash(bytes, &[])));
+        images_beneath.push((Some(built.clone()), image::recipe_hash(bytes, &[])));
     }
     for link in config.profile.links().into_iter().rev() {
         let Some(bytes) = &link.containerfile else {
             continue;
         };
-        let info = if chain.is_empty() {
+        let info = if images_beneath.is_empty() {
             Some(built.clone())
         } else {
             // A freshness hint never refuses a launch: an unreadable
-            // ancestor counts as outdated.
+            // image beneath counts as missing.
             image::resolve_image(&link.image_ref()).unwrap_or(None)
         };
-        chain.push((info, image::recipe_hash(bytes, &link.share)));
+        images_beneath.push((info, image::recipe_hash(bytes, &link.share)));
     }
-    // From the root up: an image is outdated when its recipe changed, its
-    // recorded base is not the current base image, or that base is outdated.
+    // `default` first: an image is outdated when its recipe changed or its
+    // recorded base is not the current image beneath it.
     let mut images = Vec::new();
-    let mut outdated = false;
-    for index in (0..chain.len()).rev() {
-        let Some(info) = &chain[index].0 else {
-            outdated = true;
+    for index in (0..images_beneath.len()).rev() {
+        let Some(info) = &images_beneath[index].0 else {
             continue;
         };
         let recorded = info
@@ -320,25 +319,24 @@ pub(crate) fn outdated_images(
             .get(clean::BASE_LABEL)
             .filter(|digest| !digest.is_empty())
             .map(String::as_str);
-        let reason = if info.labels.get(image::CONTAINERFILE_LABEL) != Some(&chain[index].1) {
+        let reason = if info.labels.get(image::CONTAINERFILE_LABEL)
+            != Some(&images_beneath[index].1)
+        {
             Some("has changed or unrecorded Containerfile inputs".to_string())
-        } else if let Some((base, _)) = chain.get(index + 1) {
+        } else if let Some((base, _)) = images_beneath.get(index + 1) {
             let current = base.as_ref().map(|base| base.id.as_str());
-            if recorded != current {
-                Some(format!(
+            (recorded != current).then(|| {
+                format!(
                     "was built from image {}; its base is now {}",
                     recorded.unwrap_or("(none)"),
                     current.unwrap_or("(none)")
-                ))
-            } else {
-                outdated.then(|| "builds on an outdated image".to_string())
-            }
+                )
+            })
         } else {
             recorded.map(|recorded| format!("was built from image {recorded}; it now has no base"))
         };
         if let Some(reason) = reason {
             images.push((info.reference.clone(), reason));
-            outdated = true;
         }
     }
     Ok(Outdated { images, build })

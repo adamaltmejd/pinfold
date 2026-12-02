@@ -33,8 +33,8 @@ pub fn recipe_hash(containerfile: &[u8], share: &[profile::ShareFile]) -> String
 /// Where a build's files come from.
 pub enum Context<'a> {
     /// A fresh context holding only a recipe: the Containerfile and a
-    /// profile's own `share/` files, which the build copies last into
-    /// [`profile::SHARE_GUEST`].
+    /// profile's own `share/` files. A profile build replaces
+    /// [`profile::SHARE_GUEST`] with them as its last step.
     Alone {
         containerfile: &'a [u8],
         share: &'a [profile::ShareFile],
@@ -149,6 +149,10 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
             fs::create_dir_all(&context)?;
             let containerfile = context.join("Containerfile");
             let mut recipe = bytes.to_vec();
+            // A profile's share is its own, not what its base image holds.
+            if build.label == Some(clean::PROFILE_LABEL) {
+                recipe.extend(format!("\nRUN rm -rf {}\n", profile::SHARE_GUEST).as_bytes());
+            }
             if !share.is_empty() {
                 recipe.extend(format!("\nCOPY share/ {}/\n", profile::SHARE_GUEST).as_bytes());
             }

@@ -60,7 +60,7 @@ impl ProjectMount {
         } else {
             "\"disk\" gives the box its own isolated disk"
         };
-        let profile_help = "# Profile to use (default, documents, adam, or a saved profile):\n";
+        let profile_help = "# Profile to use (default, adam, or a saved profile):\n";
         // Profile::load accepts only ASCII names safe in a TOML string.
         let (chosen, example) = match profile {
             Some(name) => (
@@ -396,14 +396,8 @@ impl Config {
         let project_profile = project.profile.take();
         let profile_name = profile_name(project_profile.clone())?;
         let profile = Profile::load(&profile_name)?;
-        if project.base.is_some() {
-            return Err(invalid(
-                &terminal_text(&dir.join("pinfold.toml").to_string_lossy()),
-                "`base` is a profile key",
-            ));
-        }
         let top = project.over(Layer::from_env()?);
-        let merged = Layer::profile_chain(&profile)?;
+        let merged = Layer::profile(&profile)?;
         let containerfile = read_optional(&dir.join("Containerfile"))?
             .map(|bytes| (dir.join("Containerfile"), bytes));
         let merged = merged.over(top);
@@ -481,10 +475,10 @@ impl Config {
     }
 }
 
-/// The build hosts a profile's chain configures, for a build with no
-/// project (`pinfold build --profile`).
+/// The build hosts a profile configures, for a build with no project
+/// (`pinfold build --profile`).
 pub fn profile_build_allow(profile: &Profile) -> io::Result<Vec<String>> {
-    checked_build_allow(Layer::profile_chain(profile)?.build_allow)
+    checked_build_allow(Layer::profile(profile)?.build_allow)
 }
 
 fn checked_build_allow(hosts: Option<Vec<String>>) -> io::Result<Vec<String>> {
@@ -589,8 +583,6 @@ struct Layer {
     /// Read from the project's file only, by [`profile_name`]; a profile's
     /// own value is ignored.
     profile: Option<String>,
-    /// A profile's file only; core resolves the chain it names.
-    base: Option<String>,
     image: Option<String>,
     /// Checked whole against the project mount and folders, so
     /// any other value is refused as `spec`.
@@ -612,19 +604,14 @@ impl Layer {
         toml::from_slice(bytes).map_err(|error| invalid(source, &error.to_string()))
     }
 
-    /// The selected profile's chain merged, root first: each profile's keys
-    /// replace its base's.
-    fn profile_chain(profile: &Profile) -> io::Result<Layer> {
-        let mut merged = Layer::default();
-        for link in profile.links() {
-            let source = format!("profile {:?} pinfold.toml", link.name);
-            let layer = Layer::parse(&link.config, &source)?;
-            if layer.mounts.is_some() {
-                return Err(invalid(&source, "`mounts` is a project key"));
-            }
-            merged = merged.over(layer);
+    /// The selected profile's own file; no other profile's applies.
+    fn profile(profile: &Profile) -> io::Result<Layer> {
+        let source = format!("profile {:?} pinfold.toml", profile.name);
+        let layer = Layer::parse(&profile.config, &source)?;
+        if layer.mounts.is_some() {
+            return Err(invalid(&source, "`mounts` is a project key"));
         }
-        Ok(merged)
+        Ok(layer)
     }
 
     /// The environment layer. An absent variable is not a layer; a present

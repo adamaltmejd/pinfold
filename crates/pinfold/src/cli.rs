@@ -1550,21 +1550,15 @@ fn profile_override(config: &Config) -> String {
     }
 }
 
-/// The selected profile's chain, top first, where the profile lives, and
-/// the settings file over it; labels padded to `WIDTH`.
+/// The selected profile, where it lives, and the settings file over it;
+/// labels padded to `WIDTH`.
 fn print_profile(config: &Config) -> io::Result<()> {
     const WIDTH: usize = 10;
     let profile = &config.profile;
-    let chain: Vec<String> = profile
-        .links()
-        .iter()
-        .rev()
-        .map(|link| terminal_text(&link.name))
-        .collect();
     println!(
         "{:WIDTH$}{}{}",
         "Profile",
-        chain.join(" → "),
+        terminal_text(&profile.name),
         profile_override(config)
     );
     let place = match profile.dir()? {
@@ -1798,20 +1792,16 @@ fn config_report(
         Ok(found) => (Some(found.is_some()), None),
         Err(error) => (None, Some(error.to_string())),
     };
-    let mut chain = Vec::new();
-    for link in config.profile.links().into_iter().rev() {
-        let path = link.dir()?;
-        let path = path
-            .as_deref()
-            .map(|dir| utf8(dir, "profile directory"))
-            .transpose()?;
-        chain.push(serde_json::json!({ "name": &link.name, "path": path }));
-    }
+    let profile_dir = config.profile.dir()?;
+    let profile_path = profile_dir
+        .as_deref()
+        .map(|dir| utf8(dir, "profile directory"))
+        .transpose()?;
     Ok(serde_json::json!({
         "root": utf8(root, "project root")?,
         "config": utf8(&config.path, "configuration file")?,
         "profile": &config.profile.name,
-        "profile_chain": chain,
+        "profile_path": profile_path,
         "image": image,
         "image_source": config.image_source(),
         "image_built": image_built,
@@ -1980,8 +1970,8 @@ pub fn build(args: &[String]) -> io::Result<i32> {
             io::Error::other("the image build failed")
         })
     };
-    // Root first: each image records the identity of the one just built
-    // beneath it, and Linux also binds its source to it. Each is published
+    // `default` first: each image records the identity of the one just
+    // built beneath it, and Linux also binds its source to it. Each is published
     // on its own, so a later failure leaves the lower ones published.
     let recipes: Vec<_> = profile
         .links()
@@ -2005,7 +1995,7 @@ pub fn build(args: &[String]) -> io::Result<i32> {
         })
         .collect();
     let count = names.len();
-    // A chain that ends in the project's image is the project's.
+    // A sequence that ends in the project's image is the project's.
     let selected = match recipes.last() {
         Some((clean::PROJECT_LABEL, ..)) => "this project",
         _ => &profile.name,
@@ -2226,8 +2216,7 @@ pub fn profile(args: &[String]) -> io::Result<i32> {
     }
 }
 
-/// Every profile, built in or the user's, with its base and where it
-/// lives. Inside a configured project, `*` marks the selected one.
+/// Every profile, built in or the user's, with where it lives. Inside a configured project, `*` marks the selected one.
 fn profile_list() -> io::Result<i32> {
     let mut names: BTreeSet<String> = profile::BUILT_IN.map(String::from).into();
     for entry in dirs::entries(&profile::user_dir()?)? {
@@ -2242,36 +2231,21 @@ fn profile_list() -> io::Result<i32> {
         .and_then(|cwd| project_config(&cwd))
         .ok()
         .map(|(_, config)| config.profile.name);
-    let mut rows = vec![
-        ["", "PROFILE", "BUILDS ON", "WHERE"]
-            .map(String::from)
-            .to_vec(),
-    ];
+    let mut rows = vec![["", "PROFILE", "WHERE"].map(String::from).to_vec()];
     for name in names {
         let mark = if selected.as_ref() == Some(&name) {
             "*"
         } else {
             ""
         };
-        // A user directory wins whole, as `Profile::link` decides, so a
-        // profile that fails to load still shows where to fix it.
+        // A user directory wins whole, as `Profile::link` decides.
         let dir = profile::user_dir()?.join(&name);
-        let mut place = if dir.is_dir() {
+        let place = if dir.is_dir() {
             format!("{} (editable)", terminal_text(&dir.to_string_lossy()))
         } else {
             "built in".to_string()
         };
-        let base = match Profile::link(&name).and_then(|link| profile::base_name(&link)) {
-            Ok(base) => base.map_or("—".to_string(), |base| terminal_text(&base)),
-            Err(error) => {
-                // A TOML error spans lines; its first names the place.
-                let error = error.to_string();
-                let error = error.lines().next().unwrap_or_default();
-                place = format!("{place}; {}", terminal_text(error));
-                "?".to_string()
-            }
-        };
-        rows.push(vec![mark.to_string(), terminal_text(&name), base, place]);
+        rows.push(vec![mark.to_string(), terminal_text(&name), place]);
     }
     print_table(&rows);
     Ok(0)

@@ -39,7 +39,7 @@ SUFFIX_LIST = ROOT / "crates" / "pinfold" / "public_suffix_list.dat"
 # comes after one whose dependencies or optionalDependencies name it at the
 # same version.
 IMAGE_TOOLS = {
-    "bun": (PROFILE / "documents/Containerfile", ["/tmp/bun-aarch64.zip", "/tmp/bun-x64.zip"]),
+    "bun": (PROFILE / "adam/Containerfile", ["/tmp/bun-aarch64.zip", "/tmp/bun-x64.zip"]),
     "fff": (
         PROFILE / "adam/Containerfile",
         [
@@ -51,7 +51,7 @@ IMAGE_TOOLS = {
     ),
     "ponytail": (PROFILE / "adam/Containerfile", ["/tmp/ponytail.tgz"]),
     "anydoc": (
-        PROFILE / "documents/Containerfile",
+        PROFILE / "adam/Containerfile",
         ["/tmp/anydoc.tgz", "/tmp/anydoc-aarch64.tgz", "/tmp/anydoc-x64.tgz"],
     ),
 }

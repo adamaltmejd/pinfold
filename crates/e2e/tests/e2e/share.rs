@@ -38,7 +38,7 @@ fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
     // A user profile on default's image, which each project selects.
     let profile = env.config_home().join("pinfold/profiles/e2e-base");
     fs::create_dir_all(&profile).unwrap();
-    fs::write(profile.join("pinfold.toml"), "base = \"default\"\n").unwrap();
+    fs::write(profile.join("pinfold.toml"), "").unwrap();
 
     // For each protected directory, a new project that has never run: the
     // directory is moved into its checkout and linked from where pinfold
