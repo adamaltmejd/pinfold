@@ -110,7 +110,7 @@ fn nothing_can_gain_privileges() {
     // Sabotage: drop the keep-only step from `boot` in
     // init/firecracker.rs, and PID 1 keeps every set. For the service, set
     // `PR_SET_KEEPCAPS` before `setresuid` in `become_box_user` and drop
-    // `set_capabilities(None)`: the service keeps CapPrm, which exec clears
+    // `set_capabilities(0)`: the service keeps CapPrm, which exec clears
     // for the grandchild above, so only this block sees it.
     {
         let probe = |pid: &str| {
