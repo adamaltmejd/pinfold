@@ -125,8 +125,8 @@ pub(crate) fn set_time(stream: &UnixStream, deadline: Instant) -> io::Result<()>
     answer(&mut transport, CLEAN).map(drop)
 }
 
-/// The owner's half of Time: sends the host's wall clock to PID 1 at
-/// ready and each interval after, until stopped.
+/// The owner's half of Time: sends the host's wall clock to PID 1 from
+/// ready, and again an interval after each send ends, until stopped.
 pub(crate) struct Clock {
     stop: mpsc::Sender<()>,
     worker: thread::JoinHandle<()>,

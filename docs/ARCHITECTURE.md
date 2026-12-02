@@ -827,15 +827,16 @@ Builder, converter and formatter VMs carry none.
 
 ### Time
 
-A box's wall clock follows the host's. The box owner sends the host's
-wall clock to PID 1 at ready and every 60 s after, each in a new
-connection to PID 1's port (Transport), and PID 1 steps the guest's
-`CLOCK_REALTIME` to it when the two differ by more than 1 s. So within
-60 s of any host clock change, a host sleep included (a VZ guest's clock
-stops while the Mac sleeps), the guest's clock is within 1 s of the
-host's, plus the request's latency. The owner stops sending before the
-unmount, so no stamp reaches PID 1 late. No guest process uses the
-network for time, and the egress rules are unchanged.
+A box's wall clock follows the host's. From ready, the box owner sends
+the host's wall clock to PID 1, each time in a new connection to PID 1's
+port (Transport) with a 5 s deadline, and again 60 s after each send
+ends. PID 1 steps the guest's `CLOCK_REALTIME` to it when the two differ
+by more than 1 s. So within 65 s of any host clock change, a host sleep
+included (a VZ guest's clock stops while the Mac sleeps), the guest's
+clock is within 1 s of the host's, plus the request's latency. The owner
+stops sending before the unmount, so no stamp reaches PID 1 late. No
+guest process uses the network for time, and the egress rules are
+unchanged.
 
 ### VMM jail
 
