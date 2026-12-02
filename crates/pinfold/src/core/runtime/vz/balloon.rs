@@ -61,7 +61,8 @@ pub(crate) struct Controller {
     target: u64,
     /// The balloon in the last sample.
     balloon: u64,
-    /// The most the guest used since the last shrink.
+    /// The most the guest used since the last shrink, or `memory` since
+    /// the last full deflate.
     high: u64,
     /// The guest's use in the last IDLE: a peak in it is not yet idle.
     recent: VecDeque<(Instant, u64)>,
@@ -112,6 +113,9 @@ impl Controller {
             if self.target == self.full || now.duration_since(since) < NORMAL_HOLD {
                 return None;
             }
+            // The guest may now hold all of `memory`, page cache
+            // included, so the next pressure spell may reclaim it.
+            self.high = self.full;
             return self.set(self.full);
         }
         // Only memory the guest used and then left alone for IDLE: never
