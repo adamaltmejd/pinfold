@@ -1,4 +1,3 @@
-base = "documents"
 allow = [
   "api.anthropic.com",
   "platform.claude.com",

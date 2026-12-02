@@ -1294,7 +1294,7 @@ async fn setup_profile(signals: &mut Signals) -> io::Result<Option<String>> {
         name.clone()
     } else {
         let Some(name) = setup_answer(
-            "Choose a profile (default, documents, adam, or a saved profile) [default]".into(),
+            "Choose a profile (default, adam, or a saved profile) [default]".into(),
             signals,
         )
         .await?

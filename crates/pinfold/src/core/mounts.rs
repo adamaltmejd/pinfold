@@ -69,7 +69,7 @@ pub(crate) fn protected_paths(
     }
     paths.extend(extra);
     if let Some(profile) = profile {
-        // Every profile in the chain configures the box.
+        // The profile configures the box, and `default` builds its image.
         for link in profile.links() {
             let dir = config.join("profiles").join(&link.name);
             for file in ["pinfold.toml", "Containerfile", "home", "share"] {
