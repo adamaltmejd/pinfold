@@ -109,7 +109,7 @@ impl Controller {
         // VZ host pressure may never clear (#584). Only this PSI falling
         // to GUEST_PRESSURE gates the next shrink, and the kernel updates
         // avg10 every 2 s, so a deflate and shrink cycle takes at least two
-        // updates and never exceeds GUEST_PRESSURE by much.
+        // updates.
         if sample.pressure > GUEST_PRESSURE && self.target < self.full {
             self.high = self.full;
             return self.set(self.full);
