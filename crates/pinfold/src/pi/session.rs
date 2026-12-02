@@ -181,10 +181,7 @@ impl Locator {
         if self.version != 1
             || self.root != root
             || !crate::core::plan::valid_name(&self.name)
-            || self
-                .generation
-                .as_ref()
-                .is_some_and(|g| !valid_generation(g))
+            || self.generation.as_ref().is_some_and(|g| !runs::valid_id(g))
         {
             return Err(unavailable());
         }
@@ -204,11 +201,6 @@ impl Locator {
         fs::remove_file(locator_path(&self.root)?)?;
         sockets::host()?.1.sync_all()
     }
-}
-fn valid_generation(g: &str) -> bool {
-    g.len() == 64
-        && g.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 fn read_locator(root: &Path) -> io::Result<Option<Locator>> {
     let Some((host, _)) = sockets::open_host(false)? else {
@@ -949,7 +941,7 @@ async fn admit(
             match reply {
                 Ok(Reply::Starting {}) => continue,
                 Ok(Reply::Draining { generation })
-                    if valid_generation(&generation)
+                    if runs::valid_id(&generation)
                         && draining
                             .as_ref()
                             .is_none_or(|observed| observed == &generation) =>
