@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::io::{self, Read};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 
 use std::sync::atomic::AtomicBool;
@@ -10,7 +11,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use super::exec_transport::env_payload;
+use super::exec_transport::put;
 use crate::core::pipe::{self, Bounded, check_cancel};
 use crate::core::runtime::sockets::Sockets;
 use crate::formatting::terminal_text;
@@ -73,7 +74,13 @@ pub fn set_env(
         cancel: Some(cancel),
         operation: "exec handshake",
     };
-    write_frame(&mut transport, ENV, &env_payload(vars))?;
+    let mut payload = Vec::new();
+    payload.extend((vars.len() as u32).to_be_bytes());
+    for (name, value) in vars {
+        put(&mut payload, name.as_bytes());
+        put(&mut payload, value.as_bytes());
+    }
+    write_frame(&mut transport, ENV, &payload)?;
     answer(&mut transport, ENV_SET).map(drop)
 }
 
