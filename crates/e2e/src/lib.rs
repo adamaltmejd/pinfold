@@ -1060,7 +1060,8 @@ fn stat(pid: u32) -> Option<(String, u32, String)> {
 }
 
 /// Wait, bounded, until `pid` has exited (see [`exited`]).
-pub fn wait_exited(pid: u32) {
+#[cfg(target_os = "linux")]
+fn wait_exited(pid: u32) {
     let deadline = Instant::now() + COMMAND;
     while !exited(pid) {
         assert!(Instant::now() < deadline, "{pid} did not exit");
@@ -1087,13 +1088,6 @@ fn exited(pid: u32) -> bool {
             tail.split_whitespace().next() == Some("Z")
         }
     }
-}
-
-/// Whether `pid` has exited: `kill -0` finds no such process. A zombie
-/// still counts as running; launchd reaps an orphan at once.
-#[cfg(not(target_os = "linux"))]
-fn exited(pid: u32) -> bool {
-    run(Command::new("kill").args(["-0", &pid.to_string()]), COMMAND).code != 0
 }
 
 /// A box whose owner a test killed. Dropping it removes the box by name

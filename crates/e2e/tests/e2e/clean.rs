@@ -5,9 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use e2e::{
-    COMMAND, Client, Project, TestEnv, hold_maintenance, json_lines, run, tree, wait_exited,
-};
+use e2e::{COMMAND, Client, Project, TestEnv, hold_maintenance, run, tree};
 
 #[test]
 fn cleanup_removes_only_pinfolds_garbage() {
@@ -55,14 +53,13 @@ fn cleanup_removes_only_pinfolds_garbage() {
     ])
     .ok("write");
     // An idle project: one session, ended, and a host file in its
-    // checkout. The owner `box list` names while the session runs has
-    // exited before `clean`: until then it holds the project's lock.
+    // checkout. Its owner holds the project's lock through teardown;
+    // `stop` returns once teardown is done or the box is gone.
     let client =
         Client::spawn(idle.command(&["--", "sh", "-c", "echo started; read line; exit 0"]));
     assert_eq!(client.line(), "started");
-    let owner = owner(&env, &idle);
     client.finish();
-    wait_exited(owner);
+    idle.pinfold(&["stop"]).ok("stop");
     fs::write(idle.root().join("host-file"), "host\n").unwrap();
 
     let (live, idle) = (Facts::of(&env, &live), Facts::of(&env, &idle));
@@ -133,20 +130,6 @@ fn cleanup_removes_only_pinfolds_garbage() {
         .project
         .pinfold(&["--", "sh", "-c", "cat \"$HOME/e2e-marker\" /tmp/e2e-box"]);
     assert_eq!(read.ok("read back"), format!("kept\n{box_mark}"));
-}
-
-/// The owner pid `box list` names for `project`'s one box.
-fn owner(env: &TestEnv, project: &Project) -> u32 {
-    let config = project.config();
-    let id = config["project"]["id"].as_str().expect("project id");
-    let label = format!("dev.pinfold.project={id}");
-    let listed = run(
-        env.command().args(["box", "list", "--label", &label]),
-        COMMAND,
-    );
-    let listed = json_lines(&listed.ok("box list"));
-    assert_eq!(listed.len(), 1, "boxes of project {id}: {listed:?}");
-    listed[0]["owner"].as_u64().expect("owner") as u32
 }
 
 /// A caller image of the Debian base alone, built in `env`'s cache root.
