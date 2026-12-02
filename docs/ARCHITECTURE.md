@@ -1442,8 +1442,10 @@ provenance. The base image dependency is frozen to the identity recorded in
 Guest output is untrusted. The host never extracts a guest archive or reads or
 mounts a guest-writable disk (it may read the formatter's output, above), ignores all guest path, owner and link metadata,
 and validates sizes, hashes, media, `linux/amd64` (Linux) or `linux/arm64` (macOS) config, expected labels and
-the complete local descriptor graph. No external descriptor URL or unreferenced
-object is admitted. Exactly one direct runnable manifest is admitted;
+the complete local descriptor graph. Each output frame declares only a size, and for a blob its name; the
+host hashes every byte it receives, checks a blob against its name and
+records its own hash of the raw root. No external
+descriptor URL or unreferenced object is admitted. Exactly one direct runnable manifest is admitted;
 attachments, attestation manifests, nested indexes and unsupported media are
 refused.
 
@@ -2474,8 +2476,7 @@ Dependencies: `tokio`, `httparse`, `serde`, `serde_json`, `toml`, `nix`
 through nix's `libc` syscalls), `objc2`, `objc2-foundation`,
 `objc2-virtualization`, `block2` and `dispatch2` (the owner's serial
 queue) for VZ on macOS,
-`ring` for host SHA-256 and the box CA's keys and signatures, `sha2` only in the
-guest builder init, and TLS for routes: `rustls` (ring) as the upstream client with
+`ring` for host SHA-256 and the box CA's keys and signatures, and TLS for routes: `rustls` (ring) as the upstream client with
 `rustls-native-certs` for the host's roots, and as the box-side server for routed
 hosts. The CA and leaf certificates are a fixed DER template in pinfold.
 SNI comes from rustls's ClientHello acceptor. The Public Suffix List is

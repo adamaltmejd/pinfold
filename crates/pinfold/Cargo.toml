@@ -15,10 +15,6 @@ serde_json.workspace = true
 tokio.workspace = true
 toml.workspace = true
 
-# init/builder.rs is shared with pinfold-init, which has no ring.
-[target.'cfg(target_os = "linux")'.dependencies]
-sha2.workspace = true
-
 [target.'cfg(target_os = "macos")'.dependencies]
 block2.workspace = true
 dispatch2.workspace = true
