@@ -73,7 +73,7 @@ deliberately grants access to selected host files.
 | No network | No interface but loopback. One vsock port to the box's own proxy. |
 | Egress proxy | Default deny, allowlist by name, every decision logged. TLS to a routed host ends at the proxy, which sets `Host` and replaces the box's credentials with the host's. |
 | Kernel boundary | A VM per box, with its own guest kernel. |
-| No privilege | Box work runs as the host uid with an empty capability bounding set and `no_new_privs`, so it cannot gain privileges; read-only root. Only the guest's PID 1 stays root (Always applied). |
+| No privilege | Box work cannot gain privileges, and the root is read-only (Always applied). Only the guest's PID 1 stays root. |
 | VMM confinement | On Linux the VMM runs as the user in a jail the box owner builds: it reaches only its own VM's files. On macOS it runs in Apple's sandboxed Virtualization service, which pinfold does not configure. |
 | Host files | Direct guest filesystem access reaches only declared mounts and disks. A writable share exposes its host files, Git metadata included, to modification. Share admission rejects the sources and destinations specified under Mounts. Disk crossing and explicit export retain their separate rules. |
 | Profiles and configuration | Directory admission excludes protected configuration and profile paths from projects, their folders and shares (Configuration, Mounts). |
@@ -733,7 +733,6 @@ run ...` (or `events`); it may never have existed or have been removed
 
 ### Always applied
 
-- No network interface but loopback, a read-only root.
 - `/tmp` is a scratch image made new at each start (Lifecycle step 4): a
   sparse 64 GiB ext4 filesystem, owned by root, mode 1777 and empty, with
   no `lost+found`, before box work starts. Its host allocation grows to
@@ -748,7 +747,8 @@ run ...` (or `events`); it may never have existed or have been removed
 - On macOS, shares add `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n` and
   `GIT_CONFIG_VALUE_n` for exact guest-root `safe.directory` entries,
   appended to the box's declared Git configuration.
-- Both VMs have: no network device; the root disk read-only, and init
+- Both VMs have: no network device, so the guest has only loopback; the
+  root disk and the guest's root filesystem read-only, and init
   on a read-only disk (Linux) or in an initramfs (macOS, Pinned
   artifacts); `vcpu_count` and memory from `cpus` and `memory`, or 4 and
   1G when the box spec omits them (a project box's spec always names
