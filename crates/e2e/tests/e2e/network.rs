@@ -195,6 +195,9 @@ fn only_allowlisted_hosts_get_through() {
     // `Proxy-Status` a fixed `details`, rename the parameter, drop the
     // field, or send it only with a 403; a refusal's response (the 417
     // included) then no longer names its logged reason.
+    // Sabotage (not run): drop the trailing-dot check on `egress.allow` in
+    // plan.rs; `.com.` then passes the public-suffix check and the box
+    // comes ready.
     // api.github.com and the route are the positive controls.
     let env = TestEnv::new("allowlist");
     let fixture = Fixture::start(418);
@@ -203,17 +206,36 @@ fn only_allowlisted_hosts_get_through() {
     let model = Fixture::model("", &upload);
     let host = host_address();
     let name = box_name("allowlist");
-    let up = env.up(&json!({
-        "name": name,
-        "image": default_image(),
-        "egress": {
-            "allow": ["api.github.com", "localhost", host],
-            "routes": {
-                "fixture.internal": fixture.route(),
-                "model.internal": model.route(),
+    let spec = |extra: &[&str]| {
+        let mut allow = vec!["api.github.com", "localhost", host.as_str()];
+        allow.extend_from_slice(extra);
+        json!({
+            "name": name,
+            "image": default_image(),
+            "egress": {
+                "allow": allow,
+                "routes": {
+                    "fixture.internal": fixture.route(),
+                    "model.internal": model.route(),
+                },
             },
-        },
-    }));
+        })
+    };
+    // A suffix entry ending in a dot is refused before any box exists; the
+    // box below, without it, is the control.
+    match env.start(&spec(&[".com."])) {
+        Ok(up) => panic!("came ready allowing `.com.`: {}", up.ready()),
+        Err(line) => {
+            assert_eq!(
+                (&line["event"], &line["reason"]),
+                (&json!("refused"), &json!("spec")),
+                "{line}"
+            );
+            let detail = line["detail"].as_str().unwrap_or_default();
+            assert!(detail.contains(".com."), "{line}");
+        }
+    }
+    let up = env.up(&spec(&[]));
     let connect = |args: &[&str]| {
         // The box's NO_PROXY exempts localhost; a client may still send it.
         let mut argv = vec!["--noproxy", "", "-o", "/dev/null", "-w", "%{http_connect}"];
