@@ -83,7 +83,7 @@ pub fn run(args: &[String]) -> io::Result<i32> {
             line if line.starts_with("fetch ") => {
                 while !read_line(&mut input)?.is_empty() {}
                 if let Some(fetched) = &fetched {
-                    fetched.land()?;
+                    fetched.quarantine.migrate()?;
                 }
                 send(&mut output, "\n")?;
             }
