@@ -106,8 +106,8 @@ pub fn boot() -> ! {
         Err(error) => fail(&mut host, &io::Error::from(error)),
     };
     drop((host, dropped));
-    if let Err(error) =
-        drop_bounding(1_u64 << CAP_SYS_ADMIN).and_then(|()| set_capabilities(Some(CAP_SYS_ADMIN)))
+    if let Err(error) = drop_bounding(1_u64 << CAP_SYS_ADMIN)
+        .and_then(|()| set_capabilities(1_u64 << CAP_SYS_ADMIN))
     {
         die(&format!("keep only CAP_SYS_ADMIN: {error}"))
     }
@@ -743,7 +743,7 @@ fn as_box_user(uid: u32, gid: u32, operation: impl FnOnce() -> io::Result<()>) -
                 nix::unistd::setgroups(&[])?;
                 nix::unistd::setgid(Gid::from_raw(gid))?;
                 nix::unistd::setuid(Uid::from_raw(uid))?;
-                set_capabilities(None)?;
+                set_capabilities(0)?;
                 nix::sys::prctl::set_no_new_privs()?;
                 operation()
             })();
@@ -799,9 +799,8 @@ const IMAGE_JOB_CAPABILITIES: u64 = 0xa82425fb;
 /// The role keeps mount privileges; agent work uses the empty bound.
 pub(super) fn image_job_capabilities() -> io::Result<()> {
     drop_bounding(IMAGE_JOB_CAPABILITIES)?;
-    clear_ambient()?;
     nix::sys::prctl::set_no_new_privs()?;
-    capset(IMAGE_JOB_CAPABILITIES)
+    set_capabilities(IMAGE_JOB_CAPABILITIES)
 }
 
 /// Drop every capability outside the `keep` mask from the bounding set. Needs
@@ -836,15 +835,10 @@ pub(crate) fn drop_bounding(keep: u64) -> io::Result<()> {
     Ok(())
 }
 
-/// Make `keep` the only effective and permitted capability, with the
-/// inheritable and ambient sets empty. Only system calls, like
+/// Make the `keep` mask the only effective and permitted capabilities,
+/// with the inheritable and ambient sets empty. Only system calls, like
 /// [`drop_bounding`].
-pub(crate) fn set_capabilities(keep: Option<u32>) -> io::Result<()> {
-    clear_ambient()?;
-    capset(keep.map_or(0, |capability| 1_u64 << capability))
-}
-
-fn clear_ambient() -> io::Result<()> {
+pub(crate) fn set_capabilities(keep: u64) -> io::Result<()> {
     // Safety: prctl with integer arguments, as unsigned longs.
     if unsafe {
         libc::prctl(
@@ -858,12 +852,6 @@ fn clear_ambient() -> io::Result<()> {
     {
         return Err(io::Error::last_os_error());
     }
-    Ok(())
-}
-
-/// Set effective and permitted capabilities to `keep`, with no inheritable
-/// capabilities. Only system calls, like [`drop_bounding`].
-fn capset(keep: u64) -> io::Result<()> {
     #[repr(C)]
     struct Header {
         version: u32,
@@ -1161,7 +1149,7 @@ fn become_box_user(uid: u32, gid: u32) -> io::Result<()> {
     // root's and box work cannot take its descriptors with pidfd_getfd.
     // Nothing may set it again (#158).
     nix::unistd::setresuid(uid, uid, uid)?;
-    set_capabilities(None)?;
+    set_capabilities(0)?;
     nix::sys::prctl::set_no_new_privs()?;
     Ok(())
 }
