@@ -28,12 +28,14 @@ fn cleanup_removes_only_pinfolds_garbage() {
     // from the automatic pass. A dry run from a state root whose daily
     // pass is due then removes the unpinned artifact version; `clean`
     // removing it is the control.
-    // Sabotage (run): in cli.rs's `retired_sources`, count every project
-    // as gone. The scoped clean then removes the idle project's image,
+    // Sabotage (not run): in cli.rs, make `project_state_exists` return
+    // false. The scoped clean then removes the idle project's image,
     // whose state is still there.
-    // Sabotage (run): in core/clean.rs's `remove_images`, drop the in-use
-    // test. The scoped clean then removes the retired profile image the
-    // live project's box runs.
+    // Sabotage (not run): in core/clean.rs's `remove_images`, drop the
+    // in-use test, and in catalog.rs's `remove`, the lease test. The
+    // scoped clean then removes the retired profile image the live
+    // project's box runs. Dropping only the in-use test passes: the live
+    // owner's lease still keeps the image.
     // The retired profile's image going is the positive control.
     // Its own cache root, so its `clean` empties only its own builder
     // cache and retires only its own images. Small images: the default
@@ -83,6 +85,20 @@ fn cleanup_removes_only_pinfolds_garbage() {
     let (live, idle) = (Facts::of(&env, &live), Facts::of(&env, &idle));
     // The project image's repository (Image preparation).
     let idle_image = format!("localhost/pinfold/project-{}:latest", idle.id);
+    // The live box's image, by id: which of its tags stays is not the
+    // guarantee.
+    let listed = run(
+        env.command().args([
+            "box",
+            "list",
+            "--label",
+            &format!("dev.pinfold.project={}", live.id),
+        ]),
+        COMMAND,
+    )
+    .ok("box list");
+    let line: serde_json::Value = serde_json::from_str(listed.lines().next().unwrap()).unwrap();
+    let boxed_id = line["image"]["id"].as_str().expect("image id").to_string();
     let idle_tree = tree(&idle.root);
     let idle_config = fs::read(&idle.config).unwrap();
     for facts in [&live, &idle] {
@@ -126,7 +142,7 @@ fn cleanup_removes_only_pinfolds_garbage() {
     // stays, and the retired one a live box runs, stay.
     assert!(!has_image(&env, &retired), "clean kept {retired}");
     assert!(has_image(&env, &idle_image), "clean removed {idle_image}");
-    assert!(has_image(&env, &boxed), "clean removed {boxed}");
+    assert!(has_image(&env, &boxed_id), "clean removed {boxed_id}");
     // From its own folder, it removes it.
     let cleaned = run(
         &mut idle.project.command(&["clean", "--idle", "0s"]),
@@ -186,8 +202,8 @@ fn retired_profiles(env: &TestEnv) -> [String; 2] {
     })
 }
 
-/// Whether `box up` finds `image`: a box starts on it, or `up` refuses
-/// with `image-missing`.
+/// Whether `box up` finds `image`, a reference or an image id: a box
+/// starts on it, or `up` refuses with `image-missing`.
 fn has_image(env: &TestEnv, image: &str) -> bool {
     match env.start(&json!({ "name": box_name("clean-image"), "image": image })) {
         Ok(up) => {

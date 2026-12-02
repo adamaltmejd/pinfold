@@ -506,7 +506,11 @@ pub fn remove_images(label: Option<&str>, source: &str) -> io::Result<Removed> {
     // builds of unchanged inputs share one image, and two names one by tag.
     let mut references = reference_counts(&listing);
     let (mut untagged, mut kept) = (BTreeSet::new(), BTreeSet::new());
-    for image in source_images(&listing, label, source) {
+    // Build tags go first, so an image a box uses keeps `latest`, the stable
+    // ref a project names it by: its sessions still join the box.
+    let mut images = source_images(&listing, label, source);
+    images.sort_by_key(|image| build_time(&image.reference).is_none());
+    for image in images {
         let count = references.entry(image.id.clone()).or_default();
         // With a box using the image, its last tag stays.
         if in_use.contains(&image.id) && *count <= 1 {

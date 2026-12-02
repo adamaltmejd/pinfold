@@ -880,7 +880,13 @@ pub fn clean(args: &[String]) -> io::Result<i32> {
         .filter(|project| project.attached.is_empty())
         .map(|project| project.id.as_str())
         .collect();
-    for (label, source, in_use) in retired_sources(&removing)? {
+    // An image inventory failure keeps every image, and the rest of clean
+    // goes on.
+    let retired = retired_sources(&removing).unwrap_or_else(|error| {
+        let _ = writeln!(io::stderr(), "pinfold clean: retired images: {error}");
+        Vec::new()
+    });
+    for (label, source, in_use) in retired {
         let name = terminal_text(&retired_name(label, &source));
         match (in_use, dry_run) {
             (false, true) => println!("  would remove retired image: {name}"),
