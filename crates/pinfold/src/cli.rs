@@ -171,15 +171,14 @@ fn project_intro(unconfigured: &mut bool) -> io::Result<Option<Option<PathBuf>>>
 
 /// The project mount as the intro, a running box and `pinfold config` state it.
 fn project_files(mount: crate::config::ProjectMount, root: &Path) -> String {
+    let guest = crate::pi::state::guest_root(mount, root);
     let root = terminal_text(&root.to_string_lossy());
     match mount {
         crate::config::ProjectMount::Share => format!("Shared: the box edits {root}"),
-        crate::config::ProjectMount::Disk => {
-            format!(
-                "Isolated disk: the box has its own files at {}, separate from {root}.",
-                crate::pi::state::PROJECT
-            )
-        }
+        crate::config::ProjectMount::Disk => format!(
+            "Isolated disk: the box has its own files at {}, separate from {root}.",
+            terminal_text(&guest.to_string_lossy())
+        ),
     }
 }
 
@@ -1819,7 +1818,7 @@ fn config_report(
         "project": {
             "id": project,
             "home": crate::pi::state::HOME,
-            "mount": { "kind": config.mount, "host": utf8(root, "project root")?, "guest": utf8(crate::pi::state::guest_root(config.mount, root), "project root")? },
+            "mount": { "kind": config.mount, "host": utf8(root, "project root")?, "guest": utf8(&crate::pi::state::guest_root(config.mount, root), "project root")? },
             "folders": config.folders.iter().map(|folder| Ok(serde_json::json!({ "host": utf8(&folder.host, "folder")?, "guest": utf8(&folder.guest, "folder")?, "kind": folder.kind }))).collect::<io::Result<Vec<_>>>()?,
             "disks": { "home": home_disk, "project": if config.mount == crate::config::ProjectMount::Disk { Some(project_disk) } else { None } },
         },

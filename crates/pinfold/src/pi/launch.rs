@@ -73,7 +73,9 @@ where
             let id = project_id(&root);
             let [_, disk] = state::disk_names(&id);
             utf8(&root, "project root")?;
-            let guest = state::PROJECT.to_string();
+            let guest = state::guest_root(ProjectMount::Disk, &root)
+                .to_string_lossy()
+                .into_owned();
             let box_runtime = crate::core::runtime::runtime();
             let no_disk = || {
                 io::Error::new(
@@ -95,7 +97,7 @@ where
                 }
                 let image = resolve_image(&config, &id);
                 let plan = Plan {
-                    disks: vec![empty_writable_disk(disk, Path::new(state::PROJECT), None)],
+                    disks: vec![empty_writable_disk(disk, Path::new(state::WORK), None)],
                     ..box_plan(&config, &id, &image)?
                 };
                 // A disk removed since the check above fails the claim
@@ -349,7 +351,7 @@ pub(crate) fn build_plan(config: &Config, id: &str, root: &Path, image: &str) ->
     env.insert("HOME".to_string(), Env::Exact(state::HOME.to_string()));
     let guest = state::guest_root(config.mount, root);
     env.entry("PINFOLD_PROJECT".to_string())
-        .or_insert(Env::Exact(utf8(guest, "project root")?.to_string()));
+        .or_insert(Env::Exact(utf8(&guest, "project root")?.to_string()));
     let [home, project] = state::disk_names(id);
     let mut disks = vec![empty_writable_disk(
         home,
@@ -360,7 +362,7 @@ pub(crate) fn build_plan(config: &Config, id: &str, root: &Path, image: &str) ->
         ProjectMount::Disk => {
             disks.push(empty_writable_disk(
                 project,
-                guest,
+                Path::new(state::WORK),
                 config.project_disk_size.clone(),
             ));
             Vec::new()
@@ -391,7 +393,10 @@ pub(crate) fn build_plan(config: &Config, id: &str, root: &Path, image: &str) ->
 /// in the host's project folder. Guests are canonical (configuration).
 pub(crate) fn check_folder_guests(config: &Config, root: &Path) -> io::Result<()> {
     let mut taken = vec![
-        state::guest_root(config.mount, root).to_path_buf(),
+        match config.mount {
+            ProjectMount::Share => root.to_path_buf(),
+            ProjectMount::Disk => PathBuf::from(state::WORK),
+        },
         PathBuf::from(state::HOME),
     ];
     for folder in &config.folders {

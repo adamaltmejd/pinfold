@@ -1,5 +1,5 @@
 {
     "hasCompletedOnboarding": true,
     "hasSeenAutoDefaultNudge": true,
-    "projects": { "/project": { "hasTrustDialogAccepted": true } }
+    "projects": { "/work": { "hasTrustDialogAccepted": true } }
 }
