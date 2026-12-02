@@ -21,13 +21,30 @@ pub use preparation::{
 /// The recipe a managed image was built from ([`recipe_hash`]).
 pub const CONTAINERFILE_LABEL: &str = "dev.pinfold.containerfile-sha256";
 
-/// A recipe's identity: its Containerfile's SHA-256, or with share files,
-/// that of the Containerfile and the files together.
-pub fn recipe_hash(containerfile: &[u8], share: &[profile::ShareFile]) -> String {
+/// A recipe's identity: the SHA-256 of the Containerfile its build runs,
+/// or with share files, that of it and the files together. Hashing the
+/// generated text outdates every image built without pinfold's current
+/// steps.
+pub fn recipe_hash(profile: bool, containerfile: &[u8], share: &[profile::ShareFile]) -> String {
+    let generated = generated(profile, containerfile, share);
     if share.is_empty() {
-        return super::sha256_hex(containerfile);
+        return super::sha256_hex(generated);
     }
-    super::sha256_hex(serde_json::to_vec(&(containerfile, share)).expect("bytes serialize"))
+    super::sha256_hex(serde_json::to_vec(&(generated, share)).expect("bytes serialize"))
+}
+
+/// The Containerfile a managed build runs: the recipe's own, then for a
+/// profile the steps that make [`profile::SHARE_GUEST`] its own `share/`,
+/// not what its base image holds.
+fn generated(profile: bool, containerfile: &[u8], share: &[profile::ShareFile]) -> Vec<u8> {
+    let mut recipe = containerfile.to_vec();
+    if profile {
+        recipe.extend(format!("\nRUN rm -rf {}\n", profile::SHARE_GUEST).as_bytes());
+    }
+    if !share.is_empty() {
+        recipe.extend(format!("\nCOPY share/ {}/\n", profile::SHARE_GUEST).as_bytes());
+    }
+    recipe
 }
 
 /// Where a build's files come from.
@@ -115,7 +132,11 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
             Context::Alone {
                 containerfile,
                 share,
-            } => recipe_hash(containerfile, share),
+            } => recipe_hash(
+                build.label == Some(clean::PROFILE_LABEL),
+                containerfile,
+                share,
+            ),
             Context::Dir { .. } => String::new(),
         },
     );
@@ -148,14 +169,7 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
             let context = dirs::cache_dir()?.join("build").join(&id);
             fs::create_dir_all(&context)?;
             let containerfile = context.join("Containerfile");
-            let mut recipe = bytes.to_vec();
-            // A profile's share is its own, not what its base image holds.
-            if build.label == Some(clean::PROFILE_LABEL) {
-                recipe.extend(format!("\nRUN rm -rf {}\n", profile::SHARE_GUEST).as_bytes());
-            }
-            if !share.is_empty() {
-                recipe.extend(format!("\nCOPY share/ {}/\n", profile::SHARE_GUEST).as_bytes());
-            }
+            let recipe = generated(build.label == Some(clean::PROFILE_LABEL), bytes, share);
             let result = profile::write_share(share, &context.join("share"))
                 .and_then(|()| fs::write(&containerfile, recipe))
                 .and_then(|()| request(&context, &containerfile));

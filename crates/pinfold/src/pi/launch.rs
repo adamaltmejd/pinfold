@@ -294,7 +294,7 @@ pub(crate) fn outdated_images(
     };
     let mut images_beneath = Vec::new();
     if let Some((_, bytes)) = &config.containerfile {
-        images_beneath.push((Some(built.clone()), image::recipe_hash(bytes, &[])));
+        images_beneath.push((Some(built.clone()), image::recipe_hash(false, bytes, &[])));
     }
     for link in config.profile.links().into_iter().rev() {
         let Some(bytes) = &link.containerfile else {
@@ -307,7 +307,7 @@ pub(crate) fn outdated_images(
             // image beneath counts as missing.
             image::resolve_image(&link.image_ref()).unwrap_or(None)
         };
-        images_beneath.push((info, image::recipe_hash(bytes, &link.share)));
+        images_beneath.push((info, image::recipe_hash(true, bytes, &link.share)));
     }
     // `default` first: an image is outdated when its recipe changed or its
     // recorded base is not the current image beneath it.
