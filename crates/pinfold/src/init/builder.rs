@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -13,7 +13,6 @@ use std::thread;
 
 use nix::libc;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use super::exec_wire::{FAILED, read_frame, write_frame};
 use super::firecracker::{self, READY};
@@ -658,34 +657,24 @@ fn tree_blocks(path: &Path, seen: &mut BTreeSet<(u64, u64)>) -> io::Result<(u64,
     Ok((blocks, entries))
 }
 
+/// Sends `path` as one frame: its size, and for a blob its name. The host
+/// hashes what it receives, so the guest does not.
 fn send(host: &mut UnixStream, kind: u8, path: &Path, remaining: &mut u64) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_file() || metadata.len() > *remaining {
+    let size = metadata.len();
+    if !metadata.is_file() || size > *remaining {
         return Err(io::Error::other("resource: image output file"));
     }
-    let mut file = File::open(path)?;
-    let mut sha = Sha256::new();
-    let mut buffer = [0; 64 * 1024];
-    let mut size = 0_u64;
-    loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        size += count as u64;
-        if size > *remaining {
-            return Err(io::Error::other("resource: image output file"));
-        }
-        sha.update(&buffer[..count]);
-    }
-    if size != metadata.len() {
-        return Err(io::Error::other("image output changed"));
-    }
-    let digest = format!("sha256:{}", super::hex(&sha.finalize()));
-    let header = serde_json::to_vec(&serde_json::json!({"digest": digest, "size": size}))?;
-    write_frame(host, kind, &header)?;
-    file.seek(SeekFrom::Start(0))?;
-    let sent = io::copy(&mut file, host)?;
+    let header = if kind == b'B' {
+        let name = path.file_name().and_then(|name| name.to_str());
+        let name = name.ok_or_else(|| io::Error::other("image output name"))?;
+        serde_json::json!({"digest": format!("sha256:{name}"), "size": size})
+    } else {
+        serde_json::json!({"size": size})
+    };
+    let file = File::open(path)?;
+    write_frame(host, kind, &serde_json::to_vec(&header)?)?;
+    let sent = io::copy(&mut file.take(size), host)?;
     if sent != size {
         return Err(io::Error::other("image output changed"));
     }

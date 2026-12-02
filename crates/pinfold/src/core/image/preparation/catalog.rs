@@ -90,7 +90,8 @@ pub(super) fn canonical_index(digest: &str, size: u64) -> io::Result<Vec<u8>> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Header {
-    digest: String,
+    /// A blob's name, `sha256:` and hex; absent from I and D frames.
+    digest: Option<String>,
     size: u64,
 }
 
@@ -179,8 +180,9 @@ pub struct Resolution {
     pub(super) store: Option<String>,
 }
 
-/// A converter emits one `D` frame with digest/size and opaque root bytes,
+/// A converter emits one `D` frame with its size and opaque root bytes,
 /// then `E {}` and EOF. No guest filesystem is read or mounted on the host.
+/// The root's digest is the host's own hash of those bytes.
 pub fn receive_root(
     stream: &mut impl Read,
     path: &Path,
@@ -190,17 +192,17 @@ pub fn receive_root(
     let received = (|| {
         let (kind, bytes) = frame_header(stream)?;
         let header: Header = serde_json::from_slice(&bytes).map_err(invalid_json)?;
-        if kind != b'D' || header.size == 0 || header.size > ROOT_BYTES {
+        if kind != b'D' || header.digest.is_some() || header.size == 0 || header.size > ROOT_BYTES {
             return Err(invalid("image-output: root frame or size limit"));
         }
-        copy_checked(stream, &mut file, header.size, &header.digest, None)?;
+        let digest = copy_hashed(stream, &mut file, header.size, None)?;
         let (kind, bytes) = frame_header(stream)?;
         if kind != b'E' {
             return Err(invalid("image-output: missing root success"));
         }
         success(stream, &bytes, end)?;
         file.sync_all()?;
-        Ok((header.digest, header.size))
+        Ok((digest, header.size))
     })();
     if received.is_err() {
         let _ = fs::remove_file(path);
@@ -227,8 +229,10 @@ pub struct Source {
 }
 
 /// Frames: kind byte (`I`, `B`, `E`), big-endian u32 JSON-header length,
-/// header, then the declared raw payload. I/B headers contain only digest
-/// and size. E is `{}` without payload, followed by EOF. I must be first.
+/// header, then the declared raw payload. An I header holds only the size;
+/// a B header the blob's name as its digest, and its size. The host hashes
+/// every byte and checks a blob against its name. E is `{}` without payload,
+/// followed by EOF. I must be first.
 pub fn receive(
     stream: &mut impl Read,
     staging: &Path,
@@ -248,31 +252,33 @@ pub fn receive(
                 break;
             }
             let header: Header = serde_json::from_slice(&bytes).map_err(invalid_json)?;
-            let digest = digest_hex(&header.digest)?;
             total = total
                 .checked_add(header.size)
                 .filter(|total| *total <= OCI_BYTES)
                 .ok_or_else(|| invalid("image-output: payload limit"))?;
-            let path = match kind {
-                b'I' if !indexed && objects.is_empty() => {
+            let file = match (kind, &header.digest) {
+                (b'I', None) if !indexed && objects.is_empty() => {
                     if header.size > JSON_MAX {
                         return Err(invalid("image-output: index limit"));
                     }
                     indexed = true;
-                    staging.join("index.json")
+                    let mut file = new_file(&staging.join("index.json"))?;
+                    copy_hashed(stream, &mut file, header.size, None)?;
+                    file
                 }
-                b'B' if indexed => {
+                (b'B', Some(digest)) if indexed => {
+                    let path = staging.join("blobs/sha256").join(digest_hex(digest)?);
                     if objects.len() >= OBJECT_MAX
-                        || objects.insert(header.digest.clone(), header.size).is_some()
+                        || objects.insert(digest.clone(), header.size).is_some()
                     {
                         return Err(invalid("image-output: duplicate object or object limit"));
                     }
-                    staging.join("blobs/sha256").join(digest)
+                    let mut file = new_file(&path)?;
+                    copy_checked(stream, &mut file, header.size, digest, None)?;
+                    file
                 }
                 _ => return Err(invalid("image-output: unexpected frame")),
             };
-            let mut file = new_file(&path)?;
-            copy_checked(stream, &mut file, header.size, &header.digest, None)?;
             file.sync_all()?;
         }
         if !indexed {
@@ -305,6 +311,19 @@ fn copy_checked(
     cancel: Option<&AtomicBool>,
 ) -> io::Result<()> {
     digest_hex(digest)?;
+    if copy_hashed(source, destination, size, cancel)? != digest {
+        return Err(invalid("image-output: digest mismatch"));
+    }
+    Ok(())
+}
+
+/// Copies exactly `size` bytes and returns their `sha256:` digest.
+fn copy_hashed(
+    source: &mut impl Read,
+    destination: &mut impl Write,
+    size: u64,
+    cancel: Option<&AtomicBool>,
+) -> io::Result<String> {
     let mut hash = digest::Context::new(&digest::SHA256);
     let mut remaining = size;
     let mut buffer = [0u8; 64 << 10];
@@ -316,10 +335,7 @@ fn copy_checked(
         hash.update(&buffer[..take]);
         remaining -= take as u64;
     }
-    if hex(hash.finish().as_ref()) != digest_hex(digest)? {
-        return Err(invalid("image-output: digest mismatch"));
-    }
-    Ok(())
+    Ok(format!("sha256:{}", hex(hash.finish().as_ref())))
 }
 
 #[derive(Deserialize)]
