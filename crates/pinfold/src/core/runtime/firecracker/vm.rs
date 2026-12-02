@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use crate::core::process::Listener as UnixListener;
 
@@ -21,7 +22,7 @@ use crate::core::pipe::check_cancel;
 use crate::core::plan::{Plan, Values};
 use crate::core::proxy;
 use crate::core::runtime::sockets::Sockets;
-use crate::core::runtime::{Stopped, TMP_BYTES, TMP_MKFS_OPTIONS, tmp_image};
+use crate::core::runtime::{MKFS_BASE, Stopped, TMP_BYTES, TMP_MKFS_OPTIONS, tmp_image};
 use crate::init::CONTROL_PORT;
 
 /// Exactly these: no secret ever reaches a kernel command line.
@@ -70,14 +71,13 @@ pub fn prepare(
     let (root_disk, image_env) = preparation::catalog::root(image_id)?;
     check_cancel(cancel)?;
     let init_disk = state_dir.join("init.ext4");
-    write_init_disk(&init_disk)?;
+    write_init_disk(&init_disk, Some(cancel), None)?;
     let tmp = tmp_image(state_dir);
-    image(&tmp, TMP_BYTES, &TMP_MKFS_OPTIONS, None)?;
+    image(&tmp, TMP_BYTES, &TMP_MKFS_OPTIONS, None, Some(cancel), None)?;
     let mut mounts = Vec::new();
     for (index, mount) in plan.mounts.iter().enumerate() {
-        check_cancel(cancel)?;
         let disk = state_dir.join(format!("mount{index}.ext4"));
-        mount_image(&mount.host, &disk)?;
+        mount_image(&mount.host, &disk, Some(cancel), None)?;
         mounts.push(disk);
     }
     Ok(Prepared {
@@ -98,8 +98,12 @@ pub fn prepare(
 
 /// Write a read-only ext4 init disk at `disk` holding this executable as
 /// `/pinfold`, and the empty `/dev` and `/mnt` PID 1 mounts on: a Linux
-/// CLI's init for a box, and the guest kernel's root.
-pub(crate) fn write_init_disk(disk: &Path) -> io::Result<()> {
+/// CLI's init for a box and a job VM's, and the guest kernel's root.
+pub(crate) fn write_init_disk(
+    disk: &Path,
+    cancel: Option<&AtomicBool>,
+    deadline: Option<Instant>,
+) -> io::Result<()> {
     let tree = disk.with_extension("tree");
     let _ = fs::remove_dir_all(&tree);
     fs::create_dir(&tree)?;
@@ -109,7 +113,7 @@ pub(crate) fn write_init_disk(disk: &Path) -> io::Result<()> {
         let init = tree.join("pinfold");
         fs::copy(std::env::current_exe()?, &init)?;
         fs::set_permissions(&init, fs::Permissions::from_mode(0o755))?;
-        mount_image(&tree, disk)
+        mount_image(&tree, disk, cancel, deadline)
     })();
     let _ = fs::remove_dir_all(&tree);
     made
@@ -117,15 +121,15 @@ pub(crate) fn write_init_disk(disk: &Path) -> io::Result<()> {
 
 /// Copy the host directory `host` into a new read-only ext4 image at
 /// `disk`, sized to the tree.
-pub(crate) fn mount_image(host: &Path, disk: &Path) -> io::Result<()> {
-    let (options, kib) = super::super::input_image(host, None)?;
-    let options: Vec<_> = ["-q", "-F", "-m", "0"]
-        .map(String::from)
-        .into_iter()
-        .chain(options)
-        .collect();
+pub(crate) fn mount_image(
+    host: &Path,
+    disk: &Path,
+    cancel: Option<&AtomicBool>,
+    deadline: Option<Instant>,
+) -> io::Result<()> {
+    let (options, kib) = super::super::input_image(host, cancel)?;
     let _ = fs::remove_file(disk);
-    image(disk, kib << 10, &options, Some(host))
+    image(disk, kib << 10, &options, Some(host), cancel, deadline)
 }
 
 /// Replace `disk` with a sparse image of `bytes`, mode 0600, that
@@ -135,6 +139,8 @@ fn image(
     bytes: u64,
     options: &[impl AsRef<OsStr>],
     input: Option<&Path>,
+    cancel: Option<&AtomicBool>,
+    deadline: Option<Instant>,
 ) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     fs::OpenOptions::new()
@@ -144,35 +150,42 @@ fn image(
         .mode(0o600)
         .open(disk)?
         .set_len(bytes)?;
-    format(disk, options, input)
+    format(disk, options, input, cancel, deadline)
 }
 
-/// Format `image` as ext4 with the host's `mkfs.ext4` and its `options`,
-/// copying in the tree at `input`. A failed run's error carries mkfs's
-/// stderr.
+/// Format `image` as ext4 with the host's `mkfs.ext4`, [`MKFS_BASE`] and
+/// `options`, copying in the tree at `input`. The run ends at cancellation
+/// or `deadline`. A failed run's error carries mkfs's stderr.
 pub(crate) fn format(
     image: &Path,
     options: &[impl AsRef<OsStr>],
     input: Option<&Path>,
+    cancel: Option<&AtomicBool>,
+    deadline: Option<Instant>,
 ) -> io::Result<()> {
     use crate::core::process::CommandGuard;
+    cancel.map_or(Ok(()), check_cancel)?;
     let mut mkfs = Command::new(super::preflight::mkfs_ext4()?);
-    mkfs.args(options);
+    mkfs.args(MKFS_BASE).args(options);
     if let Some(input) = input {
         mkfs.arg("-d").arg(input);
     }
-    let output = mkfs
+    let child = mkfs
         .arg(image)
         .stdin(Stdio::null())
-        .output_guarded()
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn_guarded()
         .map_err(|error| io::Error::new(error.kind(), format!("mkfs.ext4: {error}")))?;
+    let output = crate::core::process::wait_child(child, deadline, cancel, "mkfs.ext4")?;
     if !output.status.success() {
         return Err(io::Error::other(format!(
-            "mkfs.ext4: {}",
+            "mkfs.ext4 exited {}: {}",
+            output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
-    Ok(())
+    cancel.map_or(Ok(()), check_cancel)
 }
 
 /// A box's VM, owned by its `box up`.

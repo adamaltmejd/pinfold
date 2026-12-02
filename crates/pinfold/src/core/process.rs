@@ -620,25 +620,40 @@ pub(crate) fn drain<R: Read>(
     Ok(())
 }
 
-/// Wait for `child` until `deadline` or cancellation; on either, kill and
-/// reap it.
+/// Wait for `child` until `deadline`, if any, or cancellation; on either,
+/// kill and reap it. A piped stderr is drained while the child runs, and
+/// its first 16 KiB returned.
 pub(crate) fn wait_child(
     mut child: Child,
-    deadline: Instant,
+    deadline: Option<Instant>,
     cancel: Option<&AtomicBool>,
     operation: &str,
-) -> io::Result<ExitStatus> {
-    let result = (|| loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
+) -> io::Result<Output> {
+    let mut stderr = child.stderr.take();
+    let mut text = Vec::new();
+    let result = (|| -> io::Result<ExitStatus> {
+        if let Some(pipe) = &stderr {
+            super::pipe::nonblocking(pipe, operation)?;
         }
-        super::pipe::wait_ready(None, PollFlags::empty(), deadline, cancel, operation)?;
+        loop {
+            drain(&mut stderr, &mut text, Some(16 * 1024))?;
+            if let Some(status) = child.try_wait()? {
+                drain(&mut stderr, &mut text, Some(16 * 1024))?;
+                return Ok(status);
+            }
+            let pipe = stderr.as_ref().map(AsFd::as_fd);
+            super::pipe::wait_ready(pipe, PollFlags::POLLIN, deadline, cancel, operation)?;
+        }
     })();
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
     }
-    result
+    Ok(Output {
+        status: result?,
+        stdout: Vec::new(),
+        stderr: text,
+    })
 }
 
 /// Retain the leader until group cleanup, so its process-group id stays pinned.

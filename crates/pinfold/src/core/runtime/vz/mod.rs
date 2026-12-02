@@ -52,14 +52,6 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// The longest a requested stop may take to reach VZ's stopped state.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// One disk image, attached in VZ's cached caching mode
-/// (apple/container#614) and full synchronization mode, so a guest flush
-/// reaches stable storage.
-pub(crate) struct Disk<'a> {
-    pub path: &'a Path,
-    pub writable: bool,
-}
-
 /// One VM, built as data. It has no network device.
 pub(crate) struct Config<'a> {
     pub kernel: &'a Path,
@@ -68,8 +60,11 @@ pub(crate) struct Config<'a> {
     pub command_line: &'a str,
     pub cpus: usize,
     pub memory_mib: u64,
-    /// In device order: the first is the guest's `vda`.
-    pub disks: &'a [Disk<'a>],
+    /// The guest's `vda`, read-only.
+    pub root: &'a Path,
+    /// The disk images after it, in device order, and whether the guest
+    /// writes each.
+    pub drives: &'a [(PathBuf, bool)],
     /// Where VZ writes the guest's console.
     pub console: &'a Path,
     /// Where guest connections to host port 3128 go; without it the port
@@ -80,6 +75,17 @@ pub(crate) struct Config<'a> {
     /// Each virtio-fs device's tag, host directory and whether the guest
     /// may write it; VZ shares any other read-only.
     pub directories: &'a [(String, PathBuf, bool)],
+}
+
+impl Config<'_> {
+    /// Every disk image in device order, and whether the guest writes it.
+    fn disks(&self) -> impl Iterator<Item = (&Path, bool)> {
+        std::iter::once((self.root, false)).chain(
+            self.drives
+                .iter()
+                .map(|(path, writable)| (path.as_path(), *writable)),
+        )
+    }
 }
 
 /// VZ's state of a VM, as the owner classifies an end (Transport).
@@ -290,7 +296,7 @@ impl Vm {
     pub(crate) fn start(config: &Config<'_>) -> io::Result<Self> {
         // The disks, virtio-fs devices, the console, vsock, entropy and
         // balloon devices.
-        let devices = config.disks.len() + config.directories.len() + 3;
+        let devices = config.disks().count() + config.directories.len() + 3;
         if devices + usize::from(config.balloon) > VIRTIO_DEVICES {
             return Err(io::Error::other(format!(
                 "a VM has at most {VIRTIO_DEVICES} virtio devices"
@@ -299,7 +305,7 @@ impl Vm {
         // A symlink could resolve into a share, which box work writes.
         for path in [config.kernel, config.initramfs]
             .into_iter()
-            .chain(config.disks.iter().map(|disk| disk.path))
+            .chain(config.disks().map(|(path, _)| path))
         {
             if std::fs::symlink_metadata(path)?.is_symlink() {
                 return Err(io::Error::other(format!(
@@ -590,16 +596,18 @@ fn build(
         configuration.setSerialPorts(&NSArray::from_retained_slice(&[Retained::into_super(port)]));
 
         let mut disks = Vec::new();
-        for disk in config.disks {
+        // VZ's cached caching mode (apple/container#614), and full
+        // synchronization mode, so a guest flush reaches stable storage.
+        for (path, writable) in config.disks() {
             let attachment =
                 VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_cachingMode_synchronizationMode_error(
                     VZDiskImageStorageDeviceAttachment::alloc(),
-                    &url(disk.path),
-                    !disk.writable,
+                    &url(path),
+                    !writable,
                     VZDiskImageCachingMode::Cached,
                     VZDiskImageSynchronizationMode::Full,
                 )
-                .map_err(|e| error(&format!("disk {}", disk.path.display()), e))?;
+                .map_err(|e| error(&format!("disk {}", path.display()), e))?;
             disks.push(Retained::into_super(
                 VZVirtioBlockDeviceConfiguration::initWithAttachment(
                     VZVirtioBlockDeviceConfiguration::alloc(),

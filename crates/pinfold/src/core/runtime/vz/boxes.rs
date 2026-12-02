@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, watch};
 
 use super::balloon::{self, Controller, Sample};
-use super::{Config, Connector, Disk, Event, State, Vm, formatter};
+use super::{Config, Connector, Event, State, Vm, formatter};
 use crate::core::disk::{Directory, Fill, Seeding};
 use crate::core::image::preparation;
 use crate::core::ownership;
@@ -319,16 +319,6 @@ impl Box {
             seeding,
             directories,
         )?;
-        let disks: Vec<_> = [(prepared.root_disk.as_path(), false)]
-            .into_iter()
-            .chain(
-                drives
-                    .images
-                    .iter()
-                    .map(|(path, writable)| (path.as_path(), *writable)),
-            )
-            .map(|(path, writable)| Disk { path, writable })
-            .collect();
         let listener = prepared.sockets.bind_vsock()?;
         let memory_mib = boot::memory_mib(plan.memory.as_deref());
         let vm = Vm::start(&Config {
@@ -337,7 +327,8 @@ impl Box {
             command_line: COMMAND_LINE,
             cpus: plan.cpus.map_or(boot::DEFAULT_VCPUS, |cpus| cpus as usize),
             memory_mib,
-            disks: &disks,
+            root: &prepared.root_disk,
+            drives: &drives.images,
             console: &prepared.state_dir.join("console"),
             proxy: proxy.map(|proxy| &proxy.0),
             balloon: true,

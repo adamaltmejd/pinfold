@@ -20,7 +20,7 @@ use crate::core::pipe::check_cancel;
 use crate::core::runtime::{
     self,
     sockets::Sockets,
-    vz::{self, Config, Disk, Event, formatter},
+    vz::{self, Config, Event, formatter},
 };
 
 /// The files that shape a converted root here, beside the shared ones.
@@ -35,7 +35,6 @@ pub(super) const ROOT: &str = "vda";
 pub(super) const ATTACHMENTS: [&str; 3] = ["vdb", "vdc", "vdd"];
 
 const COMMAND_LINE: &str = "console=hvc0 reboot=k panic=1 -- init builder";
-const MKFS: [&str; 4] = ["-q", "-F", "-m", "0"];
 /// How often the watcher looks for a stop request.
 const POLL: Duration = Duration::from_millis(50);
 
@@ -73,22 +72,14 @@ impl Vm {
         proxy: Option<&Proxy>,
         drives: &[(PathBuf, bool)],
     ) -> io::Result<Self> {
-        let disks: Vec<_> = [(boot.root.as_path(), false)]
-            .into_iter()
-            .chain(
-                drives
-                    .iter()
-                    .map(|(path, writable)| (path.as_path(), *writable)),
-            )
-            .map(|(path, writable)| Disk { path, writable })
-            .collect();
         let vm = vz::Vm::start(&Config {
             kernel: &boot.kernel,
             initramfs: &boot.initramfs,
             command_line: COMMAND_LINE,
             cpus: 2,
             memory_mib: 2560,
-            disks: &disks,
+            root: &boot.root,
+            drives,
             console: &state.join("console"),
             proxy: proxy.map(|proxy| &proxy.0),
             balloon: false,
@@ -197,12 +188,11 @@ fn watch(
 pub(super) fn empty_disk(path: &Path, bytes: u64, cancel: &AtomicBool) -> io::Result<()> {
     check_cancel(cancel)?;
     catalog::new_file(path)?.set_len(bytes)?;
-    formatter::format(path, &MKFS, None, Some(cancel))
+    formatter::format(path, &[] as &[&str], None, Some(cancel))
 }
 
 pub(super) fn input_disk(input: &Path, disk: &Path, cancel: &AtomicBool) -> io::Result<()> {
     let (options, kib) = runtime::input_image(input, Some(cancel))?;
     catalog::new_file(disk)?.set_len(kib << 10)?;
-    let options = [MKFS.map(String::from).to_vec(), options].concat();
     formatter::format(disk, &options, Some(input), Some(cancel))
 }
