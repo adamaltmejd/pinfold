@@ -25,7 +25,7 @@ use crate::core::image::BuildRequest;
 use crate::core::ownership::{self, Claim};
 use crate::core::pipe::check_cancel;
 use crate::core::plan::Egress;
-use crate::core::runtime::exec_transport::put;
+use crate::core::runtime::boot;
 use crate::core::{artifacts, clean, pipe, proxy, runs, sha256_hex};
 use crate::formatting::terminal_text;
 use crate::init::exec_wire::{FAILED, write_frame};
@@ -892,30 +892,27 @@ async fn run_job(
         let cache = prepared.cache;
         let reader = tokio::task::spawn_blocking(move || {
             let mut reader = JobReader { stream, deadline, cancel: cancellation };
-            let mut request = vec![0; 8];
-            request.push(u8::from(phase.egress()));
-            put(&mut request, vmm::ROOT.as_bytes());
-            put(&mut request, b""); // A build keeps a tmpfs /tmp.
-            let [work_device, input_device, selected_device] = vmm::ATTACHMENTS.map(str::as_bytes);
-            let mut attachments = vec![
-                (work_device, b"/work".as_slice(), true),
-                (input_device, b"/input".as_slice(), false),
-            ];
-            if phase.egress() {
-                attachments.push((selected_device, b"/selected", false));
-            }
-            request.extend((attachments.len() as u32).to_be_bytes());
-            for (device, path, writable) in attachments {
-                put(&mut request, device); put(&mut request, path);
-                request.push(u8::from(writable));
-                request.push(0); // Builder attachments are never new managed disks.
-                request.push(0); // Builder mounts are not deferred.
-                request.push(0); // Each is a block device.
-            }
-            request.extend(0u32.to_be_bytes());
-            request.extend(0u32.to_be_bytes());
-            put(&mut request, b""); // No box CA: a build has no routed host.
-            write_frame(&mut reader, BOOT, &request)?;
+            // The phase with egress also reads the selected bases.
+            let guests = &["/work", "/input", "/selected"][..2 + usize::from(phase.egress())];
+            let attachments: Vec<_> = guests
+                .iter()
+                .zip(vmm::ATTACHMENTS)
+                .map(|(&guest, device)| boot::Attachment {
+                    source: device.into(),
+                    virtiofs: false,
+                    guest: guest.into(),
+                    writable: guest == "/work",
+                    fresh: false,
+                    deferred: false,
+                })
+                .collect();
+            let request = boot::Request {
+                relay: phase.egress(),
+                root: vmm::ROOT,
+                attachments: &attachments,
+                ..Default::default()
+            };
+            write_frame(&mut reader, BOOT, &request.encode())?;
             let mut handoff = handoff;
             let mut lookup_open = phase.egress();
             loop {

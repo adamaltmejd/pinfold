@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
 
 use nix::fcntl::FlockArg;
 
-use super::{Config, Disk, Event, Vm};
+use super::{Config, Event, Vm};
 use crate::core::runtime::exec_transport::put;
+use crate::core::runtime::{MKFS_BASE, boot};
 use crate::core::{artifacts, ownership, pipe};
 use crate::init::exec_wire::{FAILED, FrameReader, write_frame};
 use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY};
@@ -32,8 +33,8 @@ const POLL: Duration = Duration::from_millis(50);
 /// The most of the guest's console a failure reports.
 const CONSOLE_TAIL: u64 = 64 * 1024;
 
-/// Format `image`, an empty file, as ext4 with `mkfs.ext4`'s `options`,
-/// then unpack `input`, a tree pinfold made, onto it.
+/// Format `image`, an empty file, as ext4 with `mkfs.ext4`, [`MKFS_BASE`]
+/// and `options`, then unpack `input`, a tree pinfold made, onto it.
 pub(crate) fn format(
     image: &Path,
     options: &[impl AsRef<str>],
@@ -44,16 +45,6 @@ pub(crate) fn format(
     let root = artifacts::builder(cancel)?;
     let initramfs = artifacts::initramfs()?;
     let console = PathBuf::from(format!("{}.console", image.display()));
-    let disks = [
-        Disk {
-            path: &root,
-            writable: false,
-        },
-        Disk {
-            path: image,
-            writable: true,
-        },
-    ];
     let deadline = Instant::now() + DEADLINE;
     let result = Vm::start(&Config {
         kernel: &kernel,
@@ -61,7 +52,8 @@ pub(crate) fn format(
         command_line: COMMAND_LINE,
         cpus: 1,
         memory_mib: MEMORY_MIB,
-        disks: &disks,
+        root: &root,
+        drives: &[(image.to_path_buf(), true)],
         console: &console,
         proxy: None,
         balloon: false,
@@ -163,12 +155,20 @@ fn run(
         }
     };
     boot.set_write_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
-    write_frame(&mut boot, BOOT, &boot_request())?;
+    // BOOT for a root of the builder root at `vda`.
+    let request = boot::Request {
+        root: "vda",
+        ..Default::default()
+    };
+    write_frame(&mut boot, BOOT, &request.encode())?;
     let mut request = Vec::new();
     put(&mut request, b"vdb");
-    request.extend((options.len() as u32).to_be_bytes());
-    for option in options {
-        put(&mut request, option.as_ref().as_bytes());
+    request.extend(((MKFS_BASE.len() + options.len()) as u32).to_be_bytes());
+    for option in MKFS_BASE
+        .into_iter()
+        .chain(options.iter().map(AsRef::as_ref))
+    {
+        put(&mut request, option.as_bytes());
     }
     request.push(u8::from(input.is_some()));
     write_frame(&mut boot, FORMAT, &request)?;
@@ -254,17 +254,6 @@ fn in_time(deadline: Instant) -> io::Result<()> {
         ));
     }
     Ok(())
-}
-
-/// BOOT for a root of the builder root at `vda`: root's, no proxy, a
-/// tmpfs `/tmp`, no attachments, fills, directories or CA.
-fn boot_request() -> Vec<u8> {
-    let mut request = vec![0; 9];
-    put(&mut request, b"vda");
-    put(&mut request, b"");
-    request.extend([0; 12]);
-    put(&mut request, b"");
-    request
 }
 
 /// The console's last [`CONSOLE_TAIL`] bytes.

@@ -243,7 +243,7 @@ pub trait Runtime: Sync {
             .set_len(bytes)
             .and_then(|()| {
                 #[cfg(target_os = "linux")]
-                return firecracker::vm::format(&path, &disk_mkfs_options(), None);
+                return firecracker::vm::format(&path, &disk_mkfs_options(), None, None, None);
                 #[cfg(target_os = "macos")]
                 return vz::formatter::format(&path, &disk_mkfs_options(), None, None);
             });
@@ -390,22 +390,22 @@ pub trait Runtime: Sync {
 /// The `/tmp` scratch image's size (Always applied).
 pub(crate) const TMP_BYTES: u64 = 64 << 30;
 
-/// `mkfs.ext4`'s options for a `/tmp` image, before its device. No journal:
-/// the contents go with the box, and one would allocate on every start.
-pub(crate) const TMP_MKFS_OPTIONS: [&str; 6] = ["-q", "-F", "-m", "0", "-O", "^has_journal"];
+/// The options every host-made ext4 image starts with; each formatter puts
+/// them before its caller's.
+pub(crate) const MKFS_BASE: [&str; 4] = ["-q", "-F", "-m", "0"];
 
-/// `mkfs.ext4`'s options for a new disk, its root the user's, before its
-/// device. Inode tables and the journal initialize lazily, so the image
-/// stays sparse.
-pub(crate) fn disk_mkfs_options() -> Vec<String> {
+/// `mkfs.ext4`'s options for a `/tmp` image. No journal: the contents go
+/// with the box, and one would allocate on every start.
+pub(crate) const TMP_MKFS_OPTIONS: [&str; 2] = ["-O", "^has_journal"];
+
+/// `mkfs.ext4`'s options for a new disk, its root the user's. Inode tables
+/// and the journal initialize lazily, so the image stays sparse.
+pub(crate) fn disk_mkfs_options() -> [String; 2] {
     let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid());
-    ["-q", "-F", "-m", "0", "-E"]
-        .map(String::from)
-        .into_iter()
-        .chain([format!(
-            "lazy_itable_init=1,lazy_journal_init=1,root_owner={uid}:{gid}"
-        )])
-        .collect()
+    [
+        "-E".into(),
+        format!("lazy_itable_init=1,lazy_journal_init=1,root_owner={uid}:{gid}"),
+    ]
 }
 
 /// `$XDG_STATE_HOME/pinfold/disks`.

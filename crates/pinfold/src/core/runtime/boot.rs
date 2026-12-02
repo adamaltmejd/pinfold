@@ -51,14 +51,67 @@ pub(crate) struct Drives {
     attachments: Vec<Attachment>,
 }
 
-struct Attachment {
+pub(crate) struct Attachment {
     /// A block device's name, or a virtio-fs tag.
-    source: String,
-    virtiofs: bool,
-    guest: PathBuf,
-    writable: bool,
-    fresh: bool,
-    deferred: bool,
+    pub source: String,
+    pub virtiofs: bool,
+    pub guest: PathBuf,
+    pub writable: bool,
+    /// A managed disk not yet filled.
+    pub fresh: bool,
+    /// A generated mount, attached after the fills.
+    pub deferred: bool,
+}
+
+/// The BOOT request PID 1 parses (`init/firecracker.rs`). The default is
+/// a job VM's: root's ids, a tmpfs `/tmp`, nothing attached or filled,
+/// and no box CA.
+#[derive(Default)]
+pub(crate) struct Request<'a> {
+    /// The workload's uid and gid.
+    pub owner: (u32, u32),
+    pub relay: bool,
+    pub root: &'a str,
+    /// The `/tmp` image's device; empty for a tmpfs.
+    pub tmp: &'a str,
+    pub attachments: &'a [Attachment],
+    /// Each filled guest path, and whether it is the seeding's.
+    pub filled: &'a [(PathBuf, bool)],
+    pub directories: &'a [Directory],
+    /// The box CA's PEM; empty for none.
+    pub trust: &'a [u8],
+}
+
+impl Request<'_> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut request = Vec::new();
+        request.extend(self.owner.0.to_be_bytes());
+        request.extend(self.owner.1.to_be_bytes());
+        request.push(u8::from(self.relay));
+        put(&mut request, self.root.as_bytes());
+        put(&mut request, self.tmp.as_bytes());
+        request.extend((self.attachments.len() as u32).to_be_bytes());
+        for attachment in self.attachments {
+            put(&mut request, attachment.source.as_bytes());
+            put(&mut request, attachment.guest.as_os_str().as_bytes());
+            request.push(u8::from(attachment.writable));
+            request.push(u8::from(attachment.fresh));
+            request.push(u8::from(attachment.deferred));
+            request.push(u8::from(attachment.virtiofs));
+        }
+        request.extend((self.filled.len() as u32).to_be_bytes());
+        for (guest, seeding) in self.filled {
+            put(&mut request, guest.as_os_str().as_bytes());
+            request.push(u8::from(*seeding));
+        }
+        request.extend((self.directories.len() as u32).to_be_bytes());
+        for directory in self.directories {
+            put(&mut request, directory.disk.as_os_str().as_bytes());
+            put(&mut request, directory.relative.as_os_str().as_bytes());
+        }
+        put(&mut request, self.trust);
+        request
+    }
 }
 
 impl Drives {
@@ -142,25 +195,6 @@ impl Boot {
         seeding: Option<&Seeding>,
         directories: &[Directory],
     ) -> io::Result<Boot> {
-        let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid());
-        let mut request = Vec::new();
-        request.extend(uid.as_raw().to_be_bytes());
-        request.extend(gid.as_raw().to_be_bytes());
-        request.push(u8::from(relay));
-        put(&mut request, device(drives.root).as_bytes());
-        put(
-            &mut request,
-            device(drives.root + drives.images.len()).as_bytes(),
-        );
-        request.extend((drives.attachments.len() as u32).to_be_bytes());
-        for attachment in &drives.attachments {
-            put(&mut request, attachment.source.as_bytes());
-            put(&mut request, attachment.guest.as_os_str().as_bytes());
-            request.push(u8::from(attachment.writable));
-            request.push(u8::from(attachment.fresh));
-            request.push(u8::from(attachment.deferred));
-            request.push(u8::from(attachment.virtiofs));
-        }
         // Population precedes nested attachments, so its streams follow the
         // same stable parent-first order as the guest's mount traversal.
         let mut fills = fills.to_vec();
@@ -173,22 +207,21 @@ impl Boot {
             .map(|fill| (fill.guest.clone(), false))
             .chain(seeding.map(|seeding| (crate::core::plan::guest_path(&seeding.guest), true)));
         let filled: Vec<_> = filled.collect();
-        request.extend((filled.len() as u32).to_be_bytes());
-        for (guest, missing) in filled {
-            put(&mut request, guest.as_os_str().as_bytes());
-            request.push(u8::from(missing));
-        }
-        request.extend((directories.len() as u32).to_be_bytes());
-        for directory in directories {
-            put(&mut request, directory.disk.as_os_str().as_bytes());
-            put(&mut request, directory.relative.as_os_str().as_bytes());
-        }
-        put(
-            &mut request,
-            plan.trust.as_deref().unwrap_or_default().as_bytes(),
-        );
+        let request = Request {
+            owner: (
+                nix::unistd::getuid().as_raw(),
+                nix::unistd::getgid().as_raw(),
+            ),
+            relay,
+            root: &device(drives.root),
+            tmp: &device(drives.root + drives.images.len()),
+            attachments: &drives.attachments,
+            filled: &filled,
+            directories,
+            trust: plan.trust.as_deref().unwrap_or_default().as_bytes(),
+        };
         Ok(Boot {
-            request,
+            request: request.encode(),
             fills,
             seeding: seeding.cloned(),
             env: env(plan, values, image_env)?,

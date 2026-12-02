@@ -4,19 +4,16 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use super::catalog;
-use super::job::{InputBudget, JOB_TIME, copy_file};
+use super::job::JOB_TIME;
 use crate::core::artifacts;
 use crate::core::pipe::check_cancel;
 use crate::core::plan::Plan;
-use crate::core::process::CommandGuard;
 use crate::core::process::Listener as UnixListener;
 use crate::core::runtime::firecracker::{jail, vm};
 use crate::core::runtime::sockets::Sockets;
@@ -40,19 +37,7 @@ impl Boot {
         let root = artifacts::builder(Some(cancel))?;
         let vmm = artifacts::vmm(Some(cancel))?;
         let init = state.join("init.ext4");
-        let init_tree = state.join("init.tree");
-        catalog::directory(&init_tree)?;
-        fs::create_dir(init_tree.join("dev"))?;
-        fs::create_dir(init_tree.join("mnt"))?;
-        copy_file(
-            &std::env::current_exe()?,
-            &init_tree.join("pinfold"),
-            cancel,
-            &mut InputBudget::default(),
-        )?;
-        fs::set_permissions(init_tree.join("pinfold"), fs::Permissions::from_mode(0o755))?;
-        input_disk(&init_tree, &init, cancel)?;
-        fs::remove_dir_all(init_tree)?;
+        vm::write_init_disk(&init, Some(cancel), Some(Instant::now() + JOB_TIME))?;
         Ok(Self { root, vmm, init })
     }
 }
@@ -149,45 +134,14 @@ impl Vm {
     }
 }
 
+// Each mkfs run has the job's time from its start.
 pub(super) fn empty_disk(path: &Path, bytes: u64, cancel: &AtomicBool) -> io::Result<()> {
     check_cancel(cancel)?;
     catalog::new_file(path)?.set_len(bytes)?;
-    let mut command = mkfs()?;
-    command.arg(path);
-    run_process(command, cancel)
-}
-
-fn mkfs() -> io::Result<Command> {
-    let mut command = Command::new(crate::core::runtime::firecracker::preflight::mkfs_ext4()?);
-    command.args(["-q", "-F", "-m", "0"]);
-    Ok(command)
+    let deadline = Some(Instant::now() + JOB_TIME);
+    vm::format(path, &[] as &[&str], None, Some(cancel), deadline)
 }
 
 pub(super) fn input_disk(input: &Path, disk: &Path, cancel: &AtomicBool) -> io::Result<()> {
-    let (options, kib) = crate::core::runtime::input_image(input, Some(cancel))?;
-    let mut command = mkfs()?;
-    command
-        .args(options)
-        .arg("-d")
-        .arg(input)
-        .arg(disk)
-        .arg(format!("{kib}k"));
-    run_process(command, cancel)
-}
-
-fn run_process(mut command: Command, cancel: &AtomicBool) -> io::Result<()> {
-    check_cancel(cancel)?;
-    let child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn_guarded()?;
-    let deadline = Instant::now() + JOB_TIME;
-    let status = crate::core::process::wait_child(child, deadline, Some(cancel), "image-prepare")?;
-    if !status.success() {
-        return Err(io::Error::other(format!(
-            "image-prepare: mkfs.ext4 exited {status}"
-        )));
-    }
-    check_cancel(cancel)
+    vm::mount_image(input, disk, Some(cancel), Some(Instant::now() + JOB_TIME))
 }
