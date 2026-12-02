@@ -13,7 +13,6 @@ pub(crate) mod vsock;
 pub(crate) mod vz;
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::fd::BorrowedFd;
@@ -26,8 +25,6 @@ use std::time::{Duration, Instant};
 use nix::fcntl::FlockArg;
 
 use crate::core::ownership;
-use crate::core::plan::{Env, Plan, Values};
-use crate::core::proxy::{NO_PROXY, PROXY_URL};
 
 /// The box runtime for this OS: VZ on macOS, Firecracker on Linux, the
 /// only targets pinfold builds for.
@@ -418,34 +415,6 @@ pub(crate) fn disks_dir() -> io::Result<PathBuf> {
 
 pub(crate) fn disk_path(name: &str) -> io::Result<PathBuf> {
     Ok(disks_dir()?.join(format!("{name}.ext4")))
-}
-
-/// The box's environment in order, a later entry winning: the spec's, a
-/// `from` entry's value from `values` under the entry's key, then the
-/// always-applied variables.
-fn guest_vars(plan: &Plan, values: &Values) -> Vec<(String, OsString)> {
-    let mut vars: Vec<(String, OsString)> = plan
-        .env
-        .iter()
-        .filter_map(|(name, value)| {
-            let value = match value {
-                Env::Exact(value) => Some(OsString::from(value)),
-                Env::Secret { .. } => values.get(&value.source()?.ok()?).map(OsString::from),
-            };
-            Some((name.clone(), value?))
-        })
-        .collect();
-    // Node's fetch reads the proxy variables only with this set. These
-    // override any spec entries with the same names.
-    vars.push(("NODE_USE_ENV_PROXY".into(), "1".into()));
-    if plan.egress.is_some() {
-        vars.push(("HTTPS_PROXY".into(), PROXY_URL.into()));
-        vars.push(("http_proxy".into(), PROXY_URL.into()));
-        for name in ["NO_PROXY", "no_proxy"] {
-            vars.push((name.into(), NO_PROXY.into()));
-        }
-    }
-    vars
 }
 
 /// `mkfs.ext4` options and a size in KiB for a read-only image of `dir`:
