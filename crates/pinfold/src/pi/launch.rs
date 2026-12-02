@@ -251,20 +251,6 @@ impl Outdated {
             })
             .collect()
     }
-
-    /// The lowest outdated image and how many outdated images build on it.
-    pub(crate) fn summary(&self) -> Option<String> {
-        let ((image, reason), above) = self.images.split_first()?;
-        let above = match above.len() {
-            0 => String::new(),
-            1 => "; 1 image builds on it".to_string(),
-            n => format!("; {n} images build on it"),
-        };
-        Some(format!(
-            "pinfold: image-outdated: image {image} {reason}{above}; run `{}`",
-            self.build
-        ))
-    }
 }
 
 /// [`Outdated`] for `image` from an already resolved lookup.

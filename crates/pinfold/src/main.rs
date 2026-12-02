@@ -57,6 +57,7 @@ fn main() -> ExitCode {
         "clean" => cli::clean,
         "disk" => cli::disk,
         "doctor" => cli::doctor,
+        #[cfg(target_os = "linux")]
         "apparmor-profile" => cli::apparmor_profile,
         "config" => cli::config,
         "profile" => cli::profile,

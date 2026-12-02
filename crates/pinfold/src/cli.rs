@@ -1404,8 +1404,6 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
         .ok();
     let mut image = None;
     let mut configuration = None;
-    // Plain output names an outdated chain once, as its lowest image.
-    let mut outdated = None;
     match &project {
         Ok((root, config)) => {
             let reference =
@@ -1416,13 +1414,7 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
                 Err(error) => Err(io::Error::other(error.to_string())),
             };
             match found {
-                Ok(found) => {
-                    let warnings = found.warnings();
-                    outdated = found
-                        .summary()
-                        .map(|line| (findings.len()..findings.len() + warnings.len(), line));
-                    findings.extend(warnings);
-                }
+                Ok(found) => findings.extend(found.warnings()),
                 Err(error) => findings.push(format!("Image: {error}")),
             }
             if json {
@@ -1483,9 +1475,6 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
         return Ok(0);
     }
 
-    if let Some((chain, line)) = outdated {
-        findings.splice(chain, [line]);
-    }
     if findings.is_empty() {
         println!("No issues found.");
     } else {
@@ -1579,18 +1568,7 @@ fn print_profile(config: &Config) -> io::Result<()> {
         profile_override(config)
     );
     let place = match profile.dir()? {
-        Some(dir) => {
-            let files: Vec<&str> = ["pinfold.toml", "Containerfile", "home", "share"]
-                .into_iter()
-                .filter(|file| dir.join(file).exists())
-                .collect();
-            let dir = terminal_text(&dir.to_string_lossy());
-            if files.is_empty() {
-                format!("{dir} (editable)")
-            } else {
-                format!("{dir} (editable: {})", files.join(", "))
-            }
-        }
+        Some(dir) => format!("{} (editable)", terminal_text(&dir.to_string_lossy())),
         None => format!(
             "built in; copy it with `pinfold profile new NAME --from {}` to change it",
             terminal_text(&profile.name)
@@ -1655,15 +1633,13 @@ fn logins_description(config: &Config) -> String {
 /// An unconfined profile that grants only `userns`, named for and attached
 /// to this executable's path, so the VMM jail works where AppArmor restricts
 /// unprivileged user namespaces.
+#[cfg(target_os = "linux")]
 pub fn apparmor_profile(args: &[String]) -> io::Result<i32> {
     if !args.is_empty() {
         return Err(usage(
             "apparmor-profile",
             "apparmor-profile takes no arguments",
         ));
-    }
-    if !cfg!(target_os = "linux") {
-        return Err(io::Error::other("AppArmor profiles are for Linux hosts"));
     }
     let exe = std::env::current_exe()?;
     // Pattern characters would attach the profile to other paths too.
