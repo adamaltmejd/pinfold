@@ -811,6 +811,9 @@ Builder, converter and formatter VMs carry none.
   (`kern.memorystatus_vm_pressure_level`) and sets the target from the
   MemAvailable, balloon size and memory PSI that PID 1 streams to it each
   second over the box's vsock (Transport). The guest boots with `psi=1`.
+  A shrink does not return all ballooned memory: VZ can keep guest
+  memory resident, so the box's footprint may stay gigabytes above the
+  guest's use. Page cache alone triggers no shrink.
 
 ### VMM jail
 
