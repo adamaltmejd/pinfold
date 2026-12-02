@@ -818,7 +818,9 @@ Builder, converter and formatter VMs carry none.
   A shrink does not return all ballooned memory: VZ can keep guest
   memory resident, so the box's footprint may stay gigabytes above the
   guest's use. Once host pressure has stayed normal for 30 s, the
-  balloon deflates fully. Page cache alone triggers no shrink until the
+  balloon deflates fully. It also deflates fully when the guest's memory
+  PSI shows it under its own pressure, and may shrink again in the same
+  spell once that PSI falls. Page cache alone triggers no shrink until the
   first full deflate; after it, the next pressure spell shrinks the
   guest back toward its use.
 

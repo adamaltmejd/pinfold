@@ -1,7 +1,8 @@
 //! A macOS box's balloon controller (Memory): it sets the VZ balloon's
 //! target from PID 1's memory samples, shrinks it only under host memory
 //! pressure, and deflates it fully once the host has stayed at normal for
-//! NORMAL_HOLD. Sizes are MiB.
+//! NORMAL_HOLD or when the guest is under its own memory pressure. Sizes
+//! are MiB.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -103,6 +104,15 @@ impl Controller {
             self.normal = None;
         } else if self.normal.is_none() {
             self.normal = Some(now);
+        }
+        // A growing guest thrashes on page cache long before OOM, and on
+        // VZ host pressure may never clear (#584). Only this PSI falling
+        // to GUEST_PRESSURE gates the next shrink, and the kernel updates
+        // avg10 every 2 s, so a deflate and shrink cycle takes at least two
+        // updates.
+        if sample.pressure > GUEST_PRESSURE && self.target < self.full {
+            self.high = self.full;
+            return self.set(self.full);
         }
         if deflated {
             return self.set(used + MARGIN);
