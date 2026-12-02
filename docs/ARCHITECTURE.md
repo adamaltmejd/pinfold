@@ -1583,7 +1583,7 @@ with or without a TTY.
   missing-only home defaults and instructions (`.pi/agent/APPEND_SYSTEM.md`,
   `.claude/CLAUDE.md`, `.codex/AGENTS.md`); instructions are guidance and
   enforce nothing. Each also seeds `~/.claude.json` with Claude's
-  onboarding and auto-mode nudge done and `/project` trusted. Supported updater
+  onboarding and auto-mode nudge done and `/work` trusted. Supported updater
   switches are recipe environment defaults; route-generated system files
   contain authentication configuration only.
 
