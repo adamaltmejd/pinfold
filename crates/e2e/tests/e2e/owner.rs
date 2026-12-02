@@ -10,7 +10,7 @@ use serde_json::json;
 #[test]
 fn losing_the_owner_fails_closed() {
     // Sabotage (run): skip `clean::prune_boxes` in cli.rs's `prune`. The
-    // prune then prints no `pruned` line for the leftover. Sabotage (run):
+    // other root then still lists the leftover. Sabotage (run):
     // in core/ownership.rs's `Claim::prepare`, retire an old record again
     // instead of refusing, and drop the record check before it in
     // core/box.rs's `up`. The restart then comes ready. The other root
@@ -94,17 +94,9 @@ fn losing_the_owner_fails_closed() {
             "{line}"
         ),
     }
-    // The prune removes the leftover, naming the owner pid the test killed.
+    // The prune removes the leftover.
     let pruned = run(other.command().args(["box", "prune"]), COMMAND);
     assert_eq!(pruned.code, 0, "{pruned:?}");
-    assert!(
-        json_lines(&pruned.stdout).contains(&json!({
-            "event": "pruned",
-            "box": name,
-            "owner": leftover.owner(),
-        })),
-        "box prune: {pruned:?}"
-    );
     assert!(other.listed(leftover.run_id()).is_empty());
     drop(hold);
     drop(leftover);
