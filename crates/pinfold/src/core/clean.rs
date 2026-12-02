@@ -478,10 +478,27 @@ pub struct Removed {
     pub in_use: Vec<String>,
 }
 
-/// Retire a caller image name: remove its tags, except an image's last tag
-/// while a listed box uses it. Return the ids untagged and whose last tag
-/// stayed. Another name's tags on a shared image stay.
-pub fn remove_images(source: &str) -> io::Result<Removed> {
+/// The profile and project sources the store's images name, as
+/// `(label, source)`, each with whether a listed box uses one of its
+/// images.
+pub fn managed_sources() -> io::Result<BTreeMap<(&'static str, String), bool>> {
+    let in_use = in_use_images()?;
+    let mut sources = BTreeMap::new();
+    for image in image::list_images()? {
+        for label in FAMILY_LABELS {
+            if let Some(source) = image.labels.get(label).filter(|value| !value.is_empty()) {
+                *sources.entry((label, source.clone())).or_default() |= in_use.contains(&image.id);
+            }
+        }
+    }
+    Ok(sources)
+}
+
+/// Retire a source: a caller image name (`label` `None`), or a profile or
+/// project whose source is gone. Remove its tags, except an image's last
+/// tag while a listed box uses it. Return the ids untagged and whose last
+/// tag stayed. Another name's tags on a shared image stay.
+pub fn remove_images(label: Option<&str>, source: &str) -> io::Result<Removed> {
     let listing = image::list_images()?;
     let in_use = in_use_images()?;
     // Every reference the store lists, so an image's last tag counts
@@ -489,7 +506,7 @@ pub fn remove_images(source: &str) -> io::Result<Removed> {
     // builds of unchanged inputs share one image, and two names one by tag.
     let mut references = reference_counts(&listing);
     let (mut untagged, mut kept) = (BTreeSet::new(), BTreeSet::new());
-    for image in source_images(&listing, None, source) {
+    for image in source_images(&listing, label, source) {
         let count = references.entry(image.id.clone()).or_default();
         // With a box using the image, its last tag stays.
         if in_use.contains(&image.id) && *count <= 1 {

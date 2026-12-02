@@ -873,6 +873,22 @@ pub fn clean(args: &[String]) -> io::Result<i32> {
         _ => {}
     }
     plan.print(dry_run);
+    // Under `--idle`, the projects the plan removes are gone too.
+    let removing: BTreeSet<&str> = plan
+        .idle_projects
+        .iter()
+        .filter(|project| project.attached.is_empty())
+        .map(|project| project.id.as_str())
+        .collect();
+    for (label, source, in_use) in retired_sources(&removing)? {
+        let name = terminal_text(&retired_name(label, &source));
+        match (in_use, dry_run) {
+            (false, true) => println!("  would remove retired image: {name}"),
+            (false, false) => println!("  removes retired image: {name}"),
+            (true, true) => println!("  would keep retired image: {name}: a box uses it"),
+            (true, false) => println!("  keeps retired image: {name}: a box uses it"),
+        }
+    }
     if !dry_run {
         let (disk_count, before) = (plan.disk_count, plan.sizes());
         let idle_state: Vec<PathBuf> = plan
@@ -923,6 +939,73 @@ pub fn clean(args: &[String]) -> io::Result<i32> {
         }
     }
     Ok(0)
+}
+
+/// The managed sources whose source is gone (Maintenance), as `(label,
+/// source, in use)`: a profile with no user directory and no built-in of
+/// its name, a project with no state directory or one in `removing`. A
+/// profile path that cannot be read keeps its images.
+fn retired_sources(removing: &BTreeSet<&str>) -> io::Result<Vec<(&'static str, String, bool)>> {
+    let profiles = profile::user_dir()?;
+    let mut retired = Vec::new();
+    for ((label, source), in_use) in clean::managed_sources()? {
+        let gone = if label == clean::PROFILE_LABEL {
+            profile::check_name("profile", &source).is_ok()
+                && !profile::BUILT_IN.contains(&source.as_str())
+                && matches!(fs::metadata(profiles.join(&source)),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound)
+        } else {
+            removing.contains(source.as_str()) || !project_state_exists(&source)?
+        };
+        if gone {
+            retired.push((label, source, in_use));
+        }
+    }
+    Ok(retired)
+}
+
+/// Whether `projects/<id>` exists under the state root, with or without a
+/// readable `state.json`.
+fn project_state_exists(id: &str) -> io::Result<bool> {
+    Ok(dirs::entries(&dirs::state_dir()?.join("projects"))?
+        .iter()
+        .any(|entry| entry.file_name() == id))
+}
+
+/// `profile-<name>` or `project-<id>`, as the image's repository names it.
+fn retired_name(label: &str, source: &str) -> String {
+    format!("{}-{source}", label.trim_start_matches("dev.pinfold."))
+}
+
+/// Remove the images of every source gone now. A project's go under its
+/// exclusive ownership, with its state's absence checked again: a first
+/// start resolves its image before it records its state, under shared
+/// ownership.
+fn retire_images() -> io::Result<()> {
+    for (label, source, _) in retired_sources(&BTreeSet::new())? {
+        let name = terminal_text(&retired_name(label, &source));
+        let _lock = if label == clean::PROJECT_LABEL {
+            match crate::core::ownership::try_project_lock(&source)? {
+                Some(lock) if !project_state_exists(&source)? => Some(lock),
+                _ => continue,
+            }
+        } else {
+            None
+        };
+        match clean::remove_images(Some(label), &source) {
+            Ok(removed) if !removed.in_use.is_empty() => {
+                println!("pinfold clean: retired image {name}: a box uses it; kept")
+            }
+            Ok(_) => {}
+            Err(error) => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "pinfold clean: retired image {name}: {error}; kept"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 fn disks_text(count: usize) -> String {
@@ -1235,6 +1318,9 @@ impl CleanPlan {
             }
         }
         drop(locks);
+        if let Err(error) = retire_images() {
+            let _ = writeln!(io::stderr(), "pinfold clean: retired images: {error}; kept");
+        }
         if let Err(error) = clean::keep_newest_images(None) {
             let _ = writeln!(io::stderr(), "pinfold clean: images: {error}; kept");
         }
@@ -2117,7 +2203,7 @@ fn image_rm(args: &[String], json: bool) -> io::Result<i32> {
     if let Err(error) = profile::check_name("image", name) {
         return Ok(refused(Some(name), error.to_string()));
     }
-    let removed = clean::remove_images(name)?;
+    let removed = clean::remove_images(None, name)?;
     if !json {
         if removed.ids.is_empty() && removed.in_use.is_empty() {
             println!("No local image named {name}.");

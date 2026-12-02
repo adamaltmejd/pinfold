@@ -5,7 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use e2e::{COMMAND, Client, Project, TestEnv, hold_maintenance, run, tree};
+use e2e::{COMMAND, Client, Project, TestEnv, box_name, hold_maintenance, run, tree};
+use serde_json::json;
+
+const BUILD: Duration = Duration::from_secs(600);
 
 #[test]
 fn cleanup_removes_only_pinfolds_garbage() {
@@ -25,18 +28,33 @@ fn cleanup_removes_only_pinfolds_garbage() {
     // from the automatic pass. A dry run from a state root whose daily
     // pass is due then removes the unpinned artifact version; `clean`
     // removing it is the control.
+    // Sabotage (run): in cli.rs's `retired_sources`, count every project
+    // as gone. The scoped clean then removes the idle project's image,
+    // whose state is still there.
+    // Sabotage (run): in core/clean.rs's `remove_images`, drop the in-use
+    // test. The scoped clean then removes the retired profile image the
+    // live project's box runs.
+    // The retired profile's image going is the positive control.
     // Its own cache root, so its `clean` empties only its own builder
-    // cache, and a small image of its own: the default image's tools are
-    // not needed.
+    // cache and retires only its own images. Small images: the default
+    // image's tools are not needed.
     let env = TestEnv::own_cache("clean");
-    let image = small_image(&env);
+    let [retired, boxed] = retired_profiles(&env);
+    // This root's `default` has no recipe, so the idle project's
+    // Containerfile builds alone.
+    fs::create_dir_all(env.config_home().join("pinfold/profiles/default")).unwrap();
     let live = Project::new(&env, "live");
     let idle = Project::new(&env, "idle");
-    for project in [&live, &idle] {
-        let file = project.config_dir().join("pinfold.toml");
-        let saved = fs::read_to_string(&file).unwrap();
-        fs::write(&file, format!("image = \"{image}\"\n{saved}")).unwrap();
-    }
+    let file = live.config_dir().join("pinfold.toml");
+    let saved = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("image = \"{boxed}\"\n{saved}")).unwrap();
+    fs::write(
+        idle.config_dir().join("Containerfile"),
+        "FROM debian:trixie-slim\n",
+    )
+    .unwrap();
+    let built = run(&mut idle.command(&["build"]), BUILD);
+    assert_eq!(built.code, 0, "build: {built:?}");
 
     // A kept project with a live box and no clients: its one session wrote
     // a file to its home disk, a disk on both OSes, and one to the box's
@@ -63,6 +81,8 @@ fn cleanup_removes_only_pinfolds_garbage() {
     fs::write(idle.root().join("host-file"), "host\n").unwrap();
 
     let (live, idle) = (Facts::of(&env, &live), Facts::of(&env, &idle));
+    // The project image's repository (Image preparation).
+    let idle_image = format!("localhost/pinfold/project-{}:latest", idle.id);
     let idle_tree = tree(&idle.root);
     let idle_config = fs::read(&idle.config).unwrap();
     for facts in [&live, &idle] {
@@ -102,6 +122,11 @@ fn cleanup_removes_only_pinfolds_garbage() {
     for path in idle.state() {
         assert!(path.exists(), "{} after scoped clean", path.display());
     }
+    // The retired profile's image is gone; the idle project's, whose state
+    // stays, and the retired one a live box runs, stay.
+    assert!(!has_image(&env, &retired), "clean kept {retired}");
+    assert!(has_image(&env, &idle_image), "clean removed {idle_image}");
+    assert!(has_image(&env, &boxed), "clean removed {boxed}");
     // From its own folder, it removes it.
     let cleaned = run(
         &mut idle.project.command(&["clean", "--idle", "0s"]),
@@ -112,6 +137,8 @@ fn cleanup_removes_only_pinfolds_garbage() {
     for path in idle.state() {
         assert!(!path.exists(), "{} after clean", path.display());
     }
+    // Its image went with its state.
+    assert!(!has_image(&env, &idle_image), "clean kept {idle_image}");
     assert_eq!(tree(&idle.root), idle_tree);
     assert_eq!(fs::read(&idle.config).unwrap(), idle_config);
 
@@ -132,21 +159,46 @@ fn cleanup_removes_only_pinfolds_garbage() {
     assert_eq!(read.ok("read back"), format!("kept\n{box_mark}"));
 }
 
-/// A caller image of the Debian base alone, built in `env`'s cache root.
-fn small_image(env: &TestEnv) -> String {
-    let dir = env.root().join("image");
-    fs::create_dir(&dir).unwrap();
-    fs::write(dir.join("Containerfile"), "FROM debian:trixie-slim\n").unwrap();
-    let built = run(
-        env.command()
-            .args(["image", "build", "e2e-clean", "--containerfile"])
-            .arg(dir.join("Containerfile"))
-            .arg("--context")
-            .arg(&dir),
-        Duration::from_secs(600),
-    );
-    assert_eq!(built.code, 0, "image build: {built:?}");
-    "localhost/pinfold/image-e2e-clean:latest".to_string()
+/// Two profile images built in `env`'s cache root from another
+/// configuration root, over a `default` of the Debian base alone. `env`'s
+/// own configuration root has neither profile, so both are retired.
+fn retired_profiles(env: &TestEnv) -> [String; 2] {
+    let side = env.root().join("side-config");
+    let profiles = side.join("pinfold/profiles");
+    let names = ["e2e-retired", "e2e-boxed"];
+    for (name, recipe) in [
+        ("default", "FROM debian:trixie-slim\n"),
+        (names[0], "FROM localhost/pinfold/profile-default:latest\n"),
+        (names[1], "FROM localhost/pinfold/profile-default:latest\n"),
+    ] {
+        fs::create_dir_all(profiles.join(name)).unwrap();
+        fs::write(profiles.join(name).join("Containerfile"), recipe).unwrap();
+    }
+    names.map(|name| {
+        let built = run(
+            env.command()
+                .env("XDG_CONFIG_HOME", &side)
+                .args(["build", "--profile", name]),
+            BUILD,
+        );
+        assert_eq!(built.code, 0, "build --profile {name}: {built:?}");
+        format!("localhost/pinfold/profile-{name}:latest")
+    })
+}
+
+/// Whether `box up` finds `image`: a box starts on it, or `up` refuses
+/// with `image-missing`.
+fn has_image(env: &TestEnv, image: &str) -> bool {
+    match env.start(&json!({ "name": box_name("clean-image"), "image": image })) {
+        Ok(up) => {
+            drop(up);
+            true
+        }
+        Err(line) => {
+            assert_eq!(line["reason"], "image-missing", "box up on {image}: {line}");
+            false
+        }
+    }
 }
 
 /// Every file under `dir` and its bytes.
@@ -164,6 +216,7 @@ fn contents(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 /// One project's checkout, configuration file, state directory and disks.
 struct Facts<'a> {
     project: &'a Project<'a>,
+    id: String,
     root: PathBuf,
     config: PathBuf,
     state_dir: PathBuf,
@@ -183,6 +236,7 @@ impl<'a> Facts<'a> {
             .collect();
         Facts {
             project,
+            id: id.to_string(),
             root: project.root().to_path_buf(),
             config: project.config_dir().join("pinfold.toml"),
             state_dir: env.state_home().join("pinfold/projects").join(id),
