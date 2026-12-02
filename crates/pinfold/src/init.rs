@@ -47,8 +47,8 @@ pub use pid1::run;
 pub const BOOT_PORT: u32 = 1000;
 /// The exec service's port. Unprivileged: the service holds no capability.
 pub const EXEC_PORT: u32 = 1024;
-/// PID 1's own port: a box's unmount at `down` and memory stream, the
-/// formatter's input.
+/// PID 1's own port: a box's unmount at `down`, clock and memory stream,
+/// the formatter's input.
 pub const CONTROL_PORT: u32 = 1025;
 /// The host port of a box's or a build's proxy.
 pub const PROXY_PORT: u32 = 3128;
@@ -58,6 +58,8 @@ pub const READY: u8 = b'R';
 pub const ENV_SET: u8 = b'v';
 pub const STAT: u8 = b'S';
 pub const UNMOUNT: u8 = b'U';
+/// The host's wall clock, nanoseconds since the Unix epoch as a u64 (Time).
+pub const TIME: u8 = b'T';
 /// A macOS box's memory stream (Memory), on [`CONTROL_PORT`].
 pub const HEARTBEAT: u8 = b'H';
 /// The formatter's one request, after BOOT: the device to format,

@@ -292,6 +292,7 @@ pub struct Box {
     handshake: Option<tokio::task::JoinHandle<io::Result<UnixStream>>>,
     boot_cancel: Arc<AtomicBool>,
     broker: Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>,
+    clock: Option<vsock::Clock>,
 }
 
 impl Box {
@@ -364,12 +365,14 @@ impl Box {
             handshake: None,
             boot_cancel: Arc::default(),
             broker: Some((stop, broker)),
+            clock: None,
         })
     }
 
     /// Answer the guest's boot: BOOT, the fills' streams, then READY or
     /// FAILED; then the box's environment over the exec port and the
-    /// memory stream over PID 1's. The boot listener closes at ready.
+    /// memory stream over PID 1's. The boot listener closes at ready, and
+    /// the owner's clock starts (Time).
     pub async fn ready(&mut self) -> Result<(), String> {
         let (booted, boot) = self.booted.take().ok_or("the box already booted")?;
         let stream = tokio::select! {
@@ -402,6 +405,17 @@ impl Box {
             .send(Request::Heartbeat(stream))
             .map_err(|_| "the box's watcher ended".to_string())?;
         self.connector.close_boot();
+        // Not `Guest`: each send's connection ends with it.
+        let connector = self.connector.clone();
+        let clock = vsock::Clock::start(move |deadline| {
+            let (stream, _held) = connector.connect(CONTROL_PORT, || {
+                pipe::remaining(deadline, None, "box clock").map(drop)
+            })?;
+            stream.set_nonblocking(true)?;
+            vsock::set_time(&stream, deadline)
+        })
+        .map_err(|error| format!("box clock: {error}"))?;
+        self.clock = Some(clock);
         Ok(())
     }
 
@@ -439,6 +453,9 @@ impl Box {
     /// an end until the stop: the memory stream outlives the unmount.
     pub async fn down(&mut self) -> io::Result<Stopped> {
         let worker = self.cancel_boot().await;
+        if let Some(clock) = self.clock.take() {
+            clock.stop().await;
+        }
         let clean = self.ended.borrow().is_none() && {
             let guest = Guest(self.connector.clone());
             matches!(
