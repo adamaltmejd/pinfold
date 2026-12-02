@@ -143,8 +143,7 @@ removes unattached disks in the current state root.
 | Box code can read it | Yes | Not directly; it can use it, and an upstream that echoes it returns it |
 | Scope | That project; persists across `stop` | Every project selecting the profile |
 
-Either way the agent's traffic goes through the proxy. Put a login route
-in the selected profile's `pinfold.toml`. Pi on the host's Codex
+Put a login route in the selected profile's `pinfold.toml`. Pi on the host's Codex
 subscription (sign in with Codex on the host first):
 
 ```toml
@@ -191,6 +190,7 @@ policy and credentials; changed host roots or effective configuration refuse as
 `config-changed`, so stop the box first. `start` and `stop` print nothing to stdout. Edits to a share remain after stop.
 `pinfold stop NAME` stops another project's box from anywhere, by project
 name (its folder's name, sanitised) or id, as bare `pinfold stop` lists them.
+A name no running project has, or one two share, exits 125; use the id.
 
 Arguments after `--` pass literally to the command, including `--help`.
 Command exit codes pass through; a pinfold failure exits 125. CMD owns
@@ -271,7 +271,6 @@ Optional profiles add tools. Each builds on the one above it:
 | `documents` | `default` | Bun, AnyDoc for local document conversion, Poppler for PDFs |
 | `adam` | `documents` | gh, fff (pi extension) and ponytail; allows `github.com` and `api.github.com` |
 
-Each one's directory under [profile/](profile) holds only what it adds.
 Every profile seeds these
 [Pi settings](profile/default/home/.pi/agent/settings.json).
 In a running box, `cat /opt/pinfold/agents/install.txt` shows the agent versions
@@ -375,8 +374,7 @@ disk; shares use host files directly. To start fresh:
 3. Run `pinfold disk rm NAME` for each disk you want to clear. It refuses
    attached disks; the removals are separate operations, so serialize access
    to the project. Never delete state or disk files directly.
-4. Launch `pinfold -- pi` or `pinfold -- pi -p "TASK"` again. No image rebuild
-   is needed; profiles, project configuration and the selected image remain intact.
+4. Launch `pinfold -- pi` or `pinfold -- pi -p "TASK"` again.
 
 For a share, removing the home never clears host shared files. For a disk
 project, remove both disks for a fresh home and project. A deleted disk loses
@@ -412,8 +410,7 @@ GIT_AUTHOR_EMAIL = { from = "MY_AGENT_EMAIL" }
 ```
 
 Layers replace `env` name by name: the project over the profile, the
-profile over its base. A missing `from` variable refuses the start. A
-joining command with a different value is refused as `config-changed`.
+profile over its base. A missing `from` variable refuses the start.
 
 For a single command, forward host variables with `PINFOLD_ENV_<NAME>`.
 It wins over `env`.
@@ -466,9 +463,8 @@ entry. The box can use the token but never read it. Prefer a fine-grained
 token scoped to the one repository the box works on, with only the permissions it needs.
 
 Release download (public and private repositories), upload and
-`--archive`, and `gh api --paginate` work. `gh run download` does not: its artifacts redirect to varying
-Azure hosts. A Java client fails at these hosts, since Java does not
-read the box's CA bundle.
+`--archive`, and `gh api --paginate` work. `gh run download` does not.
+A Java client fails at these hosts.
 
 ## Limits
 

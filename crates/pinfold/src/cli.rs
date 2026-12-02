@@ -196,7 +196,7 @@ Project
   config          Show or edit this project's settings
   build           Build or rebuild the selected image
   start           Keep the box running between commands
-  stop            Shut down the project box
+  stop            Shut down the project box, or another project's by NAME
 
 Isolated disk: the box has its own files, separate from your folder; work crosses through Git
   git push|fetch  Move branches and tags with remote box; first: git remote add box pinfold::ROOT
