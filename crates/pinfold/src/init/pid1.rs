@@ -295,21 +295,37 @@ pub(super) fn open_directory(path: &Path) -> io::Result<OwnedFd> {
 }
 
 /// Hold every directory through a no-follow descriptor walk, then enter the
-/// final inode. Project cwd never follows even an in-project symlink.
+/// final inode. Project cwd never follows even an in-project symlink. A
+/// missing `/work/<name>` is created first, as the box user: a project disk
+/// starts without it. Nothing else is created, so a share whose mount point
+/// the box moved away fails instead of running on a local directory.
 fn open_project_directory(root: &Path, relative: &Path) -> io::Result<OwnedFd> {
     use nix::fcntl::OFlag;
+    use nix::sys::stat::Mode;
     let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
     let root = root
         .strip_prefix("/")
         .map_err(|_| io::Error::other("project root is not absolute"))?;
-    let mut directory = nix::fcntl::open(Path::new("/"), flags, nix::sys::stat::Mode::empty())?;
-    for part in root.components().chain(relative.components()) {
+    let create = root.parent() == Some(Path::new("work"));
+    let mut directory = nix::fcntl::open(Path::new("/"), flags, Mode::empty())?;
+    for (index, part) in root.components().chain(relative.components()).enumerate() {
         let Component::Normal(name) = part else {
             return Err(io::Error::other(
                 "project working directory is not plain and relative",
             ));
         };
-        directory = nix::fcntl::openat(&directory, name, flags, nix::sys::stat::Mode::empty())?;
+        directory = match nix::fcntl::openat(&directory, name, flags, Mode::empty()) {
+            // mkdirat never follows a link at `name`; a racing exec's
+            // directory is as good as ours.
+            Err(nix::errno::Errno::ENOENT) if create && index == 1 => {
+                match nix::sys::stat::mkdirat(&directory, name, Mode::from_bits_truncate(0o755)) {
+                    Ok(()) | Err(nix::errno::Errno::EEXIST) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                nix::fcntl::openat(&directory, name, flags, Mode::empty())?
+            }
+            opened => opened?,
+        };
     }
     Ok(directory)
 }

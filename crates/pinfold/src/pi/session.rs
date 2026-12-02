@@ -1557,7 +1557,7 @@ fn client(args: Option<&[String]>) -> io::Result<i32> {
             }
         }
         let argv = args.expect("join has a command").to_vec();
-        let guest = state::guest_root(lease.mount, &root).to_path_buf();
+        let guest = state::guest_root(lease.mount, &root);
         let name = lease.name.clone();
         let tty = io::stdin().is_terminal() && io::stdout().is_terminal();
         let cancel = Arc::new(AtomicBool::new(false));

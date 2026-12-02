@@ -719,12 +719,13 @@ fn spec(detail: String) -> CrossingError {
 }
 
 /// `sh -c SCRIPT sh ARGS…`: the arguments stay positional, never parsed as
-/// shell.
+/// shell. `$1` is always GUEST_REPO, and the box's git never discovers a
+/// repository above it, such as one at `/work`.
 fn script<'a>(script: &'a str, args: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    ["sh", "-c", script, "sh"]
+    let script = format!("export GIT_CEILING_DIRECTORIES=\"${{1%/*}}\"\n{script}");
+    ["sh".to_owned(), "-c".to_owned(), script, "sh".to_owned()]
         .into_iter()
-        .chain(args)
-        .map(str::to_owned)
+        .chain(args.into_iter().map(str::to_owned))
         .collect()
 }
 

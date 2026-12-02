@@ -23,15 +23,15 @@ struct StateFile {
 /// `$HOME` in a pi box: the home disk's guest path.
 pub const HOME: &str = "/home/pinfold";
 
-/// A disk project's guest path.
-pub const PROJECT: &str = "/project";
+/// The project disk's guest path.
+pub const WORK: &str = "/work";
 
 /// Where the project's files appear in the box: a share at its canonical
-/// host root, a disk at [`PROJECT`].
-pub fn guest_root(mount: crate::config::ProjectMount, root: &Path) -> &Path {
+/// host root, a disk project at `/work/<name>`.
+pub fn guest_root(mount: crate::config::ProjectMount, root: &Path) -> PathBuf {
     match mount {
-        crate::config::ProjectMount::Share => root,
-        crate::config::ProjectMount::Disk => Path::new(PROJECT),
+        crate::config::ProjectMount::Share => root.to_path_buf(),
+        crate::config::ProjectMount::Disk => Path::new(WORK).join(project_name(root)),
     }
 }
 /// Record this run in the project's `state.json`. `root` is canonical.

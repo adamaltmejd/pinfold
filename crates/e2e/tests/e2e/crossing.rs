@@ -123,7 +123,7 @@ fn disk_project_branches_and_tags_cross_only_through_the_git_remote() {
     let c1 = git(&["rev-parse", "main"]);
 
     // A fresh start writes no host Git configuration and leaves the
-    // project disk empty.
+    // guest project root `/work/<name>` empty.
     let config = project.root().join(".git/config");
     let host_config = fs::read(&config).unwrap();
     project.pinfold(&["start"]).ok(format!("{:?}", ["start"]));
