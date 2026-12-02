@@ -1,6 +1,6 @@
 //! Bounded host downloads for pinned artifacts and verified updates.
 
-use crate::core::process::{self, CommandGuard};
+use crate::core::process::{CommandGuard, ExitWait};
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -59,10 +59,20 @@ fn transfer(
         nonblocking(&source, "download")?;
         let mut total = 0_u64;
         let mut buffer = [0_u8; 64 * 1024];
+        let mut exit = ExitWait::new();
         loop {
             let read = pipe::read(&mut source, &mut buffer, deadline, cancel, "download")?;
             if read == 0 {
-                return Ok(());
+                if let Some(status) = child.try_wait()? {
+                    return if status.success() {
+                        Ok(())
+                    } else {
+                        Err(io::Error::other(format!("download failed: {status}")))
+                    };
+                }
+                pipe::remaining(deadline, cancel, "download")?;
+                exit.poll(&mut [])?;
+                continue;
             }
             total += read as u64;
             if total > limit {
@@ -71,17 +81,11 @@ fn transfer(
             output.write_all(&buffer[..read])?;
         }
     })();
-    if let Err(error) = result {
+    if result.is_err() {
         let _ = child.kill();
-        let _ = child.wait();
-        return Err(error);
     }
-    let status = process::wait_child(child, Some(deadline), cancel, "download")?.status;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!("download failed: {status}")))
-    }
+    let _ = child.wait();
+    result
 }
 
 pub fn sha256_file(path: &Path) -> io::Result<String> {
