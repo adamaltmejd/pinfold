@@ -1475,8 +1475,6 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
         Ok(()) => true,
         Err(error) => {
             findings.push(format!("Runtime: {error}"));
-            #[cfg(target_os = "linux")]
-            findings.extend(crate::core::runtime::firecracker::preflight::host_requirements());
             false
         }
     };
