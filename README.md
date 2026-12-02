@@ -200,12 +200,13 @@ Project reports use readable text, including when piped. Add `--json` to
 `config`, `doctor` and `disk` for structured output. Use
 `pinfold doctor --artifacts --json` for artifact pins.
 
-A managed build of a chain that contains the bundled `default` recipe
-re-resolves stable agent releases every time. Installation reruns when a
-resolved version changes or with `--no-cache`. Update with `pinfold build` or
+A managed build on the bundled `default` recipe re-resolves stable agent
+releases every time. Installation reruns when a resolved version changes or
+with `--no-cache`. Update with `pinfold build` or
 `pinfold build --profile NAME`. Launch never installs agents. A build
-first rebuilds the profiles beneath it, root first. Other projects and
-profiles on a rebuilt image report `image-outdated` at their next launch.
+first rebuilds the images beneath it: `default`, then the profile. Other
+projects and profiles on a rebuilt image report `image-outdated` at their
+next launch.
 
 Every built-in image includes standalone Pi, native Claude and Codex with
 its code-mode host on PATH. Built-in profiles seed `.pi/agent/APPEND_SYSTEM.md`,
@@ -268,14 +269,10 @@ An attached or unclean disk is refused, and an existing destination is never
 replaced. Exported files are untrusted: inspect them before opening or
 executing them. Symlinks remain symlinks.
 
-Optional profiles add tools. Each builds on the one above it:
-
-| Profile | Base | Adds |
-|---|---|---|
-| `documents` | `default` | Bun, AnyDoc for local document conversion, Poppler for PDFs |
-| `adam` | `documents` | gh, fff (pi extension) and ponytail; allows `github.com` and `api.github.com` |
-
-Every profile seeds these
+The optional `adam` profile builds on `default` and adds Bun, AnyDoc for
+local document conversion, Poppler for PDFs, gh, fff (pi extension) and
+ponytail. It also allows `github.com` and `api.github.com`.
+Both built-in profiles seed these
 [Pi settings](profile/default/home/.pi/agent/settings.json).
 In a running box, `cat /opt/pinfold/agents/install.txt` shows the agent versions
 installed at build time.
@@ -283,17 +280,17 @@ installed at build time.
 Build and select one explicitly:
 
 ```sh
-pinfold build --profile documents
-PINFOLD_PROFILE=documents pinfold -- pi
+pinfold build --profile adam
+PINFOLD_PROFILE=adam pinfold -- pi
 ```
 
-Set `profile = "documents"` in the project's configuration
+Set `profile = "adam"` in the project's configuration
 (`pinfold config edit`) to keep the selection.
 
 To use another local image with a profile's settings:
 
 ```toml
-profile = "documents"
+profile = "adam"
 image = "localhost/pinfold/image-research-tools:latest"
 ```
 
@@ -303,31 +300,26 @@ explicit image cannot be combined with a project Containerfile.
 ### Your own profile
 
 A profile lives in `~/.config/pinfold/profiles/NAME/`. `pinfold profile`
-lists every profile, its base, and its folder or that it is built in. To add to a
-published one without copying it, give it a `base`. This profile adds one
-tool to `adam`:
-
-```toml
-# ~/.config/pinfold/profiles/adam-local/pinfold.toml
-base = "adam"
-```
+lists every profile and its folder or that it is built in. Every profile
+builds on `default`, and is complete: its settings, `home/` and `share/`
+are its own, not added to `default`'s. Start from a copy:
+`pinfold profile new mine --from adam` copies `adam`'s files to edit.
+To add a tool, append to the copy's Containerfile:
 
 ```dockerfile
-# ~/.config/pinfold/profiles/adam-local/Containerfile
-FROM localhost/pinfold/profile-adam:latest
+# ~/.config/pinfold/profiles/mine/Containerfile
 RUN apt-get update && apt-get install -y --no-install-recommends tree && rm -rf /var/lib/apt/lists/*
 ```
 
-`pinfold build --profile adam-local` builds `default`, `documents`,
-`adam`, then `adam-local`. The base's settings are defaults the profile's
-own keys replace, one key at a time; a list such as `allow` replaces the
-base's whole. The profile's `home/` files lie over the base's, file by
-file. Its `share/` files are built into its image at
-`/opt/pinfold/profile`, so a profile with `share/` needs a `Containerfile`;
-without one a profile uses its base's image. When a base, a recipe or a
-share file changes, the images above it report `image-outdated` until
-rebuilt. `pinfold profile new NAME --from adam` copies `adam`'s own
-files. A profile named like a built-in replaces it, also as a base.
+`pinfold build --profile mine` builds `default`, then `mine`. A
+Containerfile that builds on `default`'s image starts
+`FROM localhost/pinfold/profile-default:latest`. A profile's
+`share/` files are built into its image at `/opt/pinfold/profile`, in
+place of `default`'s, so a profile with `share/` needs a `Containerfile`;
+without one a profile uses `default`'s image. When a recipe or a share
+file changes, its image reports `image-outdated`, and when `default`'s
+image is rebuilt, so do the images on it, until rebuilt. A profile named like a built-in replaces it; a `default` of your
+own is what every profile builds on.
 
 Keep Pi settings, extensions and skills in their native files under
 `home/` and `share/`. Shared files are read-only in the image.
@@ -413,8 +405,8 @@ GIT_AUTHOR_NAME = "my-agent"
 GIT_AUTHOR_EMAIL = { from = "MY_AGENT_EMAIL" }
 ```
 
-Layers replace `env` name by name: the project over the profile, the
-profile over its base. A missing `from` variable refuses the start.
+Layers replace `env` name by name: the project over the profile. A
+missing `from` variable refuses the start.
 
 For a single command, forward host variables with `PINFOLD_ENV_<NAME>`.
 It wins over `env`.

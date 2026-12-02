@@ -63,8 +63,8 @@ Deleting it there reseeds it at the next start.
 | profiles | box defaults, an optional image recipe, pi's user-level config | applied as data |
 
 Core knows nothing of pi. It owns branch crossing (Disks).
-Core reads only `base` from a profile's `pinfold.toml`; the pi layer reads
-the rest when it writes a box spec. Profiles hold no code except pi packages.
+Core reads nothing from a profile's `pinfold.toml`; the pi layer reads
+it when it writes a box spec. Profiles hold no code except pi packages.
 
 ## Threat model
 
@@ -556,7 +556,7 @@ The box spec `up` reads from stdin:
   it: the namespace is pinfold's. So is a disk `name` starting with
   `pin-`: only a project creates such a disk (pi layer).
 - `profile` applies the profile's `home/` (see Profiles), and its image
-  if `image` is absent; egress, env and resources come only
+  (or `default`'s, when it has no recipe) if `image` is absent; egress, env and resources come only
   from the spec.
 - `PINFOLD_ALLOW` defaults to every host the box can reach by name,
   comma-separated: the allowlist the proxy applies (`egress.allow` and a
@@ -1272,8 +1272,8 @@ identifies it.
 ## Images
 
 An image is a toolchain and may package agents. A project selects an explicit
-`image`, otherwise the project's Containerfile, otherwise the nearest
-Containerfile in the profile's chain (Profiles). An explicit image and project Containerfile together refuse
+`image`, otherwise the project's Containerfile, otherwise the profile's
+Containerfile, otherwise `default`'s (Profiles). An explicit image and project Containerfile together refuse
 as `image-source-conflict` after layering. An explicit image overrides the
 profile recipe. No source refuses as `image-source-missing`; an empty image
 refuses as `image-invalid`, before state is created.
@@ -1290,9 +1290,9 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   managed image refuses and names the build command.
   `pinfold build` builds the selected recipe. An explicit image refuses as
   `image-no-recipe`.
-  `pinfold build --profile NAME` explicitly builds that profile's chain
-  (Profiles), or refuses as `image-no-recipe` when no profile in it has a
-  Containerfile.
+  `pinfold build --profile NAME` explicitly builds that profile's image
+  (Profiles), or refuses as `image-no-recipe` when neither it nor
+  `default` has a Containerfile.
 - A profile or project build gets an empty context: the Containerfile
   alone. Files come in by `ADD --checksum` or from the profile image.
   Every managed build re-resolves built-in agent versions through its profile
@@ -1301,9 +1301,8 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   file and reruns when its resolved versions change.
   Other recipe steps use the layer cache. Managed `build --no-cache` forces
   the full recipe to run. Launch never installs agents. A managed build
-  first rebuilds, root first, every profile beneath it that has a recipe:
-  a project build its selected profile's chain, a profile build its base
-  chain.
+  first rebuilds each image beneath it that has a recipe, in order:
+  `default`, then the selected profile, then the project.
   Each image's publication is a separate operation: a failed build may leave
   successfully rebuilt images beneath it published. Stderr names each
   image as its build starts; those named before the failed one are the
@@ -1317,8 +1316,8 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
 
   | Build | Repo | `profile` | `project` | `base` |
   |---|---|---|---|---|
-  | profile | `localhost/pinfold/profile-<name>` | `<name>` | | image id of the nearest base with a recipe, when there is one |
-  | project | `localhost/pinfold/project-<id>`, the project's state id | | `<id>` | selected profile's image id, when its chain has a recipe |
+  | profile | `localhost/pinfold/profile-<name>` | `<name>` | | `default`'s image id; empty for `default` itself |
+  | project | `localhost/pinfold/project-<id>`, the project's state id | | `<id>` | the selected profile's image id, or `default`'s when the profile has no recipe; empty when neither has one |
   | caller | `localhost/pinfold/image-<NAME>` | | | |
 
 - A profile build's stable ref is what a project Containerfile `FROM`s
@@ -1336,12 +1335,10 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   with `share/` files, that of the Containerfile and those files
   together. Before a project-command launch, and in doctor,
   changed or unrecorded recipe inputs produce an `image-outdated`
-  hint with the rebuild command. A launch checks every image beneath the
+  hint with the rebuild command. A launch checks each image beneath the
   selected one the same way, even before it is rebuilt. An image whose
-  recorded base is not the current base image's id, that records a base
-  when its chain now has none, or whose base is itself outdated, also
-  names `image-outdated`, so a change at a chain's
-  root names every image above it. Explicit
+  recorded base is not the id of the image it now builds on, or that
+  records a base when there is none, also names `image-outdated`. Explicit
   images get no recipe freshness hints. Hints never refuse the launch.
   Home settings are not image inputs.
 
@@ -1424,7 +1421,7 @@ A deleted identity
 fails preparation and is never retargeted. A source policy refuses
 managed-image registry fallback and pins discovered external image digests for
 the build pass; those digests are internal metadata, not an attestation of
-provenance. The base profile dependency is frozen to the identity recorded in
+provenance. The base image dependency is frozen to the identity recorded in
 `dev.pinfold.base`; a changed or missing dependency is `image-base-changed`.
 
 Guest output is untrusted. The host never extracts a guest archive or reads or
@@ -1473,15 +1470,13 @@ Built-in images use `debian:trixie-slim`. `default` names uids 501 and 1000
 | Profile | Tools |
 |---|---|
 | `default` | shell, ca-certificates, git, curl, ripgrep, fd-find as `fd`, jq, less, procps, standalone Pi, native Claude, Codex and its code-mode host |
-| `documents` | default tools plus Bun, AnyDoc and Poppler |
-| `adam` | documents tools plus gh, fff (pi extension) and ponytail |
+| `adam` | default tools plus Bun, AnyDoc, Poppler, gh, fff (pi extension) and ponytail |
 
-`profile/<name>/Containerfile` is each built-in's recipe. `documents`
-has `base = "default"` and `adam` has `base = "documents"`; each recipe
-adds only its own tools.
+`profile/<name>/Containerfile` is each built-in's recipe. `adam`'s
+recipe `FROM`s `default`'s stable ref and adds only its own tools.
 Infrastructure and tool assets use pinned `ADD --checksum` inputs.
-Only `default`'s recipe resolves and installs agents (Images); the profiles
-above it inherit them from its image. A recipe not built on `default` controls
+Only `default`'s recipe resolves and installs agents (Images); the other profiles
+inherit them from its image. A recipe not built on `default` controls
 its own agent installation and must retain the resolver stage for that
 behavior. Installation uses publisher integrity metadata where supplied, and a
 missing required asset fails it.
@@ -1554,41 +1549,41 @@ with or without a TTY.
   share/          built into its image at /opt/pinfold/profile
 ```
 
-- `default`, `documents` and `adam` are built into the binary from
-  `profile/<name>/`, laid out as above with only that profile's own
-  files; a file's path under `home/` or `share/` is its path in the
-  guest. A user profile with the same name replaces the whole
-  built-in, also as another profile's base.
-- `base = "NAME"` in `pinfold.toml` names the profile this one builds on,
-  built-in or user. A base may have its own base. A cycle, a self-reference
-  or a missing base refuses as `profile`. The chain applies root first:
-  each profile's `pinfold.toml` keys replace its base's as the project's
-  replace the profile's (Configuration); its `home/` files lie over its
-  base's by path, whole files; an upper path also replaces every lower
-  entry beneath it or above it on that path, so a file and a directory
-  never meet. A profile's own `share/` files, bytes and executable bit,
-  are the last step of its image's build: copied over its base image's
-  `/opt/pinfold/profile`. A profile with `share/` files and no Containerfile
-  refuses as `profile`. A spec's own `image` carries no profile share. A
-  profile's Containerfile `FROM`s the stable ref of its base's image;
-  pinfold does not read the `FROM`. A profile with a Containerfile whose
-  direct base has none refuses as `profile`. A profile without one uses
-  its nearest base's image. The box spec's `profile` applies the whole chain.
+- `default` and `adam` are built into the binary from `profile/<name>/`,
+  laid out as above; a file's path under `home/` or `share/` is its
+  path in the guest. A user profile with the same name replaces the whole
+  built-in; a user `default` is also what every other profile builds on.
+- A profile is complete: its `pinfold.toml`, `home/` and `share/` are its
+  own, and nothing of `default`'s or another profile's applies with them.
+  Only the project's configuration lies over a profile's (Configuration).
+- Every profile but `default` builds on `default`. Its Containerfile
+  `FROM`s `default`'s stable ref; pinfold does not read the `FROM`, and
+  builds `default` beneath it and records it as its base whatever the
+  `FROM` names. A profile without a Containerfile uses `default`'s image,
+  its `/opt/pinfold/profile` included. A
+  profile with a Containerfile when `default` has none refuses as `profile`.
+- A profile's `share/` files, bytes and executable bit, are the last step
+  of its image's build: they replace whatever `/opt/pinfold/profile` held
+  in the image it builds on, so a built profile without `share/` has it
+  empty. A profile with `share/` files and no
+  Containerfile refuses as `profile`. A spec's own `image` carries no
+  profile share.
 - `pinfold profile new` writes a copy of `default`, or of the profile named
-  by `--from`: that profile's own files and `base`, not its base's files.
-- `pinfold profile` (or `profile list`) lists every profile: its base, and
-  its directory, editable, or that it is built in. In a configured project
+  by `--from`.
+- `pinfold profile` (or `profile list`) lists every profile: its
+  directory, editable, or that it is built in. In a configured project
   it marks the selected one.
-- A profile whose chain has no recipe needs an explicit image or, for project commands, a project recipe.
+- A profile with no recipe, when `default` has none either, needs an
+  explicit image or, for project commands, a project recipe.
   Without either, core refuses as `profile`, with `image-source-missing`.
 - `home/` needs `$HOME` on a writable disk, with no mount between them and
   no share where a seed would land, or the start is refused;
   seeds (Terms) are copied in at each start.
-- Built-ins package pi, Claude and Codex on PATH and seed missing-only home
-  defaults and instructions (`.pi/agent/APPEND_SYSTEM.md`,
+- Built-ins package pi, Claude and Codex on PATH and each seeds the same
+  missing-only home defaults and instructions (`.pi/agent/APPEND_SYSTEM.md`,
   `.claude/CLAUDE.md`, `.codex/AGENTS.md`); instructions are guidance and
-  enforce nothing. `default` also seeds `~/.claude.json` with Claude's
-  onboarding and auto-mode nudge done and `/project` trusted. Supported updater
+  enforce nothing. Each also seeds `~/.claude.json` with Claude's
+  onboarding and auto-mode nudge done and `/work` trusted. Supported updater
   switches are recipe environment defaults; route-generated system files
   contain authentication configuration only.
 
@@ -2238,7 +2233,7 @@ box or disk is created.
 
 Protected paths are pinfold's configuration, state or cache root, the
 project's configuration directory, file or Containerfile, the directory of
-the selected profile and of each base in its chain, their `pinfold.toml`,
+the selected profile and of `default`, their `pinfold.toml`,
 `Containerfile`, `home` or `share`,
 `artifacts/`, on macOS `artifacts/init` and the supplied init's own
 directory below it, and the lock
@@ -2251,12 +2246,13 @@ refused one can be edited out; `build`, the Git remote and `doctor`
 skip them too. Project clients perform admission checks before
 automatic maintenance or notices.
 
-Layers: environment > the project's file > the profile's `pinfold.toml` >
-each base's `pinfold.toml`, nearest first > built-in defaults. Each key takes the highest layer that sets it, lists
+Layers: environment > the project's file > the selected profile's
+`pinfold.toml` > built-in defaults. Each key takes the highest layer that sets it, lists
 included: a list replaces the ones below it, and `allow = []` allows
 nothing. `build_allow` only adds to a build's initial build hosts, so
-`build_allow = []` adds none. `pinfold build` builds each image of the chain
-with the one merged list; `build --profile` reads the profile's chain only. An environment variable that is set, even empty, sets its key.
+`build_allow = []` adds none. `pinfold build` builds every image it
+builds, `default`'s included, with the one merged list; `build --profile`
+reads that profile's file only and builds both images with it. An environment variable that is set, even empty, sets its key.
 An override containing non-UTF-8 bytes is refused, naming only its key.
 A `PINFOLD_ENV_` variable whose name is not UTF-8 is refused the same
 way, as `PINFOLD_ENV_*`, naming no part of its name or value; its value
@@ -2294,7 +2290,6 @@ variable, without its value. Secrets belong in `from`.
 | Key | Env | Default | Meaning |
 |---|---|---|---|
 | `profile` | `PINFOLD_PROFILE` | `default` | Profile name |
-| `base` | — | — | The profile this one builds on (Profiles); profile file only |
 | `image` | — | — | Local image reference, independent of the profile; project overrides profile |
 | `allow` | `PINFOLD_ALLOW` | `api.anthropic.com`, `platform.claude.com`, `api.openai.com`, `auth.openai.com`, `chatgpt.com`, `openrouter.ai`, `opencode.ai`, `registry.npmjs.org`, `pi.dev` | Hosts the proxy lets through |
 | `build_allow` | — | `[]` | Exact hosts `pinfold build` adds to its build hosts (Image preparation); not box policy |
@@ -2322,7 +2317,7 @@ stderr and starts with the disk unchanged; a joining client is not refused for a
 
 An unknown key in the project's file or a profile's `pinfold.toml`, or a key
 in the file the table above does not allow it in (`mounts` in a profile's
-file, `base` in the project's), is refused, naming the file and the key.
+file), is refused, naming the file and the key.
 
 `pinfold config` reads configuration without changing state, even when the
 runtime is unavailable.
@@ -2337,9 +2332,8 @@ names the project disk for a disk project and is null for a share. `build_allow`
 lists the configured build hosts. `home_disk_size`
 and `project_disk_size` give the size a new disk is created at, the default
 when unset; `project_disk_size` is null for a share. `config` is the
-project’s configuration file. `profile_chain` lists the selected profile,
-then each base, as `{name, path}`: the profile's directory, or null for a
-built-in. `image_built` reports local presence, not
+project’s configuration file. `profile_path` is the selected profile's
+directory, or null for a built-in. `image_built` reports local presence, not
 managed provenance or recipe freshness: true or false when
 the local catalog is readable, and null when it cannot be observed;
 `image_error` names that failure. It reads only the local catalog, so it
@@ -2354,7 +2348,7 @@ pinfold -- CMD [args…]           start or join a project session
 pinfold start                   keep this project's box
 pinfold stop [NAME]             stop its observed box, or the named project's
 pinfold build [--profile NAME] [--no-cache] [--allow HOST]…   build this project's image, or a profile's; prints the ref
-pinfold profile [list]           list profiles: base, and editable directory or built in
+pinfold profile [list]           list profiles: editable directory or built in
 pinfold profile new NAME [--from PROFILE]   copy a profile to edit as files
 pinfold disk list|rm|export … [--json]   list, remove or export managed disks (Disks)
 pinfold clean [--dry-run] [--idle AGE [--all-projects]]   reclaim unused disk space; --idle AGE also removes this folder's project's state and disks if not run for AGE (a whole number and `s`, `m`, `h` or `d`), --all-projects every such project's
