@@ -184,12 +184,6 @@ pub(super) struct InputBudget {
     limit: u64,
 }
 
-impl Default for InputBudget {
-    fn default() -> Self {
-        Self::new(INPUT_BYTES)
-    }
-}
-
 impl InputBudget {
     fn new(limit: u64) -> Self {
         Self { bytes: 0, limit }
@@ -481,7 +475,7 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
     }
     let bases = catalog::base_metadata(cancel)?;
     let input = state.join("input");
-    let mut budget = InputBudget::default();
+    let mut budget = InputBudget::new(INPUT_BYTES);
     catalog::directory(&input.join("context"))?;
     copy_tree(
         &fs::canonicalize(&request.context)?,
@@ -697,7 +691,7 @@ fn select_bases(
     }
     let mut budget = InputBudget {
         bytes: input_bytes,
-        ..InputBudget::default()
+        ..InputBudget::new(INPUT_BYTES)
     };
     write_job(
         input,
@@ -737,7 +731,7 @@ fn prepare_conversion(verified: &Verified, state: &Path, cancel: &AtomicBool) ->
         cancel,
         &mut base_budget,
     )?;
-    let mut budget = InputBudget::default();
+    let mut budget = InputBudget::new(INPUT_BYTES);
     budget.charge(4096)?;
     fs::write(
         input.join("recipe/Dockerfile"),
