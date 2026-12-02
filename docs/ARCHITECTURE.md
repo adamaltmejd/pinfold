@@ -807,13 +807,16 @@ Builder, converter and formatter VMs carry none.
   (`docs/archive/2026-11-27-runtime-spikes.md`). Revisit when a Firecracker
   release changes reporting's status or a fault in it is reported.
 - **macOS:** VZ's traditional balloon, which has no reporting. The box
-  owner runs a controller that acts only under host memory pressure
+  owner runs a controller that shrinks only under host memory pressure
   (`kern.memorystatus_vm_pressure_level`) and sets the target from the
   MemAvailable, balloon size and memory PSI that PID 1 streams to it each
   second over the box's vsock (Transport). The guest boots with `psi=1`.
   A shrink does not return all ballooned memory: VZ can keep guest
   memory resident, so the box's footprint may stay gigabytes above the
-  guest's use. Page cache alone triggers no shrink.
+  guest's use. Once host pressure has stayed normal for 30 s, the
+  balloon deflates fully. Page cache alone triggers no shrink until the
+  first full deflate; after it, the next pressure spell shrinks the
+  guest back toward its use.
 
 ### VMM jail
 

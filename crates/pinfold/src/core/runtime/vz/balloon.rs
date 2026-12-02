@@ -1,14 +1,13 @@
 //! A macOS box's balloon controller (Memory): it sets the VZ balloon's
-//! target from PID 1's memory samples, and shrinks it only under host
-//! memory pressure. Sizes are MiB.
+//! target from PID 1's memory samples, shrinks it only under host memory
+//! pressure, and deflates it fully once the host has stayed at normal for
+//! NORMAL_HOLD. Sizes are MiB.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 /// The headroom over the guest's use under host pressure.
 const MARGIN: u64 = 512;
-/// The headroom once the host has stayed at normal for NORMAL_HOLD.
-const RELAXED: u64 = 2048;
 const NORMAL_HOLD: Duration = Duration::from_secs(30);
 /// How long freed memory stays idle before it is ballooned. VZ releases
 /// only ballooned pages the host has already compressed, which takes a
@@ -62,13 +61,13 @@ pub(crate) struct Controller {
     target: u64,
     /// The balloon in the last sample.
     balloon: u64,
-    /// The most the guest used since the last shrink.
+    /// The most the guest used since the last shrink, or `memory` since
+    /// the last full deflate.
     high: u64,
     /// The guest's use in the last IDLE: a peak in it is not yet idle.
     recent: VecDeque<(Instant, u64)>,
-    /// When the host returned to normal, and whether the margin relaxed
-    /// since.
-    normal: Option<(Instant, bool)>,
+    /// When the host returned to normal.
+    normal: Option<Instant>,
 }
 
 impl Controller {
@@ -103,21 +102,21 @@ impl Controller {
         if pressure {
             self.normal = None;
         } else if self.normal.is_none() {
-            self.normal = Some((now, false));
+            self.normal = Some(now);
         }
         if deflated {
-            let relaxed = self.normal.is_some_and(|(_, relaxed)| relaxed);
-            return self.set(used + if relaxed { RELAXED } else { MARGIN });
+            return self.set(used + MARGIN);
         }
-        if let Some((since, relaxed)) = self.normal {
-            if relaxed || now.duration_since(since) < NORMAL_HOLD {
+        if let Some(since) = self.normal {
+            // A guest that checks MemAvailable before it allocates never
+            // reaches OOM, so it gets the whole of `memory` back.
+            if self.target == self.full || now.duration_since(since) < NORMAL_HOLD {
                 return None;
             }
-            self.normal = Some((since, true));
-            if used + RELAXED <= self.target {
-                return None;
-            }
-            return self.set(used + RELAXED);
+            // The guest may now hold all of `memory`, page cache
+            // included, so the next pressure spell may reclaim it.
+            self.high = self.full;
+            return self.set(self.full);
         }
         // Only memory the guest used and then left alone for IDLE: never
         // a guest at a fresh peak.
