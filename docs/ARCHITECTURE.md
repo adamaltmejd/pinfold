@@ -1346,9 +1346,9 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   caller's `--label`s, none of which may start with `dev.pinfold.`.
 - A build never touches project homes.
 - Profile and project images record their recipe's SHA-256 as
-  `dev.pinfold.containerfile-sha256`: the Containerfile's, or for a profile
-  with `share/` files, that of the Containerfile and those files
-  together. Before a project-command launch, and in doctor,
+  `dev.pinfold.containerfile-sha256`: that of the Containerfile the build
+  runs, the recipe's with the steps pinfold appends, or for a profile
+  with `share/` files, that of it and those files together. Before a project-command launch, and in doctor,
   changed or unrecorded recipe inputs produce an `image-outdated`
   hint with the rebuild command. A launch checks each image beneath the
   selected one the same way, even before it is rebuilt. An image whose
