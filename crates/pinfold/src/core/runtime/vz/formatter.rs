@@ -183,8 +183,9 @@ fn run(
                 && payload.is_empty()
                 && let Some(tree) = input.take()
             {
-                let (connection, held) =
-                    vm.connector().connect(CONTROL_PORT, || check(deadline, cancel))?;
+                let (connection, held) = vm
+                    .connector()
+                    .connect(CONTROL_PORT, || check(deadline, cancel))?;
                 // VZ holds the connection for the VM's life.
                 held.keep();
                 connection.set_nonblocking(true)?;
