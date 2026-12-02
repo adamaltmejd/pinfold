@@ -243,12 +243,12 @@ pub(crate) fn pushed_cancellable(
         guest_repo,
         cancel,
     )?;
-    let mut refs = Refs::new();
-    for (name, oid) in listed {
-        if !valid_ref(repo, &name, cancel)? || refs.insert(name, oid).is_some() {
+    for name in listed.keys() {
+        if !valid_ref(repo, name, cancel)? {
             return Err(malformed_listing());
         }
     }
+    let mut refs = listed;
     // Keep only ids a host branch or tag points at, so pinfold looks up no
     // box-chosen id and host Git has nothing to fetch for any it sees.
     let tips = succeeded(git(
@@ -363,11 +363,7 @@ pub(crate) fn fetch_cancellable(
             && (!host_ascii || !name.is_ascii() || host_names.contains(&name.to_ascii_lowercase()))
     };
     let mut refs = Refs::new();
-    let mut names = HashSet::new();
     for (name, oid) in listed {
-        if !names.insert(name.clone()) {
-            return Err(malformed_listing());
-        }
         if let Some(branch) = name.strip_prefix("refs/heads/") {
             if !valid_ref(repo, &format!("{namespace}{branch}"), cancel)? {
                 return Err(CrossingError::Failed(format!(
@@ -855,8 +851,8 @@ struct Receiver {
     width: usize,
     /// The ref name prefixes a listed name may have.
     prefixes: &'static [&'static str],
-    /// Full ref names and their object ids.
-    listed: Vec<(String, String)>,
+    /// Full ref names and their object ids; a name listed twice fails.
+    listed: Refs,
     line: Vec<u8>,
     listing: bool,
     copied: u64,
@@ -876,7 +872,7 @@ impl Receiver {
             file: bundle.map(File::create).transpose()?,
             width,
             prefixes,
-            listed: Vec::new(),
+            listed: Refs::new(),
             line: Vec::new(),
             listing: true,
             copied: 0,
@@ -916,7 +912,13 @@ impl Receiver {
                 {
                     return Err(malformed_listing());
                 }
-                self.listed.push((name.to_owned(), oid.to_owned()));
+                if self
+                    .listed
+                    .insert(name.to_owned(), oid.to_owned())
+                    .is_some()
+                {
+                    return Err(malformed_listing());
+                }
             }
             self.line.clear();
         }
@@ -936,7 +938,7 @@ impl Receiver {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<Vec<(String, String)>, CrossingError> {
+    fn finish(mut self) -> Result<Refs, CrossingError> {
         if self.listing {
             return Err(malformed_listing());
         }
@@ -956,7 +958,7 @@ fn receive(
     prefixes: &'static [&'static str],
     guest_repo: &str,
     cancel: &AtomicBool,
-) -> Result<Vec<(String, String)>, CrossingError> {
+) -> Result<Refs, CrossingError> {
     if cancel.load(Ordering::Acquire) {
         return Err(io::Error::from(io::ErrorKind::Interrupted).into());
     }
