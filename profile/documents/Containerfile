@@ -47,6 +47,3 @@ RUN set -eux; \
     printf '#!/bin/sh\nexec /usr/local/bin/bun /opt/pinfold/anydoc/node_modules/@firecrawl/anydoc/cli.js "$@"\n' > /usr/local/bin/anydoc; \
     chmod 0755 /usr/local/bin/anydoc; \
     chmod -R a+rX /opt/pinfold/anydoc
-
-# Every built-in recipe ends here, so this link's own installs are stripped too.
-RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +

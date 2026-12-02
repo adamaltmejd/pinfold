@@ -17,7 +17,6 @@ use tokio::sync::oneshot;
 use super::catalog;
 use crate::core::artifacts;
 use crate::core::pipe::check_cancel;
-use crate::core::proxy;
 use crate::core::runtime::{
     self,
     sockets::Sockets,
@@ -56,14 +55,8 @@ impl Boot {
     }
 }
 
-/// The build phase's proxy endpoint: VZ's listener for port 3128 hands
-/// each connection to the proxy through it.
-pub(super) struct Proxy(proxy::Handoff);
-
-pub(super) fn proxy(_sockets: &Sockets) -> io::Result<(proxy::Incoming, Proxy)> {
-    let (incoming, handoff) = proxy::handoff();
-    Ok((incoming, Proxy(handoff)))
-}
+/// The build phase's proxy endpoint is a box's.
+pub(super) use crate::core::runtime::{Proxy, proxy};
 
 pub(super) struct Vm {
     boot: Option<oneshot::Receiver<UnixStream>>,

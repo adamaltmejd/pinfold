@@ -10,6 +10,10 @@ use std::time::{Duration, Instant};
 
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
+/// Image preparation's bounds on a converted root and an OCI export.
+pub(crate) const ROOT_BYTES: u64 = 8 << 30;
+pub(crate) const OCI_BYTES: u64 = 4 << 30;
+
 #[cfg(target_os = "linux")]
 #[path = "init/builder.rs"]
 mod builder;

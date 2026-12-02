@@ -136,6 +136,3 @@ RUN set -eu; \
     ln -s /opt/pinfold/agents/codex/bin/codex-code-mode-host /usr/local/bin/codex-code-mode-host
 ENV PI_TELEMETRY=0 PI_SKIP_VERSION_CHECK=1 \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_UPDATES=1
-
-# Every built-in recipe ends here, so this link's own installs are stripped too.
-RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +

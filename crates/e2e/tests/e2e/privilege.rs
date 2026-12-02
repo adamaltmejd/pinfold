@@ -102,8 +102,10 @@ fn nothing_can_gain_privileges() {
     assert_eq!(write("/pinfold-e2e-probe"), EROFS);
     assert_eq!(write("/tmp/pinfold-e2e-probe"), "0");
 
-    // PID 1 keeps only CAP_SYS_ADMIN (bit 21), and the exec
-    // service, PID 1's child that started this command, holds nothing.
+    // PID 1 keeps only CAP_SYS_ADMIN (bit 21) and has `no_new_privs`, and
+    // the exec service, PID 1's child that started this command, holds
+    // nothing. Sabotage: in init/firecracker.rs, skip PID 1's own
+    // `no_new_privs`; PID 1 then shows `NoNewPrivs` 0.
     // Sabotage: drop the keep-only-CAP_SYS_ADMIN step from `boot` in
     // init/firecracker.rs, and PID 1 keeps every set. For the service, set
     // `PR_SET_KEEPCAPS` before `setresuid` in `become_box_user` and drop
@@ -125,6 +127,7 @@ fn nothing_can_gain_privileges() {
         for set in ["CapInh", "CapAmb"] {
             assert_eq!(init[set], NO_CAPABILITIES, "PID 1's {set}: {init:?}");
         }
+        assert_eq!(init["NoNewPrivs"], "1", "PID 1: {init:?}");
         let service = probe("getppid()");
         assert_eq!(service["PPid"], "1", "the exec service: {service:?}");
         assert_eq!(service["Uid"], ids, "the exec service: {service:?}");

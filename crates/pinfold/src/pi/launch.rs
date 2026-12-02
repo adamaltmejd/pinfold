@@ -94,9 +94,6 @@ where
                     return Err(no_disk());
                 }
                 let image = resolve_image(&config, &id);
-                for warning in image_warnings(&config, &image)? {
-                    eprintln!("{warning}");
-                }
                 let plan = Plan {
                     disks: vec![empty_writable_disk(disk, Path::new(state::PROJECT), None)],
                     ..box_plan(&config, &id, &image)?
@@ -253,20 +250,6 @@ impl Outdated {
                 )
             })
             .collect()
-    }
-
-    /// The lowest outdated image and how many outdated images build on it.
-    pub(crate) fn summary(&self) -> Option<String> {
-        let ((image, reason), above) = self.images.split_first()?;
-        let above = match above.len() {
-            0 => String::new(),
-            1 => "; 1 image builds on it".to_string(),
-            n => format!("; {n} images build on it"),
-        };
-        Some(format!(
-            "pinfold: image-outdated: image {image} {reason}{above}; run `{}`",
-            self.build
-        ))
     }
 }
 

@@ -11,7 +11,6 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use crate::core::crossing::{self, CrossingError, Fetched, Refs};
-use crate::core::plan::valid_name;
 use crate::formatting::terminal_text;
 use crate::pi::launch;
 
@@ -23,10 +22,10 @@ pub fn run(args: &[String]) -> io::Result<i32> {
     };
     // A URL given on the command line arrives as REMOTE; only a configured
     // remote has refspecs the helper can check.
-    if !valid_name(remote) {
+    if remote != "box" {
         return Err(refused(&format!(
-            "remote-url: use a configured remote, not a URL: `git remote add box {}`, then `git push box BRANCH` or `git fetch box`",
-            url_word(remote)
+            "remote-url: use the remote named box, not a URL or another name: `git remote add box {}`, then `git push box BRANCH` or `git fetch box`",
+            url_word(address)
         )));
     }
     let (input, mut output) = protocol()?;
@@ -209,27 +208,18 @@ pub(crate) fn pinfold_url(root: &Path) -> String {
     url_word(&format!("pinfold::{}", root.to_string_lossy()))
 }
 
-/// The name of ROOT's remote whose URL is `pinfold::ROOT` and whose name
-/// the helper accepts; of several, `box` if it is one, else the first. A
-/// configuration Git cannot read counts as none. An accepted name starts
-/// alphanumeric, so it is no option and needs no shell quoting.
-pub(crate) fn remote_name(root: &Path) -> Option<String> {
-    let entries = config(root, &["-z", "--get-regexp", r"^remote\..*\.url$"]).ok()??;
-    let names: Vec<&str> = entries
-        .split('\0')
-        .filter_map(|entry| {
-            let (key, url) = entry.split_once('\n')?;
-            let address = url.strip_prefix("pinfold::")?;
-            (Path::new(address) == root).then_some(())?;
-            let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
-            valid_name(name).then_some(name)
+/// Whether ROOT's remote `box` has the URL `pinfold::ROOT`. A configuration
+/// Git cannot read counts as no.
+pub(crate) fn has_box_remote(root: &Path) -> bool {
+    config(root, &["--get", "remote.box.url"])
+        .ok()
+        .flatten()
+        .and_then(|url| {
+            url.trim_end_matches('\n')
+                .strip_prefix("pinfold::")
+                .map(|address| Path::new(address) == root)
         })
-        .collect();
-    names
-        .iter()
-        .find(|name| **name == "box")
-        .or(names.first())
-        .map(|name| name.to_string())
+        .unwrap_or(false)
 }
 
 /// URL as one shell word; the placeholder `pinfold::ROOT` stands in for

@@ -4,10 +4,8 @@
 //! runtime record or file pinfold writes.
 
 use std::collections::BTreeSet;
-use std::collections::hash_map::RandomState;
 use std::ffi::{c_int, c_void};
 use std::fs;
-use std::hash::{BuildHasher, Hasher};
 use std::io::{ErrorKind, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, OpenOptionsExt};
@@ -16,13 +14,8 @@ use std::process::{Command, Stdio};
 
 use e2e::{
     COMMAND, Client, Fixture, GITHUB_UPLOAD, Project, READER, Request, TestEnv, default_image,
-    first_on_path, json_lines, op_calls, run, spawn, stand_in_op,
+    first_on_path, json_lines, op_calls, random, run, spawn, stand_in_op,
 };
-
-/// A throwaway random word.
-fn random() -> String {
-    format!("{:016x}", RandomState::new().build_hasher().finish())
-}
 
 fn hex(text: &str) -> String {
     text.bytes().map(|byte| format!("{byte:02x}")).collect()
@@ -282,8 +275,6 @@ fn credentials_stay_on_the_host() {
     // Sabotage (run): in proxy.rs's `forward`, drop an injected field that
     // the request's Connection field names. The nominating request then
     // reaches the Pi fixture with no Authorization.
-    // Sabotage (run): in `forward`, send no body and no Content-Length. The
-    // model fixture then answers the control request 400, not 200.
     // The same login request without the query, the unnominated field
     // arriving, both agents' exchanges and the env values arriving in the
     // box are the positive controls.
@@ -658,7 +649,7 @@ fn credentials_stay_on_the_host() {
     // hidden ones included, and /dev/shm. Skipped: /proc, /sys and the rest
     // of /dev, which are the kernel's views, not files; top-level symlinks,
     // whose targets are searched; files box work may not read (No
-    // privilege: the host uid, no capabilities, no setuid files); and
+    // privilege: the host uid, no capabilities, `no_new_privs`); and
     // sockets, which hold no bytes. Any other grep error fails the test.
     let found = ask(&format!(
         "printf pfsecretroutecanary > \"$HOME/e2e-canary\"; set -- /dev/shm; \

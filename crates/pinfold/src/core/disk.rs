@@ -21,7 +21,7 @@ use crate::core::pipe::check_cancel;
 use crate::core::plan::{Disk, Plan};
 use crate::core::process::diagnostic;
 use crate::core::profile::Seed;
-use crate::core::runtime::Runtime;
+use crate::core::runtime::{self, Runtime};
 use crate::dirs;
 use crate::init::{STREAM_DIR, STREAM_END, STREAM_EXECUTABLE, STREAM_FILE, STREAM_SYMLINK};
 
@@ -299,9 +299,7 @@ const UNCLEAN: &str = "unclean";
 const UNFILLED: &str = "unfilled";
 
 fn marker(name: &str, kind: &str) -> io::Result<PathBuf> {
-    Ok(dirs::state_dir()?
-        .join("disks")
-        .join(format!("{name}.{kind}")))
+    Ok(runtime::disks_dir()?.join(format!("{name}.{kind}")))
 }
 
 /// Whether a writable attachment of the disk ended without `down`.
@@ -332,13 +330,16 @@ fn unmark(name: &str, kind: &str) -> io::Result<()> {
 /// the guest. Each is made durable before its mark goes, and the removal is
 /// durable too: a mark that came back after a crash would have the next
 /// `up` replace a disk that holds work.
-pub fn filled(runtime: &dyn Runtime, created: &[Disk]) -> io::Result<()> {
+pub fn filled(created: &[Disk]) -> io::Result<()> {
     for disk in created {
-        runtime.sync_disk(&disk.name)?;
+        // Each guest write the VMM completed is in the image file, and VZ's
+        // full synchronization makes guest flushes durable; this makes the
+        // image's own data and metadata so.
+        File::open(runtime::disk_path(&disk.name)?)?.sync_all()?;
         unmark(&disk.name, UNFILLED)?;
     }
     if !created.is_empty() {
-        File::open(dirs::state_dir()?.join("disks"))?.sync_all()?;
+        File::open(runtime::disks_dir()?)?.sync_all()?;
     }
     Ok(())
 }

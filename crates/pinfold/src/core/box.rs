@@ -533,13 +533,7 @@ impl Box {
         let down = self
             .down(reason.as_ref().ok().map(Shutdown::terminal))
             .await;
-        let reason = if self.audit_failed() {
-            Ok(Shutdown::AuditLog)
-        } else if let Some(detail) = self.exited.clone() {
-            Ok(Shutdown::BoxExited(detail))
-        } else {
-            reason
-        }?;
+        let reason = self.overriding().map_or(reason, Ok)?;
         down?;
         Ok(reason)
     }
@@ -585,6 +579,16 @@ impl Box {
         self.audit_done == Some(true)
     }
 
+    /// The end that overrides the caller's: an audit failure, then a VM
+    /// that ended on its own during `down`.
+    fn overriding(&mut self) -> Option<Shutdown> {
+        if self.audit_failed() {
+            Some(Shutdown::AuditLog)
+        } else {
+            self.exited.clone().map(Shutdown::BoxExited)
+        }
+    }
+
     /// Stop and remove the box, write `terminal` as the run's terminal
     /// record, then delete its state directory and acknowledge `box down`.
     /// `None` writes no terminal record unless the egress audit failed. A
@@ -603,13 +607,7 @@ impl Box {
         {
             self.exited = Some(detail.clone());
         }
-        let terminal = if self.audit_failed() {
-            Some(Shutdown::AuditLog.terminal())
-        } else if let Some(detail) = self.exited.clone() {
-            Some(Shutdown::BoxExited(detail).terminal())
-        } else {
-            terminal
-        };
+        let terminal = self.overriding().map(|end| end.terminal()).or(terminal);
         let result = removed
             .and_then(|stopped| workers.map(|()| stopped))
             .and_then(|stopped| {
@@ -881,7 +879,7 @@ async fn start(
     }
     // A new disk holds its `from` once the guest is ready, so it stays
     // even if a later step fails.
-    disk::filled(runtime, &progress.claimed.created).map_err(Stop::Failed)?;
+    disk::filled(&progress.claimed.created).map_err(Stop::Failed)?;
     progress.claimed.created.clear();
     let actual = runtime.finish_start(&plan.name)?;
     Ok((actual, egress_log))
@@ -1361,7 +1359,7 @@ async fn resolve_logins(
     let login_plan = plan.clone();
     startup_work(signals, cancel_start, None, move || {
         login_plan
-            .resolve_login(&login_values, None)
+            .resolve_login(&login_values)
             .map_err(|error| refused(&login_plan, RefusalReason::Login, error))
     })
     .await

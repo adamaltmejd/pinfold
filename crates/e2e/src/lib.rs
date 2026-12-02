@@ -601,11 +601,6 @@ impl Client {
             .unwrap_or_else(|error| panic!("client {}: no line: {error}", self.child.id()))
     }
 
-    /// The client's pid.
-    pub fn id(&self) -> u32 {
-        self.child.id()
-    }
-
     /// In a [`READER`] session: run `line`, and return the lines it printed.
     /// The whole exchange is bounded by the command timeout.
     pub fn ask(&mut self, line: &str) -> Vec<String> {
@@ -1208,6 +1203,17 @@ fn exit_code(status: ExitStatus) -> i32 {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
 }
 
+/// A throwaway random word.
+pub fn random() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    format!(
+        "{:016x}",
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
+    )
+}
+
 /// A box name unique to this suite run and test.
 pub fn box_name(test: &str) -> String {
     format!("e2e-{}-{test}", std::process::id())
@@ -1241,6 +1247,15 @@ impl Request {
 pub struct Fixture {
     port: u16,
     requests: Arc<Mutex<Vec<Request>>>,
+    held: Mutex<Receiver<Held>>,
+}
+
+/// What a [`Fixture::hold`] reports of a request it holds.
+#[derive(Debug, PartialEq)]
+pub enum Held {
+    Arrived,
+    /// Its client closed the connection.
+    Closed,
 }
 
 /// What a [`Fixture`] answers.
@@ -1257,6 +1272,8 @@ enum Answer {
     /// 200 to every request, with a JSON body whose `upload_url` is
     /// [`GITHUB_UPLOAD`] with its URI template, as GitHub's API names it.
     Github,
+    /// No answer: the connection stays open until its client closes it.
+    Hold,
 }
 
 /// The absolute upload URL [`Fixture::github`] returns, without its template.
@@ -1279,18 +1296,38 @@ impl Fixture {
         Fixture::serving(Answer::Github)
     }
 
+    /// Answer nothing: hold each request's connection until its client
+    /// closes it, reporting both through [`Fixture::held`].
+    pub fn hold() -> Fixture {
+        Fixture::serving(Answer::Hold)
+    }
+
     fn serving(answer: Answer) -> Fixture {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind the fixture");
         let port = listener.local_addr().expect("fixture address").port();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&requests);
+        let (events, held) = mpsc::channel();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let (seen, answer) = (Arc::clone(&seen), answer.clone());
-                thread::spawn(move || serve(stream, &seen, &answer));
+                let (seen, answer, events) = (Arc::clone(&seen), answer.clone(), events.clone());
+                thread::spawn(move || serve(stream, &seen, &answer, &events));
             }
         });
-        Fixture { port, requests }
+        Fixture {
+            port,
+            requests,
+            held: Mutex::new(held),
+        }
+    }
+
+    /// The next [`Held`] event; panics after [`COMMAND`] without one.
+    pub fn held(&self) -> Held {
+        self.held
+            .lock()
+            .unwrap()
+            .recv_timeout(COMMAND)
+            .expect("a held request's next event")
     }
 
     /// The `host:port` a route names to reach the fixture.
@@ -1304,7 +1341,12 @@ impl Fixture {
 }
 
 /// Read one Content-Length-framed request, record it and answer it.
-fn serve(stream: TcpStream, seen: &Mutex<Vec<Request>>, answer: &Answer) {
+fn serve(
+    stream: TcpStream,
+    seen: &Mutex<Vec<Request>>,
+    answer: &Answer,
+    held: &mpsc::Sender<Held>,
+) {
     if stream.set_read_timeout(Some(COMMAND)).is_err() {
         return;
     }
@@ -1334,6 +1376,22 @@ fn serve(stream: TcpStream, seen: &Mutex<Vec<Request>>, answer: &Answer) {
     }
     let mut sent = Vec::new();
     let _ = reader.by_ref().take(length).read_to_end(&mut sent);
+    if let Answer::Hold = answer {
+        seen.lock().unwrap().push(Request {
+            method,
+            target,
+            headers,
+        });
+        let _ = held.send(Held::Arrived);
+        // Only EOF is a close. No read timeout: the wait for it is
+        // [`Fixture::held`]'s, which starts when the test asks.
+        if stream.set_read_timeout(None).is_ok()
+            && std::io::copy(&mut reader, &mut std::io::sink()).is_ok()
+        {
+            let _ = held.send(Held::Closed);
+        }
+        return;
+    }
     let (status, body) = match answer {
         Answer::Status(status) => (*status, String::new()),
         Answer::Github => (
@@ -1349,6 +1407,7 @@ fn serve(stream: TcpStream, seen: &Mutex<Vec<Request>>, answer: &Answer) {
             (200, model_reply(&target, reply))
         }
         Answer::Model(..) => (400, String::new()),
+        Answer::Hold => unreachable!("answered above"),
     };
     seen.lock().unwrap().push(Request {
         method,

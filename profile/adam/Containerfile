@@ -45,6 +45,3 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends gh; \
     rm -rf /var/lib/apt/lists/*
-
-# Every built-in recipe ends here, so this link's own installs are stripped too.
-RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +

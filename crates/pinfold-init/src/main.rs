@@ -1,7 +1,4 @@
 #[cfg(target_os = "linux")]
-#[path = "../../pinfold/src/image_limits.rs"]
-mod image_limits;
-#[cfg(target_os = "linux")]
 #[path = "../../pinfold/src/init.rs"]
 mod init;
 

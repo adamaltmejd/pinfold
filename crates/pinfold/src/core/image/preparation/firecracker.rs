@@ -18,7 +18,6 @@ use crate::core::pipe::check_cancel;
 use crate::core::plan::Plan;
 use crate::core::process::CommandGuard;
 use crate::core::process::Listener as UnixListener;
-use crate::core::proxy;
 use crate::core::runtime::firecracker::{jail, vm};
 use crate::core::runtime::sockets::Sockets;
 
@@ -58,13 +57,8 @@ impl Boot {
     }
 }
 
-/// The build phase's proxy endpoint: Firecracker finds its socket in the
-/// claim's vsock directory, so nothing is handed to the VM.
-pub(super) struct Proxy;
-
-pub(super) fn proxy(sockets: &Sockets) -> io::Result<(proxy::Incoming, Proxy)> {
-    Ok((proxy::Incoming::Listener(sockets.bind_proxy()?), Proxy))
-}
+/// The build phase's proxy endpoint is a box's.
+pub(super) use crate::core::runtime::{Proxy, proxy};
 
 /// A running job VMM.
 pub(super) struct Vm {
