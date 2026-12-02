@@ -27,7 +27,7 @@ const BOX_PATH: &str =
 fn a_projects_sessions_share_one_box() {
     // Sabotage (run): in pi/session_snapshot.rs's `differences`, drop the
     // `env.values` comparison. The client holding another value then joins
-    // and `true` exits 0, not 125.
+    // and its `cat` exits 0, not 125.
     // Sabotage (run): in core/crossing.rs's `BoxChild::spawn`, set
     // `project_directory` to None; or in init/session.rs's `status`, drop
     // the SIGKILL sent once the departure deadline passes; or in

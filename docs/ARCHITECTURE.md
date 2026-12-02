@@ -48,7 +48,7 @@ _Avoid_: volume, workspace
 
 **Project disk**: a disk project's writable disk, at `/work`. Its folder
 `/work/<name>`, `<name>` the project name, is the guest project root, the only folder that
-crosses (Git); other folders in `/work` are the box's own.
+crosses (Git).
 _Avoid_: workspace
 
 **Seed**: a profile file copied into a project home only when missing.
@@ -1180,9 +1180,7 @@ identifies it.
     `$VAR` is that provider's API key, or for `anthropic-subscription` a
     `claude setup-token` token, read like an injecting
     route's; or `{ "login": "pi", "provider": "openai-codex" }`, which
-    uses the host's Codex login as a `codex` login route does: helper,
-    in-memory token, JWT checks, refresh window, host-wide lock,
-    `login-busy`, `login lapsed`, deadline and reaping. With a `codex`
+    uses the host's Codex login as a `codex` login route does. With a `codex`
     route in the same box, both share one token and one refresh: the
     helper is asked once at start. A missing or other
     P, `from` with `openai-codex`, or two routes for one pi provider
@@ -1202,8 +1200,7 @@ identifies it.
 
     Remaining headers, including `anthropic-version` and `anthropic-beta`
     unless nominated by `Connection`, pass unchanged. Every path under
-    the origin is forwarded, responses stream as received, and `Upgrade`
-    is dropped. These rules cover only the named authentication channels,
+    the origin is forwarded and responses stream as received. These rules cover only the named authentication channels,
     not arbitrary upstream authentication conventions.
     Pi's autoload extension gives each routed provider a placeholder key
     and its own origin's built-in base URL, which keeps pi's built-in
@@ -1472,8 +1469,7 @@ Built-in images use `debian:trixie-slim`. `default` names uids 501 and 1000
 | `default` | shell, ca-certificates, git, curl, ripgrep, fd-find as `fd`, jq, less, procps, standalone Pi, native Claude, Codex and its code-mode host |
 | `adam` | default tools plus Bun, AnyDoc, Poppler, gh, fff (pi extension) and ponytail |
 
-`profile/<name>/Containerfile` is each built-in's recipe. `adam`'s
-recipe `FROM`s `default`'s stable ref and adds only its own tools.
+`profile/<name>/Containerfile` is each built-in's recipe.
 Infrastructure and tool assets use pinned `ADD --checksum` inputs.
 Only `default`'s recipe resolves and installs agents (Images); the other profiles
 inherit them from its image. A recipe not built on `default` controls
@@ -1549,13 +1545,12 @@ with or without a TTY.
   share/          built into its image at /opt/pinfold/profile
 ```
 
-- `default` and `adam` are built into the binary from `profile/<name>/`,
-  laid out as above; a file's path under `home/` or `share/` is its
-  path in the guest. A user profile with the same name replaces the whole
+- `default` and `adam` are built into the binary from `profile/`; `adam`
+  has `default`'s `home/` files and `operating-context.ts` extension as
+  its own. A user profile with the same name replaces the whole
   built-in; a user `default` is also what every other profile builds on.
 - A profile is complete: its `pinfold.toml`, `home/` and `share/` are its
   own, and nothing of `default`'s or another profile's applies with them.
-  Only the project's configuration lies over a profile's (Configuration).
 - Every profile but `default` builds on `default`. Its Containerfile
   `FROM`s `default`'s stable ref; pinfold does not read the `FROM`, and
   builds `default` beneath it and records it as its base whatever the
@@ -1577,8 +1572,7 @@ with or without a TTY.
   explicit image or, for project commands, a project recipe.
   Without either, core refuses as `profile`, with `image-source-missing`.
 - `home/` needs `$HOME` on a writable disk, with no mount between them and
-  no share where a seed would land, or the start is refused;
-  seeds (Terms) are copied in at each start.
+  no share where a seed (Terms) would land, or the start is refused.
 - Built-ins package pi, Claude and Codex on PATH and each seeds the same
   missing-only home defaults and instructions (`.pi/agent/APPEND_SYSTEM.md`,
   `.claude/CLAUDE.md`, `.codex/AGENTS.md`); instructions are guidance and
@@ -1910,13 +1904,11 @@ its project.
   settings, sessions and caches sit at their default paths in the home disk.
 - **Project mount:** a share appears at the canonical host project path,
   exposes host files directly and creates no project disk or `/work`. A project
-  disk is created empty and is reused across owners; code enters its guest
-  project root only through the box or an explicit push (Git). Other repositories in
+  disk is created empty and is reused across owners. Other repositories in
   `/work` are the box's own clones: no crossing guards them, and they reach
   their remotes through egress like any box process. Export, `disk rm` and `clean --idle`
-  take every folder in `/work`. The project name is fixed for a project disk's
-  life: a renamed or moved project is a new project with new disks, so
-  nothing keyed by the old guest path, an agent's memory included, follows
+  take every folder in `/work`. A renamed or moved project has new disks
+  (Terms), so nothing keyed by the old guest path, an agent's memory included, follows
   it. Git metadata directories and operational discovery errors never
   become non-Git projects. Independent nested repositories retain their own
   project discovery. The project's folders (Configuration)
@@ -2150,8 +2142,8 @@ higher in `/work` is never used. Fetch
 from a box path without a repository refuses as `spec`.
 
 **First start.** A new project disk starts empty, Git project or not.
-A start runs no host Git beyond admission's verification, pushes nothing
-and writes no host Git configuration. Code enters the disk only by an
+A start runs no host Git beyond admission's verification and pushes
+nothing. Code enters the disk only by an
 explicit step: a clone or `git init` in the box, or `git push box
 BRANCH`.
 
@@ -2293,7 +2285,7 @@ variable, without its value. Secrets belong in `from`.
 | `image` | — | — | Local image reference, independent of the profile; project overrides profile |
 | `allow` | `PINFOLD_ALLOW` | `api.anthropic.com`, `platform.claude.com`, `api.openai.com`, `auth.openai.com`, `chatgpt.com`, `openrouter.ai`, `opencode.ai`, `registry.npmjs.org`, `pi.dev` | Hosts the proxy lets through |
 | `build_allow` | — | `[]` | Exact hosts `pinfold build` adds to its build hosts (Image preparation); not box policy |
-| `routes` | `PINFOLD_ROUTES` | `{}` | Proxy routes: `name = "host:port"` for a host service, an injecting route `name = { to = "https://…", headers = { Authorization = { from = "VAR", prefix = "Bearer " } } }`, a pi login route `name = { login = "pi", provider = "openrouter", from = "OPENROUTER_API_KEY" }`, or a github login route `name = { login = "github", from = "op://…" }` (see Egress proxy) |
+| `routes` | `PINFOLD_ROUTES` | `{}` | Proxy routes: `name = "host:port"` for a host service, an injecting route `name = { to = "https://…", headers = { Authorization = { from = "VAR", prefix = "Bearer " } } }`, or a login route such as `name = { login = "pi", provider = "openrouter", from = "OPENROUTER_API_KEY" }` (`pi`, `claude`, `github` or `codex`; see Egress proxy) |
 | `mounts` | — | — | The project mount, then folders (above); project file only |
 | `cpus` | `PINFOLD_CPUS` | 4 | |
 | `memory` | `PINFOLD_MEMORY` | `8G` | |
@@ -2433,7 +2425,7 @@ cut rows.
 | 15 | **Cleanup removes only what pinfold made, and never a live project.** `clean` never removes a live project's state or disks, or host files; `clean --idle` without `--all-projects` removes only the current folder's project; and `clean --dry-run` removes nothing. | A kept project with a live box and no clients, beside an idle project, and an artifact version no pin names. `clean --dry-run` from a state root whose daily pass is due keeps that version. `clean --idle 0s` from the live project's folder keeps the idle project's state and disks. Then `clean --idle 0s --all-projects` keeps the live project's: its state directory is unchanged, its disks remain, and a write still reads back through its box. The idle project's checkout tree and configuration file are unchanged. Control: `clean --idle 0s` from the idle project's own folder removes its state and disks and the unpinned version. |
 | 26 | **Credentials stay on the host.** pinfold adds a route's credential at the proxy, on every request to a routed host, followed URLs included, and never puts it in the box; an upstream that returns it can still hand it back (threat model). A `from` variable's, 1Password reference's or `PINFOLD_ENV_` value reaches the box's environment, never host argv, the runtime's records or a file pinfold writes. | One box with an injecting route and Claude, GitHub and Pi login routes at host fixtures, plus a `from` variable, a 1Password reference (a stand-in `op`) and a `PINFOLD_ENV_` value. A launch whose reference the stand-in refuses exits 125 with none of `op`'s output. The guest sends its own credential fields, in other letter cases and under a `Connection` nomination, through each route, a followed `upload_url` included: each fixture receives only the host's credential, and a credential query gets 403 `login credential query` with no upstream request. No route credential, plain, hex or as the GitHub Basic value, is in the box's environment, any file it can read, its home disk or the egress log. On the host no secret, plain, hex or as that Basic value, is in any file under the state, config or cache roots or in any process argv. A configuration literal is in its own file and no other. Control: the same request without the query succeeds; the `from`, reference and `PINFOLD_ENV_` values arrive in the box's environment; the box search finds a canary on the home disk and `ps` one in the session's argv; the session differing only in the refused reference starts; Claude and Pi each complete a fixture exchange through their generated configuration. |
 | 38 | **Every egress decision is recorded, or the box stops.** Each run has its own egress log and launch record. The launch record is the policy applied at start. | The live egress log is padded to one byte below its 128 MiB cap. The next route request stops the owner with `audit-log` and exit 1, and the log's length is unchanged. Control: in a second run of the same name under another allowlist and memory, an allowed and a refused request each appear once in that run's log, and the first run's log still holds only its own and its launch record is unchanged. Each run's launch record names the allowlist, routes, cpus and memory it applied, and env names without values. |
-| 43 | **The VMM reaches only its own box.** Linux only: macOS has no pinfold jail. Each VMM runs as the user in its own jail and sees only its own box's files. | Two boxes up, one with a detached owner. Each VMM process is the user's, with `CapBnd` 0, in user, mount, PID, network, IPC and UTS namespaces of its own. Through `/proc/PID/root` it sees its own disk and not the other box's; no directory from the home is mounted in it; its jail holds no socket but those in its own vsock socket directory, so no project session or shutdown control socket; every descriptor it holds is in its jail, `/dev/null` or an anonymous kernel object. Control: its own disk is visible. |
+| 43 | **The VMM reaches only its own box.** Linux only: macOS has no pinfold jail. Each VMM runs as the user in its own jail and sees only its own box's files. | Two boxes up, one with a detached owner. Each VMM process is the user's, with `CapBnd` 0, in user, mount, PID, network, IPC and UTS namespaces of its own. Through `/proc/PID/root` it sees its own disk and not the other box's; no directory from the home is mounted in it but its own vsock socket directory; its jail holds no socket but those in its own vsock socket directory, so no project session or shutdown control socket; every descriptor it holds is in its jail, `/dev/null` or an anonymous kernel object. Control: its own disk is visible. |
 | 44 | **Image work stays in its own VM.** A build's RUN steps have no network but the production proxy, which lets out only allowed hosts and audits each decision. | In one build, a RUN step's direct connection to a public address, bypassing the proxy, fails; through the proxy `api.github.com` answers while `example.com` gets a 403, with the denial in the build's egress log. Control: the same build with `--allow example.com` reaches it. |
 | 45 | **Disk export writes only a new destination.** Export copies a stopped disk's files into a new directory, never over an existing one, and follows no box-planted link. | A stopped disk holding a symlink to a host path and an executable file is exported. The link is copied as a link and its target is untouched; the file stays executable. Export to an existing destination, a dangling symlink, is refused `destination-exists` and leaves the link unchanged. Control: export into a new destination succeeds. |
 | 47 | **A project's sessions share one box.** All of a project's sessions use one box under its startup configuration. One session ending does not end another, and a client with different configuration is refused. Only the launch that starts the box runs `op`. | Two simultaneous first launches, each with a stand-in `op` first on PATH that gives the reference's value, share one owner and generation, and that stand-in is asked once; the box has its value. Killing one client ends its command group while the other keeps working, and SIGKILL of a fetch's Git alone ends the box command it hung, even one that ignores TERM. A client whose `from` variable holds another value is refused `config-changed` naming `env.values`, and one whose 1Password reference differs naming `env.names`. Every later client of the project (the same-value join, the two refused ones, and the exit-code and executable-lookup runs) has instead a stand-in `op` that refuses every read first on PATH, and none asks it. After the configuration file's allowlist changes mid-run, the started allowlist still decides. Commands get literal argv, empty arguments and `--help` included; exits 0, 23, 126 and 127 pass through, and a setup failure exits 125. Control: the same `from` value joins. |

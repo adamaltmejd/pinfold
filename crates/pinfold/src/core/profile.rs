@@ -93,8 +93,8 @@ pub(crate) fn write_share(files: &[ShareFile], root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Write embedded files directly, also for `profile new`.
-pub fn write_files(
+/// Write each file under `root`, creating its parents.
+fn write_files(
     files: impl IntoIterator<Item = (impl AsRef<Path>, impl AsRef<[u8]>)>,
     root: &Path,
 ) -> io::Result<()> {
@@ -160,7 +160,7 @@ impl Profile {
         Ok(profile)
     }
 
-    /// The profile named `name` alone, without its base. A user directory
+    /// The profile named `name` alone, without `default`. A user directory
     /// under `~/.config/pinfold/profiles/<name>/` wins whole; only when no
     /// such directory exists does a built-in name fall back to its embedded
     /// copy.
@@ -223,10 +223,10 @@ impl Profile {
     /// The profile whose image this one uses: itself when it has a
     /// Containerfile, else `default` when that has one.
     pub fn recipe(&self) -> Option<&Profile> {
-        if self.containerfile.is_some() {
-            return Some(self);
-        }
-        self.base.as_deref().and_then(Profile::recipe)
+        self.links()
+            .into_iter()
+            .rev()
+            .find(|profile| profile.containerfile.is_some())
     }
 
     /// The stable ref of this profile's own image.

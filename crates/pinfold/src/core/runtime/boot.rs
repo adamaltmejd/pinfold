@@ -12,7 +12,8 @@ use std::sync::atomic::AtomicBool;
 use super::exec_transport::{Cancellable, put};
 use super::vsock::{self, Dial};
 use crate::core::disk::{self, Directory, Fill, Seeding};
-use crate::core::plan::{MountKind, Plan, Values};
+use crate::core::plan::{Env, MountKind, Plan, Values};
+use crate::core::proxy::{NO_PROXY, PROXY_URL};
 use crate::formatting::terminal_text;
 use crate::init::exec_wire::{FAILED, read_frame, write_frame};
 use crate::init::{BOOT, READY};
@@ -239,7 +240,8 @@ impl Boot {
     }
 }
 
-/// The box's environment: the image's `Env`, under the spec's, under the
+/// The box's environment: the image's `Env`, under the spec's (a `from`
+/// entry's value from `values` under the entry's key), under the
 /// always-applied variables. Each share's guest root is appended to the
 /// box's Git configuration as an exact `safe.directory`: its top may show
 /// 0:0 in the guest (Mounts).
@@ -251,11 +253,22 @@ fn env(
     let mut vars: std::collections::BTreeMap<OsString, OsString> = image_env.into_iter().collect();
     vars.entry("PATH".into())
         .or_insert_with(|| DEFAULT_PATH.into());
-    vars.extend(
-        super::guest_vars(plan, values)
-            .into_iter()
-            .map(|(name, value)| (name.into(), value)),
-    );
+    vars.extend(plan.env.iter().filter_map(|(name, value)| {
+        let value = match value {
+            Env::Exact(value) => Some(OsString::from(value)),
+            Env::Secret { .. } => values.get(&value.source()?.ok()?).map(OsString::from),
+        };
+        Some((name.into(), value?))
+    }));
+    // Node's fetch reads the proxy variables only with this set.
+    vars.insert("NODE_USE_ENV_PROXY".into(), "1".into());
+    if plan.egress.is_some() {
+        vars.insert("HTTPS_PROXY".into(), PROXY_URL.into());
+        vars.insert("http_proxy".into(), PROXY_URL.into());
+        for name in ["NO_PROXY", "no_proxy"] {
+            vars.insert(name.into(), NO_PROXY.into());
+        }
+    }
     let shares: Vec<_> = plan
         .mounts
         .iter()

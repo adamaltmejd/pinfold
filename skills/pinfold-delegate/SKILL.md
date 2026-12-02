@@ -13,8 +13,8 @@ only as git branches you fetch and review.
 
 ## Before you start
 
-- Run from the project's main checkout. A git worktree is refused as
-  `worktree`. This workflow needs branches to fetch: initialize Git and
+- Run from the project's main checkout: a disk project refuses a linked
+  worktree. This workflow needs branches to fetch: initialize Git and
   commit before delegating from a folder without a repository.
 - Only committed branches cross, always, and only when you push them. A
   new project disk starts empty. After the first start has created it,

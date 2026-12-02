@@ -7,7 +7,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use crate::core::{now, ownership, rfc3339, write_atomic};
 use crate::dirs;
@@ -355,13 +355,6 @@ fn next_line(reader: &mut impl BufRead) -> io::Result<Option<Line>> {
     }
 }
 
-/// One run directory on disk, for retention.
-struct Stored {
-    path: PathBuf,
-    newest: SystemTime,
-    bytes: u64,
-}
-
 /// The run directories maintenance removes: inactive runs whose newest file
 /// is older than 14 days, then the oldest inactive runs while the inactive
 /// rest exceed 128 MiB. A run is live while its generation owns its name's
@@ -407,19 +400,15 @@ pub fn retired() -> io::Result<Vec<PathBuf>> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             measured => measured?,
         };
-        inactive.push(Stored {
-            path,
-            newest,
-            bytes,
-        });
+        inactive.push((newest, bytes, path));
     }
-    inactive.sort_by_key(|run| run.newest);
-    let mut kept: u64 = inactive.iter().map(|run| run.bytes).sum();
-    for run in inactive {
-        let old = run.newest.elapsed().is_ok_and(|age| age > INACTIVE_AGE);
+    inactive.sort_by_key(|(newest, ..)| *newest);
+    let mut kept: u64 = inactive.iter().map(|(_, bytes, _)| bytes).sum();
+    for (newest, bytes, path) in inactive {
+        let old = newest.elapsed().is_ok_and(|age| age > INACTIVE_AGE);
         if old || kept > INACTIVE_QUOTA {
-            kept -= run.bytes;
-            retired.push(run.path);
+            kept -= bytes;
+            retired.push(path);
         }
     }
     Ok(retired)

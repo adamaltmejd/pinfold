@@ -36,7 +36,7 @@ fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
         TestEnv::new("protected")
     };
     // A user profile on default's image, which each project selects.
-    let profile = env.config_home().join("pinfold/profiles/e2e-base");
+    let profile = env.config_home().join("pinfold/profiles/e2e-profile");
     fs::create_dir_all(&profile).unwrap();
     fs::write(profile.join("pinfold.toml"), "").unwrap();
 
@@ -61,7 +61,7 @@ fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
             let project = Project::new(&env, &name);
             let file = project.config_dir().join("pinfold.toml");
             let saved = fs::read_to_string(&file).unwrap();
-            fs::write(&file, format!("profile = \"e2e-base\"\n{saved}")).unwrap();
+            fs::write(&file, format!("profile = \"e2e-profile\"\n{saved}")).unwrap();
             project
         };
         let protected = match case {
@@ -164,7 +164,7 @@ fn read_only_folder(env: &TestEnv, project: &Project) {
         fs::write(
             &file,
             format!(
-                "profile = \"e2e-base\"\nmounts = [{{ host = \".\", kind = \"{kind}\" }}, {{ host = {:?}, guest = {guest:?} }}]\n",
+                "profile = \"e2e-profile\"\nmounts = [{{ host = \".\", kind = \"{kind}\" }}, {{ host = {:?}, guest = {guest:?} }}]\n",
                 host.to_str().unwrap()
             ),
         )
