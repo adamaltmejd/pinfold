@@ -1444,7 +1444,7 @@ mounts a guest-writable disk (it may read the formatter's output, above), ignore
 and validates sizes, hashes, media, `linux/amd64` (Linux) or `linux/arm64` (macOS) config, expected labels and
 the complete local descriptor graph. Each output frame declares only a size, and for a blob its name; the
 host hashes every byte it receives, checks a blob against its name and
-records its own hash of the index and the raw root. No external
+records its own hash of the raw root. No external
 descriptor URL or unreferenced object is admitted. Exactly one direct runnable manifest is admitted;
 attachments, attestation manifests, nested indexes and unsupported media are
 refused.
