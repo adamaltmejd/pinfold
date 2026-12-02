@@ -1829,18 +1829,18 @@ and its state lives under its own dirs. Each project's state records its
 checkout path and last run.
 
 Automatic, never prompting:
-- After a build: keep the newest two builds per source (a profile, a
+- After a build: keep only the newest build per source (a profile, a
   project or a caller image name), ordered by
   their tags. Remove older builds' tags; an image goes with its last tag,
   and its dangling layers with it. An image a box still uses keeps its
   last tag, and pins only itself; which boxes use an image is read from
   every box claim, a dead owner's included. A caller build
   in the last hour stays, so the ref its `built` line named still comes
-  up; past the hour the newest two rule applies.
+  up; past the hour the newest-build rule applies.
 - At most once a day, at the start of a working command (except the deferred
   cases below, and not `--version`, `--help`, `doctor`, `config`, `profile`, `profile list`, `update`, `apparmor-profile`, `box list`, `box down`, `box inspect`, `box events`, `box prune`, `clean`, `stop`, the private owner entrypoint or `init`): prune leftover sockets no claim names,
   artifact `<name>/<version>` directories no pin names (`init/` aside),
-  builds beyond each source's newest two (the after-build rule, applied
+  builds older than each source's newest (the after-build rule, applied
   even when no build follows), and inactive runs' records (below).
   `box up` runs this pass after admission, before startup preparation; an
   admission refusal runs no pass. Project commands defer it until their
