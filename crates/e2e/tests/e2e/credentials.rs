@@ -649,7 +649,7 @@ fn credentials_stay_on_the_host() {
     // hidden ones included, and /dev/shm. Skipped: /proc, /sys and the rest
     // of /dev, which are the kernel's views, not files; top-level symlinks,
     // whose targets are searched; files box work may not read (No
-    // privilege: the host uid, no capabilities, no setuid files); and
+    // privilege: the host uid, no capabilities, `no_new_privs`); and
     // sockets, which hold no bytes. Any other grep error fails the test.
     let found = ask(&format!(
         "printf pfsecretroutecanary > \"$HOME/e2e-canary\"; set -- /dev/shm; \

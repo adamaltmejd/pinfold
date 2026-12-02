@@ -1474,8 +1474,6 @@ Built-in images use `debian:trixie-slim`. `default` names uids 501 and 1000
 `profile/<name>/Containerfile` is each built-in's recipe. `documents`
 has `base = "default"` and `adam` has `base = "documents"`; each recipe
 adds only its own tools.
-Every built-in recipe ends with the step that strips setuid/setgid bits,
-so each link strips what it added. A user recipe's steps are its own.
 Infrastructure and tool assets use pinned `ADD --checksum` inputs.
 Only `default`'s recipe resolves and installs agents (Images); the profiles
 above it inherit them from its image. A recipe not built on `default` controls
