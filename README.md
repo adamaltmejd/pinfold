@@ -196,8 +196,8 @@ stdout; pinfold diagnostics use stderr.
 Add `--json` to `config`, `doctor` and `disk` for structured output. Use
 `pinfold doctor --artifacts --json` for artifact pins.
 
-`pinfold build` and `pinfold build --profile NAME` update the agents: each
-build re-resolves stable releases and reinstalls changed ones, or all with
+With the built-in recipes, `pinfold build` and `pinfold build --profile NAME`
+update the agents: each build re-resolves stable releases and reinstalls changed ones, or all with
 `--no-cache`. Launch never installs agents.
 
 Every built-in image includes standalone Pi, native Claude and Codex with
@@ -364,7 +364,8 @@ disk; shares use host files directly. To start fresh:
 
 `pinfold clean [--dry-run] [--idle AGE [--all-projects]]` reclaims disk
 space: it runs the automatic maintenance now, and removes the unused build
-cache and the images of profiles and projects that no longer exist.
+cache, the images of profiles whose directory is gone and the images of
+projects with no state (a project built but never run has none).
 `--dry-run` shows what it would remove. `--idle AGE` also removes the
 state and disks of the current folder's project if it has not run for that
 long and has no live box; `--all-projects` widens that to every such

@@ -1369,7 +1369,8 @@ role, except as the formatter's rules below state. A builder exclusively owns on
 a 24 GiB disk that also holds the build's OCI export. When the builder
 starts, BuildKit's garbage collection trims the cache to 8 GiB.
 A build that ends abnormally leaves its claim (Lifecycle): the next build
-on that cache root is refused `builder-in-use` until it is retired. A converter gets a
+on that cache root is refused `builder-in-use` until `clean` or `box
+prune` retires it. A converter gets a
 fresh work disk and never attaches that cache. A job stops and reaps its VMM
 before releasing ownership. On macOS, where the VM process is not the
 owner's child, the owner stops the VM through VZ once it has the job's
@@ -1382,8 +1383,7 @@ macOS sends its terminal frame only after a successful sync and unmount
 of every writable disk, then waits for the owner to stop the VM rather
 than exiting. Unclean work discards the derivable cache, and
 completed images survive its removal. A failed recipe keeps the cache only
-after clean teardown, sync and VMM reaping. Preparation stderr retains only
-its latest 64 KiB in memory and is escaped when reported.
+after clean teardown, sync and VMM reaping.
 
 Daemon and RUN use the production proxy and audit. The initial build hosts are
 `registry-1.docker.io`, `auth.docker.io`, `production.cloudfront.docker.com`,
@@ -1629,7 +1629,8 @@ in the generation's state directory.
   `disk-in-use`, naming the bad record. Starts using only new disks and
   measurement continue.
   A preparation error, the macOS formatter's included, is cleaned up as a
-  failed `up` is (Process interface).
+  failed `up` is (Process interface). Preparation stderr retains only its
+  latest 64 KiB in memory and is escaped when reported.
 - **Clean:** a writable attachment records the disk unclean. A stop
   pinfold requests of a running box (step 7) records each disk clean once
   init's unmount reply reports success, not failure, and the VM's exit is
