@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::core::process::Listener as UnixListener;
 
 use super::super::boot::{self, Boot, Drives, memory_mib};
-use super::super::vsock;
+use super::super::vsock::{self, Dial};
 use super::jail;
 use crate::core::artifacts;
 use crate::core::disk::{Directory, Fill, Seeding};
@@ -22,6 +22,7 @@ use crate::core::plan::{Plan, Values};
 use crate::core::proxy;
 use crate::core::runtime::sockets::Sockets;
 use crate::core::runtime::{Stopped, TMP_BYTES, TMP_MKFS_OPTIONS, tmp_image};
+use crate::init::CONTROL_PORT;
 
 /// Exactly these: no secret ever reaches a kernel command line.
 const BOOT_ARGS: &str = "console=ttyS0 reboot=k panic=1 pci=off init=/pinfold -- init boot";
@@ -182,6 +183,7 @@ pub struct Vm {
     boot: Option<(UnixListener, Boot)>,
     handshake: Option<tokio::task::JoinHandle<io::Result<()>>>,
     boot_cancel: Arc<AtomicBool>,
+    clock: Option<vsock::Clock>,
 }
 
 impl Vm {
@@ -251,11 +253,13 @@ impl Vm {
             sockets,
             handshake: None,
             boot_cancel: Arc::default(),
+            clock: None,
         })
     }
 
     /// Answer the guest's boot: BOOT, the fills' streams, then READY or
-    /// FAILED; then the box's environment over the exec port.
+    /// FAILED; then the box's environment over the exec port. Then the
+    /// owner's clock starts (Time).
     pub async fn ready(&mut self) -> Result<(), String> {
         let (listener, boot) = self.boot.take().ok_or("the box already booted")?;
         let accepted = tokio::select! {
@@ -283,7 +287,15 @@ impl Vm {
             },
         };
         self.handshake.take();
-        result
+        result?;
+        let sockets = self.sockets.clone();
+        let clock = vsock::Clock::start(move |deadline| {
+            let stream = sockets.dial(CONTROL_PORT, deadline, None, "box clock")?;
+            vsock::set_time(&stream, deadline)
+        })
+        .map_err(|error| format!("box clock: {error}"))?;
+        self.clock = Some(clock);
+        Ok(())
     }
 
     pub fn exited(&mut self) -> io::Result<bool> {
@@ -316,6 +328,9 @@ impl Vm {
     /// Unmount the box's disks through PID 1, then end the VMM.
     pub async fn down(&mut self) -> io::Result<Stopped> {
         let worker = self.cancel_boot().await;
+        if let Some(clock) = self.clock.take() {
+            clock.stop().await;
+        }
         // A failed check takes the full path: unmount, then kill.
         let clean = !matches!(self.vmm.exited(), Ok(true)) && {
             let sockets = self.sockets.clone();

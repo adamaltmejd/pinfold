@@ -5,7 +5,8 @@
 //! the exec service as the box user with every capability set empty, in
 //! the root-owned work cgroup. Preparation populates fresh disks as that
 //! user before attaching generated configuration. PID 1 then keeps only
-//! `CAP_SYS_ADMIN`, reaps and answers the unmount at `down`. The exec service
+//! `CAP_SYS_ADMIN` and `CAP_SYS_TIME`, reaps, sets the clock and answers
+//! the unmount at `down`. The exec service
 //! copies missing profile seeds from the boot connection and relays
 //! `127.0.0.1:3128` to the host's port 3128 when the
 //! box has a proxy, reports ready, and serves exec and stat. PID 1 reads no byte past BOOT.
@@ -38,7 +39,10 @@
 //!   kills, each a present u8 and a u64.
 //! - Control (host dials guest [`CONTROL_PORT`], PID 1): UNMOUNT kills the
 //!   work cgroup, syncs and trims each writable attachment and unmounts
-//!   every attachment, answered CLEAN or FAILED (text). HEARTBEAT, a macOS
+//!   every attachment, answered CLEAN or FAILED (text). TIME (u64
+//!   nanoseconds since the epoch) steps the guest's wall clock to it when
+//!   they differ by more than [`CLOCK_SLACK`], answered CLEAN or FAILED
+//!   (text). HEARTBEAT, a macOS
 //!   box's memory stream, is answered HEARTBEAT; PID 1 then sends HEARTBEAT
 //!   each second with [`memory_sample`]'s numbers, and reads and discards
 //!   the owner's heartbeats until the connection ends.
@@ -68,7 +72,7 @@ use nix::unistd::{ForkResult, Gid, Uid};
 
 pub use super::{
     BOOT, BOOT_PORT, CLEAN, CONTROL_PORT, ENV_SET, EXEC_PORT, HEARTBEAT, PROXY_PORT, READY, STAT,
-    UNMOUNT,
+    TIME, UNMOUNT,
 };
 const HOST_CID: u32 = libc::VMADDR_CID_HOST;
 /// The work cgroup's pids cap.
@@ -94,7 +98,7 @@ pub fn boot() -> ! {
         Err(error) => fail(&mut host, &error),
     };
     // The service reports ready only once this pipe closes, after PID 1
-    // has dropped to CAP_SYS_ADMIN.
+    // has dropped to its two capabilities.
     let (dropped, dropping) = io::pipe().unwrap_or_else(|error| fail(&mut host, &error));
     // Safety: PID 1 has started no thread, so the child is a whole copy.
     let service = match unsafe { nix::unistd::fork() } {
@@ -106,10 +110,11 @@ pub fn boot() -> ! {
         Err(error) => fail(&mut host, &io::Error::from(error)),
     };
     drop((host, dropped));
-    if let Err(error) = drop_bounding(1_u64 << CAP_SYS_ADMIN)
-        .and_then(|()| set_capabilities(1_u64 << CAP_SYS_ADMIN))
-    {
-        die(&format!("keep only CAP_SYS_ADMIN: {error}"))
+    let kept = 1_u64 << CAP_SYS_ADMIN | 1_u64 << CAP_SYS_TIME;
+    if let Err(error) = drop_bounding(kept).and_then(|()| set_capabilities(kept)) {
+        die(&format!(
+            "keep only CAP_SYS_ADMIN and CAP_SYS_TIME: {error}"
+        ))
     }
     drop(dropping);
     // With SIGCHLD ignored the kernel reaps every exited child, orphans
@@ -792,6 +797,7 @@ fn loopback_up() -> io::Result<()> {
 }
 
 const CAP_SYS_ADMIN: u32 = 21;
+const CAP_SYS_TIME: u32 = 25;
 /// An image job's capability bound (Image preparation).
 const IMAGE_JOB_CAPABILITIES: u64 = 0xa82425fb;
 
@@ -892,7 +898,11 @@ pub(crate) fn pidfd_open(pid: i32) -> io::Result<OwnedFd> {
 /// How often PID 1 samples a macOS box's memory for its owner (Memory).
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
-/// PID 1 after boot: answer UNMOUNT, hold the memory stream, and end the
+/// How far the guest's wall clock may stray from the host's before TIME
+/// steps it (Time).
+const CLOCK_SLACK: Duration = Duration::from_secs(1);
+
+/// PID 1 after boot: answer UNMOUNT and TIME, hold the memory stream, and end the
 /// VM if the exec service ends before an unmount.
 fn serve_control(
     request: &Request,
@@ -978,6 +988,7 @@ fn serve_control(
                 }
                 continue;
             }
+            Ok((TIME, payload)) => set_clock(&payload).map_err(|error| error.to_string()),
             Ok((UNMOUNT, _)) => unmounted
                 .get_or_insert_with(|| {
                     unmount(request, std::mem::take(&mut trims)).map_err(|error| error.to_string())
@@ -991,6 +1002,29 @@ fn serve_control(
             Err(detail) => write_frame(&mut connection, FAILED, detail.as_bytes()),
         };
     }
+}
+
+/// Step the guest's wall clock to the host's, nanoseconds since the epoch,
+/// when they differ by more than [`CLOCK_SLACK`] (Time).
+fn set_clock(payload: &[u8]) -> io::Result<()> {
+    let mut fields = Fields(payload);
+    let host = u64::from_be_bytes(fields.take(8)?.try_into().unwrap());
+    fields.end()?;
+    let guest = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    if u128::from(host).abs_diff(guest) <= CLOCK_SLACK.as_nanos() {
+        return Ok(());
+    }
+    let time = libc::timespec {
+        tv_sec: (host / 1_000_000_000) as _,
+        tv_nsec: (host % 1_000_000_000) as _,
+    };
+    // Safety: clock_settime reads the timespec.
+    if unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &time) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// End box work, so nothing keeps a disk busy, then sync each writable
@@ -1114,7 +1148,7 @@ fn exec_service(request: &Request, host: UnixStream, mut dropped: io::PipeReader
     {
         fail(&mut host, &error)
     }
-    // EOF once PID 1 holds only CAP_SYS_ADMIN, or has died.
+    // EOF once PID 1 holds only its two capabilities, or has died.
     let _ = dropped.read(&mut [0]);
     drop(dropped);
     if let Err(error) = write_frame(&mut host, READY, &[]) {

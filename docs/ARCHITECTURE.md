@@ -771,9 +771,10 @@ run ...` (or `events`); it may never have existed or have been removed
   value, fails startup. It forks the
   exec service as the host uid with every capability set empty, in a
   root-owned work cgroup that holds the pids cap and that box work cannot
-  leave, and keeps only `CAP_SYS_ADMIN` itself. PID 1 then only reaps,
-  answers Lifecycle step 7's unmount and, on macOS, holds the memory
-  stream; it handles no workload bytes. All
+  leave, and keeps only `CAP_SYS_ADMIN` and `CAP_SYS_TIME` itself. PID 1
+  then only reaps, answers Lifecycle step 7's unmount, sets the clock
+  (Time) and, on macOS, holds the memory stream; it handles no workload
+  bytes. All
   agent boxes disable nested user namespaces; workloads requiring them are
   unsupported.
 - PID 1 never powers the VM off. On macOS, after init answers the
@@ -823,6 +824,20 @@ Builder, converter and formatter VMs carry none.
   spell once that PSI falls. Page cache alone triggers no shrink until the
   first full deflate; after it, the next pressure spell shrinks the
   guest back toward its use.
+
+### Time
+
+A box's wall clock follows the host's. From ready, the box owner sends
+the host's wall clock to PID 1, each time in a new connection to PID 1's
+port (Transport) with a 5 s deadline, and again 60 s after each send
+ends. PID 1 steps the guest's `CLOCK_REALTIME` to it when the two differ
+by more than 1 s. So while PID 1 answers, within 70 s of any host clock
+change (a send, the wait, the next send's connection), a host sleep
+included (a VZ guest's clock stops while the Mac sleeps), the guest's
+clock is within 1 s of the host's, plus the request's latency. The owner
+stops sending before the unmount, so no stamp reaches PID 1 late. No
+guest process uses the network for time, and the egress rules are
+unchanged.
 
 ### VMM jail
 
@@ -929,15 +944,16 @@ a host kernel bug.
 
 - **Firecracker:** the socket is the VM's vsock path for host port 3128,
   mode 0600 in a 0700 dir; a guest connection to CID 2 port 3128 reaches
-  it. Exec and the unmount request run over the VM's own vsock socket,
-  in the same directory. A guest restart ends the VMM; one that ends
-  before a successful unmount reply ends the box as `exited`, detail its
-  exit status.
+  it. Exec, the clock requests (Time) and the unmount request run over
+  the VM's own vsock socket, in the same directory. A guest restart ends
+  the VMM; one that ends before a successful unmount reply ends the box
+  as `exited`, detail its exit status.
 - **VZ:** the proxy listens on the VM's vsock device for host port 3128,
   inside the pinfold process; no host socket file exists for it. Exec,
-  the memory stream (Memory) and the unmount request are connections the
-  owner opens to guest listeners. The owner opens the memory stream
-  before `ready`, and a start without it fails; it then holds the stream
+  the memory stream (Memory), the clock requests (Time) and the unmount
+  request are connections the owner opens to guest listeners. The owner
+  opens the memory stream before `ready`, and a start without it fails;
+  it then holds the stream
   for the VM's life and writes a heartbeat on it at least every 100 ms,
   without blocking; init reads and discards each heartbeat. A guest
   restart raises no VZ callback; the stream ends at the next heartbeat. The
@@ -2420,7 +2436,7 @@ cut rows.
 |---|---|---|
 | 1 | **No network but loopback.** The box has no interface but loopback. Its only way out is its own proxy; without `egress` it has none. | In a box with a route, only `lo` exists and the documentation address `192.0.2.1` is unreachable. A box without `egress` connects to the proxy's port and is refused. Vsock connections to CID 2 on every port from 1 to 4096 are reset at once, not timed out: all of them in the box without `egress`, all but 3128 in the box with a route. Control: the same image with a route reaches the host fixture through the proxy; in that box, CID 2 port 3128 reaches the proxy. |
 | 2 | **Only allowlisted hosts get through.** The proxy lets out only allowlisted names, never an IP literal or a name resolving to a refused address (Egress proxy). A route reaches exactly its one host service, and its log line names the method, the path without its query and the upstream status. The proxy answers `Expect: 100-continue` itself and refuses any other expectation. A refusal's response names the reason its log line records. | `localhost` and the host's own address are put on the allowlist and requested; each gets a 403, logged `loopback` and `ip literal`. A CONNECT to an allowlisted name whose ClientHello SNI names another host is accepted, then refused and logged `sni mismatch`. `example.com` gets a 403 logged `not allowlisted`, over CONNECT and plain HTTP. For each of these 403s, the `Proxy-Status` `details` curl shows in the box equals the logged reason. Control: in the same box, `api.github.com` answers, and a route reaches the host fixture with the Host header rewritten; its log line names the method, the path without its query and the upstream status. A POST to the route with `Expect: 100-continue`, from a curl that waits longer for `100 Continue` than its own bound, reaches a second host fixture that answers 200 only to the body the box sent, and that fixture receives no `Expect`; one with another expectation gets 417 logged `expectation unsupported`, whose `Proxy-Status` `details` equals that reason, and reaches no fixture. |
-| 5 | **Nothing can gain privileges.** Box work runs as the host uid with no capabilities and cannot regain privileges, in a VM with its own kernel. | In a box on the built-in `default` image, a grandchild of an exec'd command (fork then exec) has the host uid, every capability set empty and `NoNewPrivs` 1, and its `unshare -U` fails with `ENOSPC`. The box's root is not writable, and its `/tmp` is. PID 1 keeps only `CAP_SYS_ADMIN` and has `NoNewPrivs` 1 in `/proc/1/status`, read through `box exec`, and the exec service is the host uid with every capability set empty. Control: a plain child runs in the same box, and the grandchild's `unshare(0)` succeeds. Two boxes report different `/proc/sys/kernel/random/boot_id` values, and on Linux each differs from the host's, so each box boots its own kernel. |
+| 5 | **Nothing can gain privileges.** Box work runs as the host uid with no capabilities and cannot regain privileges, in a VM with its own kernel. | In a box on the built-in `default` image, a grandchild of an exec'd command (fork then exec) has the host uid, every capability set empty and `NoNewPrivs` 1, and its `unshare -U` fails with `ENOSPC`. The box's root is not writable, and its `/tmp` is. PID 1 keeps only `CAP_SYS_ADMIN` and `CAP_SYS_TIME` and has `NoNewPrivs` 1 in `/proc/1/status`, read through `box exec`, and the exec service is the host uid with every capability set empty. Control: a plain child runs in the same box, and the grandchild's `unshare(0)` succeeds. Two boxes report different `/proc/sys/kernel/random/boot_id` values, and on Linux each differs from the host's, so each box boots its own kernel. |
 | 8 | **Losing the owner fails closed.** If the owner dies, the box loses its way out, and on Linux its VM ends with it. Its claim stays unclean, refusing its name, until a prune retires it once the VM is gone. | A request through the box's route reaches a host fixture that holds it open. SIGKILL of `box up` closes that connection; another state root sees the owner dead and the box `unclean`, a restart of the name is refused `name-in-use`, `box prune` retires the claim, and the name is reusable. SIGKILL of a detached project owner while a session runs makes the client exit 125; on Linux no host process is left below the owner, the VMM included. Control: before the kill, another state root lists the owner alive. |
 | 10 | **Disk-project branches and tags cross only through the Git remote.** A fetch writes box branches only under `refs/remotes/box/*` and adds only new tags; it never moves or deletes the host's own branches or tags, except as the threat model lists. A push lands only in the box's `refs/remotes/host/*` and its tags. Crossing carries no hook or configuration. | (a) A box that writes its own listing names a branch at a host-only commit. `git fetch box` fails naming that branch, no ref under `refs/remotes/box/` changes, and `.git/objects` is unchanged. So does a bundle whose pack also carries an unreachable tag of a tag of a missing commit, failing naming that commit; and, with the host a partial clone of a local promisor, a listing that names the branch at a commit only the promisor holds and a bundle naming it as a prerequisite. (b) Separately, a valid listing carries a tag named like a host tag at another object. After `git fetch --force --tags --prune --prune-tags box`, every host tag and branch is where it was. The box then commits hooks under every client-side name, `core.hooksPath`, `.husky/` and `.githooks/`; the host fetches, merges and checks out twice, and nothing planted runs. With `push.followTags`, `git push box main` lands main only in the box's `refs/remotes/host/main` and its annotated tags as box tags, and changes no box working-tree file; after it and after a repeat, the host's `refs/remotes/box/main` is the box's own main. A fresh start leaves the guest project root `/work/<name>` empty and the host's `.git/config` byte-identical; the first push creates the box repository. Control: a host hook runs, and a legitimate branch and new tag land under `refs/remotes/box/*` and `refs/tags/*`. |
 | 11 | **Disks persist and attach exclusively.** A disk outlives its box. One box at a time writes it, and a disk left unclean is not read until a writable run recovers it. Free extents of at least 1 MiB inside a disk are returned to the host by the next stop. | Two writable `up`s race for one new disk: exactly one runs, and the other is refused `disk-in-use`. After the writer's owner is SIGKILLed, a read-only attachment is refused `disk-in-use` while the dead box's claim stands; once `box prune` retires it, the same attachment is refused `disk-unclean` until a writable run ends. `disk rm` of an attached disk is refused `disk-in-use`. The writable run that recovers the disk writes a 256 MiB file, deletes it and makes the disk's root mode 0700; the image's allocated bytes on the host are still at least 240 MiB above the start, and after the stop at least 240 MiB below that. Control: a file one box writes is read by the next box that attaches the disk and, after that trim, by the read-only box; the image grew by at least 240 MiB when the file was written. |
