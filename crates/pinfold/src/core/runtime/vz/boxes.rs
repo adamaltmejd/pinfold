@@ -198,7 +198,7 @@ fn on_apfs(path: &Path) -> io::Result<bool> {
 /// A box's proxy endpoint: VZ's listener for port 3128 hands each
 /// connection to the proxy through it.
 #[derive(Clone)]
-pub struct Proxy(proxy::Handoff);
+pub struct Proxy(pub(crate) proxy::Handoff);
 
 pub fn proxy(_sockets: &Sockets) -> io::Result<(proxy::Incoming, Proxy)> {
     let (incoming, handoff) = proxy::handoff();

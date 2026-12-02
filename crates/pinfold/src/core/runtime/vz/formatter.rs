@@ -183,7 +183,10 @@ fn run(
                 && payload.is_empty()
                 && let Some(tree) = input.take()
             {
-                let connection = vm.connect(CONTROL_PORT, || check(deadline, cancel))?;
+                let (connection, held) =
+                    vm.connector().connect(CONTROL_PORT, || check(deadline, cancel))?;
+                // VZ holds the connection for the VM's life.
+                held.keep();
                 connection.set_nonblocking(true)?;
                 // Each write waits for room until the deadline, so a slow
                 // guest cannot hold a large file's transfer past it.

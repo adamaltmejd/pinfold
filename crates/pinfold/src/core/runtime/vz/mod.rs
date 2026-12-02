@@ -342,19 +342,6 @@ impl Vm {
         &self.events
     }
 
-    /// Connect to the guest's listener on `port`, while `check`, the
-    /// caller's deadline and cancellation, passes. VZ holds the connection
-    /// for the VM's life.
-    pub(crate) fn connect(
-        &self,
-        port: u32,
-        check: impl Fn() -> io::Result<()>,
-    ) -> io::Result<UnixStream> {
-        let (stream, held) = self.connector.connect(port, check)?;
-        held.keep();
-        Ok(stream)
-    }
-
     pub(crate) fn connector(&self) -> Connector {
         self.connector.clone()
     }
