@@ -175,17 +175,18 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
     };
     // Refuse before READY switches the receiver to the image stream.
     let mut total = 0_u64;
-    for (_, path) in &files {
-        let metadata = fs::symlink_metadata(path)?;
+    let mut sized = Vec::with_capacity(files.len());
+    for (kind, path) in files {
+        let metadata = fs::symlink_metadata(&path)?;
         total = total
             .checked_add(metadata.len())
             .filter(|size| metadata.is_file() && *size <= limit)
             .ok_or_else(|| io::Error::other("resource: image output file"))?;
+        sized.push((kind, path, metadata.len()));
     }
     write_frame(host, READY, &[])?;
-    let mut remaining = limit;
-    for (kind, path) in files {
-        send(host, kind, &path, &mut remaining)?;
+    for (kind, path, size) in sized {
+        send(host, kind, &path, size)?;
     }
     if job.phase == Phase::Build {
         fs::remove_dir_all(output)?;
@@ -657,14 +658,9 @@ fn tree_blocks(path: &Path, seen: &mut BTreeSet<(u64, u64)>) -> io::Result<(u64,
     Ok((blocks, entries))
 }
 
-/// Sends `path` as one frame: its size, and for a blob its name. The host
-/// hashes what it receives, so the guest does not.
-fn send(host: &mut UnixStream, kind: u8, path: &Path, remaining: &mut u64) -> io::Result<()> {
-    let metadata = fs::symlink_metadata(path)?;
-    let size = metadata.len();
-    if !metadata.is_file() || size > *remaining {
-        return Err(io::Error::other("resource: image output file"));
-    }
+/// Sends `path` as one frame: its `size`, checked before READY, and for a
+/// blob its name. The host hashes what it receives, so the guest does not.
+fn send(host: &mut UnixStream, kind: u8, path: &Path, size: u64) -> io::Result<()> {
     let header = if kind == b'B' {
         let name = path.file_name().and_then(|name| name.to_str());
         let name = name.ok_or_else(|| io::Error::other("image output name"))?;
@@ -678,6 +674,5 @@ fn send(host: &mut UnixStream, kind: u8, path: &Path, remaining: &mut u64) -> io
     if sent != size {
         return Err(io::Error::other("image output changed"));
     }
-    *remaining -= size;
     Ok(())
 }

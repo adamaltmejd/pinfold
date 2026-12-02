@@ -20,8 +20,8 @@ use nix::sys::stat::{Mode, fstatat, mkdirat};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, UnlinkatFlags, unlinkat};
 
-/// A generation directory's sockets, and those in its `v` directory.
-const SOCKETS: [&str; 1] = ["c.sock"];
+/// A generation directory's socket, and those in its `v` directory.
+const SOCKET: &str = "c.sock";
 const VSOCKETS: [&str; 3] = ["v.sock", "v.sock_1000", "v.sock_3128"];
 /// A generation directory's entries.
 const ENTRIES: &[&[u8]] = &[b"generation", b"c.sock", b"v"];
@@ -230,21 +230,15 @@ impl Sockets {
         check_generation(&self.directory, &self.generation)?;
         check_entries(&self.directory, ENTRIES)?;
         check_entries(&self.vsock, &VSOCKETS.map(str::as_bytes))?;
-        for (directory, leaves) in [
-            (&self.directory, &SOCKETS[..]),
-            (&self.vsock, &VSOCKETS[..]),
-        ] {
-            for leaf in leaves {
-                check_socket(directory, OsStr::new(leaf), true, true)?;
-            }
+        check_socket(&self.directory, OsStr::new(SOCKET), true, true)?;
+        for leaf in VSOCKETS {
+            check_socket(&self.vsock, OsStr::new(leaf), true, true)?;
         }
         Ok(())
     }
 
     fn check_lengths(&self) -> io::Result<()> {
-        for leaf in SOCKETS {
-            check_length(&self.path.join(leaf))?;
-        }
+        check_length(&self.path.join(SOCKET))?;
         for leaf in VSOCKETS {
             check_length(&self.path.join("v").join(leaf))?;
         }
@@ -497,9 +491,7 @@ fn recoverable(
         _ => return Err(failure("socket generation is unverifiable")),
     }
     check_entries(&directory, ENTRIES)?;
-    for socket in SOCKETS {
-        check_socket(&directory, OsStr::new(socket), true, false)?;
-    }
+    check_socket(&directory, OsStr::new(SOCKET), true, false)?;
     if let Some(vsock) = recovery_vsock(&directory)? {
         check_entries(&vsock, &VSOCKETS.map(str::as_bytes))?;
         for socket in VSOCKETS {
@@ -530,9 +522,7 @@ fn remove_directory(host: &File, leaf: &OsStr, generation: &str) -> io::Result<(
         }
         unlink_at(&directory, OsStr::new("v"), UnlinkatFlags::RemoveDir)?;
     }
-    for socket in SOCKETS {
-        unlink_at(&directory, OsStr::new(socket), UnlinkatFlags::NoRemoveDir)?;
-    }
+    unlink_at(&directory, OsStr::new(SOCKET), UnlinkatFlags::NoRemoveDir)?;
     unlink_at(
         &directory,
         OsStr::new("generation"),
@@ -723,16 +713,7 @@ fn socket_at_until(
     if connect {
         syscall(unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) })?;
     }
-    #[cfg(target_os = "linux")]
-    let (read, write) = nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC)?;
-    #[cfg(target_os = "macos")]
-    let (read, write) = {
-        let pipes = nix::unistd::pipe()?;
-        for pipe in [&pipes.0, &pipes.1] {
-            syscall(unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) })?;
-        }
-        pipes
-    };
+    let (mut reader, write) = io::pipe()?;
     crate::core::process::prepare_fork()?;
     let pid = syscall(unsafe { libc::fork() })?;
     if pid == 0 {
@@ -786,7 +767,6 @@ fn socket_at_until(
     drop(fork_guard);
     drop(write);
     let mut report = [0u8; 8];
-    let mut reader = File::from(read);
     let received: io::Result<()> = (|| {
         crate::core::pipe::nonblocking(&reader, "socket helper")?;
         let mut filled = 0;

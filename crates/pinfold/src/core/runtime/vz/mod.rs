@@ -130,7 +130,6 @@ struct Machine {
     vm: Retained<VZVirtualMachine>,
     device: Retained<VZVirtioSocketDevice>,
     _listener: Retained<VZVirtioSocketListener>,
-    _boot: Retained<BootListener>,
     _proxy: Option<(Retained<VZVirtioSocketListener>, Retained<ProxyListener>)>,
     _delegate: Retained<Delegate>,
     /// The connections the owner opened, each until its [`Held`] drops.
@@ -187,27 +186,6 @@ unsafe impl Send for OnQueue {}
 
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "PinfoldVzBootListener"]
-    #[ivars = Sender<Event>]
-    struct BootListener;
-
-    unsafe impl NSObjectProtocol for BootListener {}
-
-    unsafe impl VZVirtioSocketListenerDelegate for BootListener {
-        #[unsafe(method(listener:shouldAcceptNewConnection:fromSocketDevice:))]
-        fn should_accept(
-            &self,
-            _listener: &VZVirtioSocketListener,
-            connection: &VZVirtioSocketConnection,
-            _device: &VZVirtioSocketDevice,
-        ) -> bool {
-            adopt(connection).is_some_and(|stream| self.ivars().send(Event::Boot(stream)).is_ok())
-        }
-    }
-);
-
-define_class!(
-    #[unsafe(super(NSObject))]
     #[name = "PinfoldVzProxyListener"]
     #[ivars = Handoff]
     struct ProxyListener;
@@ -245,6 +223,18 @@ define_class!(
 
     unsafe impl NSObjectProtocol for Delegate {}
 
+    unsafe impl VZVirtioSocketListenerDelegate for Delegate {
+        #[unsafe(method(listener:shouldAcceptNewConnection:fromSocketDevice:))]
+        fn should_accept(
+            &self,
+            _listener: &VZVirtioSocketListener,
+            connection: &VZVirtioSocketConnection,
+            _device: &VZVirtioSocketDevice,
+        ) -> bool {
+            adopt(connection).is_some_and(|stream| self.ivars().send(Event::Boot(stream)).is_ok())
+        }
+    }
+
     unsafe impl VZVirtualMachineDelegate for Delegate {
         #[unsafe(method(guestDidStopVirtualMachine:))]
         fn guest_did_stop(&self, _vm: &VZVirtualMachine) {
@@ -257,14 +247,6 @@ define_class!(
         }
     }
 );
-
-impl BootListener {
-    fn new(sender: Sender<Event>) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(sender);
-        // SAFETY: NSObject's init on a fresh allocation.
-        unsafe { msg_send![super(this), init] }
-    }
-}
 
 impl ProxyListener {
     fn new(handoff: Handoff) -> Retained<Self> {
@@ -280,6 +262,21 @@ impl Delegate {
         // SAFETY: NSObject's init on a fresh allocation.
         unsafe { msg_send![super(this), init] }
     }
+}
+
+/// A VZ completion handler that sends its error-or-null as `event`.
+fn completion(
+    sender: Sender<Event>,
+    event: fn(Result<(), String>) -> Event,
+) -> RcBlock<dyn Fn(*mut NSError)> {
+    RcBlock::new(move |error: *mut NSError| {
+        // SAFETY: VZ passes a valid error or null.
+        let result = match unsafe { error.as_ref() } {
+            None => Ok(()),
+            Some(error) => Err(described(error)),
+        };
+        let _ = sender.send(event(result));
+    })
 }
 
 fn described(error: &NSError) -> String {
@@ -397,16 +394,7 @@ impl Vm {
                         "the VM stopped before its stop was requested".into(),
                     )));
                 } else if vm.canStop() {
-                    let done = sender.clone();
-                    let block = RcBlock::new(move |error: *mut NSError| {
-                        // SAFETY: VZ passes a valid error or null.
-                        let result = match error.as_ref() {
-                            None => Ok(()),
-                            Some(error) => Err(described(error)),
-                        };
-                        let _ = done.send(Event::StopDone(result));
-                    });
-                    vm.stopWithCompletionHandler(&block);
+                    vm.stopWithCompletionHandler(&completion(sender.clone(), Event::StopDone));
                 } else {
                     let _ = sender.send(Event::StopDone(Err(format!(
                         "VZ cannot stop a VM in state {}",
@@ -664,9 +652,8 @@ fn build(
         vm.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         let device: Retained<VZVirtioSocketDevice> =
             Retained::cast_unchecked(vm.socketDevices().objectAtIndex(0));
-        let boot_listener = BootListener::new(sender.clone());
         let listener = VZVirtioSocketListener::new();
-        listener.setDelegate(Some(ProtocolObject::from_ref(&*boot_listener)));
+        listener.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         device.setSocketListener_forPort(&listener, BOOT_PORT);
         let proxy = config.proxy.map(|handoff| {
             let proxy = ProxyListener::new(handoff.clone());
@@ -676,20 +663,11 @@ fn build(
             (listener, proxy)
         });
 
-        let block = RcBlock::new(move |error: *mut NSError| {
-            // SAFETY: VZ passes a valid error or null.
-            let result = match error.as_ref() {
-                None => Ok(()),
-                Some(error) => Err(described(error)),
-            };
-            let _ = sender.send(Event::Started(result));
-        });
-        vm.startWithCompletionHandler(&block);
+        vm.startWithCompletionHandler(&completion(sender, Event::Started));
         into.lock().unwrap_or_else(|error| error.into_inner()).0 = Some(Machine {
             vm,
             device,
             _listener: listener,
-            _boot: boot_listener,
             _proxy: proxy,
             _delegate: delegate,
             connections: RefCell::default(),

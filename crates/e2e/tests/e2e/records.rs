@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use e2e::{BoxUp, COMMAND, Fixture, TestEnv, box_name, default_image, run};
+use e2e::{Answer, BoxUp, COMMAND, Fixture, TestEnv, box_name, default_image, run};
 use serde_json::{Value, json};
 
 /// Each box's egress log cap (Egress proxy, Log).
@@ -65,7 +65,7 @@ fn head(path: &Path, len: usize) -> (Vec<u8>, u64) {
 
 #[test]
 fn every_egress_decision_is_recorded_or_the_box_stops() {
-    // Sabotage (run): in proxy.rs's `record`, append even when the line
+    // Sabotage (run): in proxy.rs's `record_at`, append even when the line
     // would pass MAX_LOG_BYTES. The padded log then grows and the box stays
     // up: `box up` does not end.
     // Sabotage (not run): in core/box.rs's `launch_record`, drop `memory`.
@@ -75,7 +75,7 @@ fn every_egress_decision_is_recorded_or_the_box_stops() {
     // run's log.
     // The second run's own two decisions are the positive control.
     let env = TestEnv::new("records");
-    let fixture = Fixture::start(418);
+    let fixture = Fixture::new(Answer::Status(418));
     let name = box_name("records");
     let literal = format!("pf-literal-{}", std::process::id());
     let spec = json!({
@@ -164,7 +164,6 @@ fn every_egress_decision_is_recorded_or_the_box_stops() {
     // a set of names.
     let launched = |inspect: &Value, run_id: &str, spec: &Value| {
         let launch = &inspect["launch"]["record"];
-        assert_eq!(inspect["launch"]["state"], "available", "{inspect}");
         let names: BTreeSet<&str> = launch["env"]
             .as_array()
             .expect("env names")

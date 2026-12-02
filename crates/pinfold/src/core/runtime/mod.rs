@@ -327,14 +327,7 @@ pub trait Runtime: Sync {
     /// Advisory: mutation must recheck the relevant claims.
     fn list(&self) -> io::Result<Vec<BoxInfo>> {
         let mut boxes = Vec::new();
-        for result in ownership::record_results()? {
-            let record = match result {
-                Ok(record) => record,
-                Err(error) => {
-                    eprintln!("pinfold: box inventory: {error}");
-                    continue;
-                }
-            };
+        for record in ownership::readable_records("box inventory")? {
             if record.described.is_none() {
                 continue;
             }

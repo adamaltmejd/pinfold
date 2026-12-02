@@ -6,13 +6,14 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use nix::fcntl::{Flock, FlockArg};
 use ring::digest;
 use serde::{Deserialize, Serialize};
 
 use crate::core::image::ImageInfo;
+use crate::core::pipe::check_cancel;
 use crate::core::{hex, ownership, sha256_hex};
 use crate::dirs;
 
@@ -32,16 +33,6 @@ pub(super) const ARCHITECTURE: &str = if cfg!(target_os = "macos") {
 } else {
     "amd64"
 };
-
-fn check_cancel(cancel: Option<&AtomicBool>) -> io::Result<()> {
-    if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
-        return Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "build cancelled",
-        ));
-    }
-    Ok(())
-}
 
 fn invalid(detail: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, detail.into())
@@ -328,7 +319,7 @@ fn copy_hashed(
     let mut remaining = size;
     let mut buffer = [0u8; 64 << 10];
     while remaining != 0 {
-        check_cancel(cancel)?;
+        cancel.map_or(Ok(()), check_cancel)?;
         let take = remaining.min(buffer.len() as u64) as usize;
         source.read_exact(&mut buffer[..take])?;
         destination.write_all(&buffer[..take])?;
@@ -478,7 +469,7 @@ fn validate(
     normalize: bool,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<Verified> {
-    check_cancel(cancel)?;
+    cancel.map_or(Ok(()), check_cancel)?;
     let index_metadata = fs::symlink_metadata(directory.join("index.json"))?;
     if !index_metadata.is_file() || index_metadata.len() > JSON_MAX {
         return Err(invalid("image-output: index limit"));
@@ -524,7 +515,7 @@ fn validate(
         return Err(invalid("image-output: invalid image configuration"));
     }
     for (layer, diff_id) in layers.iter().zip(&diff_ids) {
-        check_cancel(cancel)?;
+        cancel.map_or(Ok(()), check_cancel)?;
         if !matches!(
             layer.media_type.as_str(),
             "application/vnd.oci.image.layer.v1.tar"
@@ -562,7 +553,7 @@ fn validate(
     if normalize {
         // Exporter index annotations vary independently of runnable identity.
         let canonical = canonical_index(&runnable.digest, runnable.size)?;
-        check_cancel(cancel)?;
+        cancel.map_or(Ok(()), check_cancel)?;
         let mut index_file = File::options()
             .write(true)
             .truncate(true)
@@ -806,20 +797,20 @@ pub fn complete_root(id: &str, recipe: &str) -> io::Result<Option<(PathBuf, Stri
 fn commit(catalog: &Catalog, cancel: Option<&AtomicBool>) -> io::Result<Option<String>> {
     let directory = store()?;
     let bytes = serde_json::to_vec(catalog)?;
-    check_cancel(cancel)?;
+    cancel.map_or(Ok(()), check_cancel)?;
     let path = directory.join("catalog.json");
     let staging = path.with_extension(format!("tmp-{}", std::process::id()));
     crate::core::absent_ok(fs::remove_file(&staging))?;
     let written = (|| {
         let mut file = new_file(&staging)?;
         for chunk in bytes.chunks(64 << 10) {
-            check_cancel(cancel)?;
+            cancel.map_or(Ok(()), check_cancel)?;
             file.write_all(chunk)?;
         }
         file.sync_all()?;
         // Cancellation must still preserve the prior generation after the
         // potentially slow staging write and sync, immediately before rename.
-        check_cancel(cancel)?;
+        cancel.map_or(Ok(()), check_cancel)?;
         fs::rename(&staging, &path)
     })();
     if written.is_err() {
@@ -840,7 +831,7 @@ fn verify_layout(
     expected: &BTreeMap<String, String>,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<Verified> {
-    check_cancel(cancel)?;
+    cancel.map_or(Ok(()), check_cancel)?;
     for directory in [
         path.to_path_buf(),
         path.join("blobs"),
@@ -861,7 +852,7 @@ fn verify_layout(
     let mut objects = BTreeMap::new();
     let mut total = fs::symlink_metadata(path.join("index.json"))?.len();
     for entry in fs::read_dir(path.join("blobs/sha256"))? {
-        check_cancel(cancel)?;
+        cancel.map_or(Ok(()), check_cancel)?;
         let entry = entry?;
         let name = entry
             .file_name()
@@ -900,7 +891,7 @@ pub fn publish(
     tags: &[String],
     cancel: &AtomicBool,
 ) -> io::Result<Option<String>> {
-    check_cancel(Some(cancel))?;
+    check_cancel(cancel)?;
     digest_hex(&verified.id)?;
     digest_hex(root_sha)?;
     if root_bytes == 0
@@ -913,7 +904,7 @@ pub fn publish(
         return Err(invalid("image-store: invalid publication"));
     }
     let _lock = catalog_lock()?;
-    check_cancel(Some(cancel))?;
+    check_cancel(cancel)?;
     directory(&store()?)?;
     let mut catalog = read_catalog()?;
     let image = Image {
@@ -967,7 +958,7 @@ pub fn publish(
                 Some(cancel),
             )?;
             destination.sync_all()?;
-            check_cancel(Some(cancel))?;
+            check_cancel(cancel)?;
             fs::rename(&staging, &root)?;
             File::open(&target)?.sync_all()
         })();
@@ -991,7 +982,7 @@ pub struct BaseMetadata {
 }
 
 fn metadata_blob(layout: &Path, digest: &str, cancel: &AtomicBool) -> io::Result<Vec<u8>> {
-    check_cancel(Some(cancel))?;
+    check_cancel(cancel)?;
     let mut file = File::options()
         .read(true)
         .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
@@ -1008,7 +999,7 @@ fn metadata_blob(layout: &Path, digest: &str, cancel: &AtomicBool) -> io::Result
 /// Snapshot only immutable manifest/config metadata. Native frontend discovery
 /// needs no layers, and unrelated images acquire no lifetime lease.
 pub fn base_metadata(cancel: &AtomicBool) -> io::Result<Vec<BaseMetadata>> {
-    check_cancel(Some(cancel))?;
+    check_cancel(cancel)?;
     if !store()?.join("catalog.json").exists() {
         return Ok(Vec::new());
     }
@@ -1057,7 +1048,7 @@ pub fn lease_bases(
     let catalog = read_catalog()?;
     let mut bases = Vec::new();
     for id in ids {
-        check_cancel(Some(cancel))?;
+        check_cancel(cancel)?;
         let image = catalog
             .images
             .get(id)

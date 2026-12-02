@@ -2,7 +2,7 @@
 //! stays unclean until a prune, and the leftover can be removed.
 
 use e2e::{
-    COMMAND, Client, Fixture, Held, Leftover, Project, TestEnv, box_name, default_image,
+    Answer, COMMAND, Client, Fixture, Held, Leftover, Project, TestEnv, box_name, default_image,
     hold_maintenance, json_lines, run, spawn,
 };
 use serde_json::json;
@@ -13,7 +13,7 @@ fn losing_the_owner_fails_closed() {
     // other root then still lists the leftover. Sabotage (run):
     // in core/ownership.rs's `Claim::prepare`, retire an old record again
     // instead of refusing, and drop the record check before it in
-    // core/box.rs's `up`. The restart then comes ready. The other root
+    // core/box.rs's `take_claim`. The restart then comes ready. The other root
     // seeing the owner alive before the kill, and the name coming up again
     // after the prune, are the positive controls.
     let image = default_image();
@@ -21,7 +21,7 @@ fn losing_the_owner_fails_closed() {
     // A second state root, created before the hold below.
     let other = TestEnv::new("owner-other");
     let name = box_name("owner");
-    let fixture = Fixture::hold();
+    let fixture = Fixture::new(Answer::Hold);
     let spec = json!({
         "name": name,
         "image": image,
@@ -84,8 +84,6 @@ fn losing_the_owner_fails_closed() {
         listed[0]
     );
     // A restart of the name is refused until a prune.
-    // Sabotage (not run): in core/box.rs, skip the `NameInUse` refusal for
-    // an existing ownership record. The restart then comes ready.
     match env.start(&spec) {
         Ok(up) => panic!("came ready over an unclean claim: {}", up.ready()),
         Err(line) => assert_eq!(

@@ -610,6 +610,13 @@ fn prepare(host: &mut UnixStream, builder: bool) -> io::Result<(Request, OwnedFd
     nix::unistd::chdir("/")?;
 
     fs::write("/proc/sys/user/max_user_namespaces", "0")?;
+    let namespaces = fs::read_to_string("/proc/sys/user/max_user_namespaces")?;
+    if namespaces.trim() != "0" {
+        return Err(io::Error::other(format!(
+            "user.max_user_namespaces is {}, not 0",
+            namespaces.trim()
+        )));
+    }
     fs::write("/sys/fs/cgroup/cgroup.subtree_control", "+pids +memory")?;
     fs::create_dir(WORK)?;
     fs::write(format!("{WORK}/pids.max"), PIDS_MAX.to_string())?;

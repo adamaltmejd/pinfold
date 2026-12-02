@@ -144,32 +144,25 @@ fn exec(args: &[String]) -> ! {
         eprintln!("pinfold init exec: oom_score_adj: {error}");
         process::exit(setup_code);
     }
-    let _directory = if let Some((root, relative)) = &metadata.project_directory {
-        match open_project_directory(root, relative).and_then(|directory| {
-            nix::unistd::fchdir(&directory)?;
-            Ok(directory)
-        }) {
-            Ok(directory) => Some(directory),
-            Err(error) => {
-                // A new project disk starts empty (#372).
-                let remedy = if error.kind() == io::ErrorKind::NotFound {
-                    ". If this is a disk project, run from the project root, or push \
-                     the branch into the box through a pinfold Git remote (`pinfold \
-                     --help`, Isolated disk) and check it out there"
-                } else {
-                    ""
-                };
-                eprintln!(
-                    "pinfold init exec: working-directory: {} below {}: {error}{remedy}",
-                    formatting::terminal_text(&relative.to_string_lossy()),
-                    formatting::terminal_text(&root.to_string_lossy())
-                );
-                process::exit(125);
-            }
-        }
-    } else {
-        None
-    };
+    if let Some((root, relative)) = &metadata.project_directory
+        && let Err(error) = open_project_directory(root, relative)
+            .and_then(|directory| nix::unistd::fchdir(&directory).map_err(io::Error::from))
+    {
+        // A new project disk starts empty (#372).
+        let remedy = if error.kind() == io::ErrorKind::NotFound {
+            ". If this is a disk project, run from the project root, or push \
+             the branch into the box through a pinfold Git remote (`pinfold \
+             --help`, Isolated disk) and check it out there"
+        } else {
+            ""
+        };
+        eprintln!(
+            "pinfold init exec: working-directory: {} below {}: {error}{remedy}",
+            formatting::terminal_text(&relative.to_string_lossy()),
+            formatting::terminal_text(&root.to_string_lossy())
+        );
+        process::exit(125);
+    }
     if let Some((rows, cols)) = metadata.window
         && let Err(error) = set_window(&io::stdin(), rows, cols)
     {

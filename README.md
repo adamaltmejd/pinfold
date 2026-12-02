@@ -99,8 +99,6 @@ Start Pi from your project folder.
 pinfold -- pi
 ```
 
-Use `pinfold -- sh` for a shell.
-
 On the first interactive run, of `pinfold -- CMD` or `pinfold start`,
 choose the profile and confirm the settings. If your shell sets
 `PINFOLD_PROFILE`, that selects the profile. Unset it to choose a
@@ -198,15 +196,15 @@ stdout; pinfold diagnostics use stderr.
 Add `--json` to `config`, `doctor` and `disk` for structured output. Use
 `pinfold doctor --artifacts --json` for artifact pins.
 
-A managed build on the bundled `default` recipe re-resolves stable agent
-releases every time. Installation reruns when a resolved version changes or
-with `--no-cache`. Update with `pinfold build` or
-`pinfold build --profile NAME`. Launch never installs agents.
+With the built-in recipes, `pinfold build` and `pinfold build --profile NAME`
+update the agents: each build re-resolves stable releases and reinstalls changed ones, or all with
+`--no-cache`. Launch never installs agents.
 
 Every built-in image includes standalone Pi, native Claude and Codex with
 its code-mode host on PATH. Built-in profiles seed `.pi/agent/APPEND_SYSTEM.md`,
-`.claude/CLAUDE.md` and `.codex/AGENTS.md` into a home only when missing, so
-edited files and older seeds stay. Home settings follow the same rule.
+`.claude/CLAUDE.md`, `.codex/AGENTS.md` and agent settings, including these
+[Pi settings](profile/default/home/.pi/agent/settings.json), into a home only
+when missing, so edited files and older seeds stay.
 
 Build egress has its own allowlist. Add exact hosts with
 `pinfold build --allow HOST`, or for every build with `build_allow` in the
@@ -248,8 +246,8 @@ box's own tags, and `git fetch box` brings its new tags back as yours. A
 fetched tag named like a branch makes `git push box BRANCH` ambiguous until
 you delete it.
 
-`git pull box`, a refspec such as `git fetch box main:other` and `--prune`
-let the box's branches reach or delete your refs.
+Do not use `git pull box`, a refspec such as `git fetch box main:other` or
+`--prune`: they let the box's branches reach or delete your refs.
 Without a running box, crossing starts a transient one on the project
 disk, without egress.
 
@@ -267,8 +265,6 @@ executing them. Symlinks remain symlinks.
 The optional `adam` profile builds on `default` and adds Bun, AnyDoc for
 local document conversion, Poppler for PDFs, gh, fff (pi extension) and
 ponytail. It also allows `github.com` and `api.github.com`.
-Both built-in profiles seed these
-[Pi settings](profile/default/home/.pi/agent/settings.json).
 In a running box, `cat /opt/pinfold/agents/install.txt` shows the agent versions
 installed at build time.
 
@@ -311,10 +307,9 @@ Containerfile that builds on `default`'s image starts
 `FROM localhost/pinfold/profile-default:latest`. A profile's
 `share/` files are built into its image at `/opt/pinfold/profile`, in
 place of `default`'s, so a profile with `share/` needs a `Containerfile`;
-without one a profile uses `default`'s image. When a recipe or a share
-file changes, its image reports `image-outdated`, and when `default`'s
-image is rebuilt, so do the images on it, until rebuilt. A profile named like a built-in replaces it; a `default` of your
-own is what every profile builds on.
+without one a profile uses `default`'s image. A changed recipe or share file, or a rebuilt `default`, makes the image
+report `image-outdated` until rebuilt. A profile named like a built-in
+replaces it; a `default` of your own is what every profile builds on.
 
 Keep Pi settings, extensions and skills in their native files under
 `home/` and `share/`. Shared files are read-only in the image.
@@ -367,15 +362,15 @@ disk; shares use host files directly. To start fresh:
    to the project. Never delete state or disk files directly.
 4. Launch `pinfold -- pi` or `pinfold -- pi -p "TASK"` again.
 
-For a disk project, remove both disks for a fresh home and project.
-
 `pinfold clean [--dry-run] [--idle AGE [--all-projects]]` reclaims disk
-space: it runs the automatic maintenance now and removes the unused build
-cache. `--dry-run` shows what it would remove. `--idle AGE` also removes the
+space: it runs the automatic maintenance now, and removes the unused build
+cache, the images of profiles whose directory is gone and the images of
+projects with no state (a project built but never run has none).
+`--dry-run` shows what it would remove. `--idle AGE` also removes the
 state and disks of the current folder's project if it has not run for that
 long and has no live box; `--all-projects` widens that to every such
 project. AGE is a whole number and a unit, `s`, `m`, `h` or `d`, such as
-`30d`. That is never automatic. A project whose checkout was moved or
+`30d`. Neither the idle removal nor the image removal is automatic. A project whose checkout was moved or
 deleted keeps its state and disks; they go only with
 `--idle AGE --all-projects` or `disk rm`.
 

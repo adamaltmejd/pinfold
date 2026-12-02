@@ -23,7 +23,7 @@ pub const COMMAND: Duration = Duration::from_secs(120);
 
 /// The `pinfold` binary built from this checkout. Linux boxes run the CLI
 /// itself as PID 1, so there it is the static musl release build.
-pub fn pinfold() -> &'static Path {
+fn pinfold() -> &'static Path {
     static BINARY: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     once(&BINARY, || {
         let mut command = Command::new(env!("CARGO"));
@@ -402,7 +402,7 @@ impl TestEnv {
 
 /// Run `work` on its own thread, so a panic or a deadline in it never
 /// panics a Drop.
-pub fn in_drop(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
+fn in_drop(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
     let (send, done) = mpsc::channel();
     thread::spawn(move || {
         let _ = send.send(work());
@@ -1235,7 +1235,7 @@ pub struct Fixture {
     held: Mutex<Receiver<Held>>,
 }
 
-/// What a [`Fixture::hold`] reports of a request it holds.
+/// What a fixture serving [`Answer::Hold`] reports of a request it holds.
 #[derive(Debug, PartialEq)]
 pub enum Held {
     Arrived,
@@ -1245,7 +1245,7 @@ pub enum Held {
 
 /// What a [`Fixture`] answers.
 #[derive(Clone)]
-enum Answer {
+pub enum Answer {
     /// This status and no body, to every request.
     Status(u16),
     /// To a POST whose body holds the prompt (the second field), a
@@ -1257,37 +1257,16 @@ enum Answer {
     /// 200 to every request, with a JSON body whose `upload_url` is
     /// [`GITHUB_UPLOAD`] with its URI template, as GitHub's API names it.
     Github,
-    /// No answer: the connection stays open until its client closes it.
+    /// No answer: the connection stays open until its client closes it,
+    /// reporting both through [`Fixture::held`].
     Hold,
 }
 
-/// The absolute upload URL [`Fixture::github`] returns, without its template.
+/// The absolute upload URL [`Answer::Github`] returns, without its template.
 pub const GITHUB_UPLOAD: &str = "https://uploads.github.com/repos/e2e/repo/releases/1/assets";
 
 impl Fixture {
-    /// Answer every request with `status` and no body.
-    pub fn start(status: u16) -> Fixture {
-        Fixture::serving(Answer::Status(status))
-    }
-
-    /// A fake model whose every completion is `reply`, given to a POST
-    /// whose body holds `prompt`.
-    pub fn model(reply: &str, prompt: &str) -> Fixture {
-        Fixture::serving(Answer::Model(reply.into(), prompt.into()))
-    }
-
-    /// A GitHub API stand-in that names absolute URLs on GitHub's hosts.
-    pub fn github() -> Fixture {
-        Fixture::serving(Answer::Github)
-    }
-
-    /// Answer nothing: hold each request's connection until its client
-    /// closes it, reporting both through [`Fixture::held`].
-    pub fn hold() -> Fixture {
-        Fixture::serving(Answer::Hold)
-    }
-
-    fn serving(answer: Answer) -> Fixture {
+    pub fn new(answer: Answer) -> Fixture {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind the fixture");
         let port = listener.local_addr().expect("fixture address").port();
         let requests = Arc::new(Mutex::new(Vec::new()));

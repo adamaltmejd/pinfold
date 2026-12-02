@@ -292,13 +292,7 @@ pub(crate) struct Fetched {
     pub(crate) refs: Refs,
     /// Each new annotated tag's commit, which Git needs to follow it.
     pub(crate) peeled: Refs,
-    quarantine: Quarantine,
-}
-
-impl Fetched {
-    pub(crate) fn land(&self) -> io::Result<()> {
-        self.quarantine.migrate()
-    }
+    pub(crate) quarantine: Quarantine,
 }
 
 /// Have the box bundle GUEST_REPO's branches, less what REPO's
@@ -863,22 +857,6 @@ fn malformed_listing() -> CrossingError {
 }
 
 impl Receiver {
-    fn new(
-        bundle: Option<&str>,
-        width: usize,
-        prefixes: &'static [&'static str],
-    ) -> io::Result<Self> {
-        Ok(Self {
-            file: bundle.map(File::create).transpose()?,
-            width,
-            prefixes,
-            listed: Refs::new(),
-            line: Vec::new(),
-            listing: true,
-            copied: 0,
-        })
-    }
-
     fn feed(&mut self, mut bytes: &[u8]) -> Result<(), CrossingError> {
         while self.listing && !bytes.is_empty() {
             let take = bytes
@@ -973,7 +951,15 @@ fn receive(
     for pipe in pipes.into_iter().flatten() {
         super::pipe::nonblocking(&pipe, "crossing")?;
     }
-    let mut receiver = Receiver::new(bundle, width, prefixes)?;
+    let mut receiver = Receiver {
+        file: bundle.map(File::create).transpose()?,
+        width,
+        prefixes,
+        listed: Refs::new(),
+        line: Vec::new(),
+        listing: true,
+        copied: 0,
+    };
     let mut failed = None;
     let mut errors = Vec::new();
     let mut exited = None;
@@ -1223,7 +1209,7 @@ impl Drop for Bundle {
 /// An object directory inside REPO's, removed on drop. A git command run
 /// with [`Quarantine::env`] writes its objects here and reads REPO's
 /// through an alternate, as receive-pack's own quarantine does.
-struct Quarantine {
+pub(crate) struct Quarantine {
     objects: PathBuf,
     /// `QUARANTINE` + `PID`.
     dir: PathBuf,
@@ -1289,7 +1275,7 @@ impl Quarantine {
     /// no reader finds an index without one. Migrations into one object
     /// store run one at a time: two fetches can carry the same pack, and
     /// one's undo must never remove a file the other skipped as present.
-    fn migrate(&self) -> io::Result<()> {
+    pub(crate) fn migrate(&self) -> io::Result<()> {
         let _lock = Flock::lock(
             File::open(self.objects.join("pack"))?,
             FlockArg::LockExclusive,

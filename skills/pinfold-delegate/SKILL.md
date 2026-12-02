@@ -8,27 +8,30 @@ description: Hand a coding task to a pi agent sandboxed by pinfold, follow up on
 `pinfold -- pi` runs pi in a sandbox (a box) for the project in the current
 directory. The box has no host access beyond its own repository of the
 checkout's branches and the project's configured routes, and egress only through
-pinfold's allowlist. Work comes back
-only as git branches you fetch and review.
+pinfold's allowlist. Work comes back only as git branches you fetch and
+review.
+
+This skill is for a disk project: Linux, or macOS with
+`mounts = [{ host = ".", kind = "disk" }]`. The macOS default is a share,
+where `git fetch box` refuses as `share-no-crossing`.
 
 ## Before you start
 
 - Run from the project's main checkout: a disk project refuses a linked
   worktree. This workflow needs branches to fetch: initialize Git and
   commit before delegating from a folder without a repository.
-- Only committed branches cross, always, and only when you push them. A
-  new project disk starts empty. After the first start has created it,
-  add the remote once with `git remote add box pinfold::"$(pwd -P)"` at
-  the project root, then `git push box BRANCH`: it lands as
-  `host/<branch>`. The first push into the empty disk creates an empty
-  repository with nothing checked out; tell the delegate to run
-  `git switch -c <branch> host/<branch>` first. Untracked, ignored and
-  uncommitted files never cross:
-  commit work the box needs, on a branch (a WIP commit will do).
+- Only committed branches cross, and only when you push them. Untracked,
+  ignored and uncommitted files never do: commit work the box needs on a
+  branch (a WIP commit will do). A new project disk starts empty. After the
+  first start has created it, add the remote once with
+  `git remote add box pinfold::"$(pwd -P)"` at the project root, then
+  `git push box BRANCH`: it lands as `host/<branch>`. The first push into
+  the empty disk creates an empty repository with nothing checked out; tell
+  the delegate to run `git switch -c <branch> host/<branch>` first.
 - Setup is the user's: `pinfold config edit`, `pinfold build`, and a
   model login (`/login` in pi, or a pi login route). Never run
-  `pinfold config edit` or `pinfold build` yourself. If a run fails on one of these, stop and
-  tell the user.
+  `pinfold config edit` or `pinfold build` yourself. If a run fails on one
+  of these, stop and tell the user.
 
 ## Run a task
 
@@ -37,7 +40,7 @@ pinfold -- pi -p "TASK" </dev/null
 ```
 
 pi prints its answer on stdout and the command exits with pi's code. A
-pinfold refusal prints `pinfold --: REASON: DETAIL` on stderr and exits 125.
+pinfold refusal prints `pinfold: REASON: DETAIL` on stderr and exits 125.
 Tasks can take minutes: run the command in the background and wait for it
 to exit. Pass pi's own flags (`--provider`, `--model`) as usual.
 
@@ -55,8 +58,7 @@ pinfold -- pi -p --continue "FOLLOW-UP" </dev/null
 `--continue` resumes the box's latest pi session, so the delegate keeps
 its context. Without it each call starts a new session.
 
-One box runs per project at a time. A second start while one runs is
-refused as `disk-in-use`: wait for the first call to exit.
+Concurrent calls share the project's box.
 
 ## Bring the work back
 

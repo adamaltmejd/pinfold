@@ -708,6 +708,19 @@ pub fn records() -> io::Result<Vec<Record>> {
     record_results()?.into_iter().collect()
 }
 
+/// Readable records; each unreadable one is reported under `context` and
+/// skipped.
+pub fn readable_records(context: &str) -> io::Result<Vec<Record>> {
+    Ok(record_results()?
+        .into_iter()
+        .filter_map(|result| {
+            result
+                .inspect_err(|error| eprintln!("pinfold: {context}: {error}"))
+                .ok()
+        })
+        .collect())
+}
+
 /// Maintenance can report a bad record and still examine independent claims.
 pub fn record_results() -> io::Result<Vec<io::Result<Record>>> {
     let mut records = Vec::new();

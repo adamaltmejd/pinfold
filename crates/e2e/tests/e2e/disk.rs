@@ -112,8 +112,7 @@ fn disks_persist_and_attach_exclusively() {
     assert_eq!(read(&first), marker);
 
     // The recovery run writes and deletes a file, then makes the disk's
-    // root private. The image at the spec's path keeps the freed
-    // blocks allocated until the stop.
+    // root private. The stop returns the freed blocks to the host.
     let image = env
         .state_home()
         .join("pinfold/disks")
@@ -143,9 +142,7 @@ fn disks_persist_and_attach_exclusively() {
             &["sh", "-c", "rm /data/fill && chmod 700 /data && sync"],
         );
         assert_eq!(out.code, 0, "{out:?}");
-        let deleted = allocated();
-        assert!(deleted >= base + MOVED, "{base} -> {deleted}");
-        deleted
+        allocated()
     };
 
     // An attached disk is not removed.

@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use e2e::{
-    COMMAND, Client, Fixture, GITHUB_UPLOAD, Project, READER, Request, TestEnv, default_image,
-    first_on_path, json_lines, op_calls, random, run, spawn, stand_in_op,
+    Answer, COMMAND, Client, Fixture, GITHUB_UPLOAD, Project, READER, Request, TestEnv,
+    default_image, first_on_path, json_lines, op_calls, random, run, spawn, stand_in_op,
 };
 
 fn hex(text: &str) -> String {
@@ -279,18 +279,24 @@ fn credentials_stay_on_the_host() {
     default_image();
     let env = TestEnv::new("credentials");
     let project = Project::new(&env, "credentials");
-    let inject = Fixture::start(418);
+    let inject = Fixture::new(Answer::Status(418));
     // One origin for GitHub's three hosts, served as GitHub Enterprise
     // Server, naming absolute URLs on GitHub's own hosts.
-    let github = Fixture::github();
+    let github = Fixture::new(Answer::Github);
     let (claude_reply, pi_reply) = (format!("claude-{}", random()), format!("pi-{}", random()));
     // A model fixture answers only a POST whose body holds its prompt.
     let (claude_prompt, pi_prompt) = (
         format!("pfprompt{}", random()),
         format!("pfprompt{}", random()),
     );
-    let claude = Fixture::model(&claude_reply, &claude_prompt);
-    let pi = Fixture::model(&pi_reply, &pi_prompt);
+    let claude = Fixture::new(Answer::Model(
+        claude_reply.as_str().into(),
+        claude_prompt.as_str().into(),
+    ));
+    let pi = Fixture::new(Answer::Model(
+        pi_reply.as_str().into(),
+        pi_prompt.as_str().into(),
+    ));
 
     // Every value starts with PREFIX, which the host sweep looks for; every
     // route credential with `pfsecretroute`, so the box can be searched for

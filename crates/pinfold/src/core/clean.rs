@@ -209,14 +209,7 @@ pub fn prune_boxes(runtime: &dyn Runtime, boxes: &Boxes) -> Vec<DeadBox> {
 /// Measured leftovers; removal must reacquire ownership and recheck.
 pub fn leftover_socket_dirs() -> io::Result<Vec<PathBuf>> {
     let mut protected = BTreeSet::new();
-    for result in ownership::record_results()? {
-        let record = match result {
-            Ok(record) => record,
-            Err(error) => {
-                eprintln!("pinfold: socket measurement: {error}");
-                continue;
-            }
-        };
+    for record in ownership::readable_records("socket measurement")? {
         let alive = match ownership::name_alive(&record.name) {
             Ok(alive) => alive,
             Err(error) => {
@@ -236,14 +229,7 @@ pub fn leftover_socket_dirs() -> io::Result<Vec<PathBuf>> {
 
 /// Retire every dead claim no VM holds, then sweep leftover sockets.
 pub fn prune_leftover_states() -> io::Result<()> {
-    for result in ownership::record_results()? {
-        let record = match result {
-            Ok(record) => record,
-            Err(error) => {
-                eprintln!("pinfold: prune: {error}");
-                continue;
-            }
-        };
+    for record in ownership::readable_records("prune")? {
         let result = (|| {
             let Some(lock) = ownership::try_name_lock(&record.name)? else {
                 return Ok(());

@@ -188,7 +188,7 @@ impl Boot {
     pub(crate) fn new(
         plan: &Plan,
         values: &Values,
-        image_env: Vec<(OsString, OsString)>,
+        image_env: Vec<(String, String)>,
         relay: bool,
         drives: &Drives,
         fills: &[Fill],
@@ -287,9 +287,12 @@ impl Boot {
 fn env(
     plan: &Plan,
     values: &Values,
-    image_env: Vec<(OsString, OsString)>,
+    image_env: Vec<(String, String)>,
 ) -> io::Result<Vec<(OsString, OsString)>> {
-    let mut vars: std::collections::BTreeMap<OsString, OsString> = image_env.into_iter().collect();
+    let mut vars: std::collections::BTreeMap<OsString, OsString> = image_env
+        .into_iter()
+        .map(|(key, value)| (key.into(), value.into()))
+        .collect();
     vars.entry("PATH".into())
         .or_insert_with(|| DEFAULT_PATH.into());
     vars.extend(plan.env.iter().filter_map(|(name, value)| {
