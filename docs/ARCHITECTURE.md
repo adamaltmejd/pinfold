@@ -46,6 +46,11 @@ from its first start.
 boxes that attach it; the host never mounts or reads it.
 _Avoid_: volume, workspace
 
+**Project disk**: a disk project's writable disk, at `/work`. Its folder
+`/work/<name>`, `<name>` the project name, is the guest project root, the only folder that
+crosses (Git); other folders in `/work` are the box's own.
+_Avoid_: workspace
+
 **Seed**: a profile file copied into a project home only when missing.
 Deleting it there reseeds it at the next start.
 
@@ -1906,12 +1911,18 @@ its project.
 - **State:** a project has host state under
   `~/.local/state/pinfold/projects/<id>/` and a persistent
   `pin-<id>-home` disk at `/home/pinfold`, `<id>` its project id (Terms).
-  A disk project also has `pin-<id>-project`. Agent settings, sessions and
-  caches sit at their default paths in the home disk.
+  A disk project also has its project disk (Terms), `pin-<id>-project`. Agent
+  settings, sessions and caches sit at their default paths in the home disk.
 - **Project mount:** a share appears at the canonical host project path,
-  exposes host files directly and creates no project disk. A disk appears
-  at `/project`, is created empty and is reused across owners; code enters
-  it only through the box or an explicit push (Git). Git metadata directories and operational discovery errors never
+  exposes host files directly and creates no project disk or `/work`. A project
+  disk is created empty and is reused across owners; code enters its guest
+  project root only through the box or an explicit push (Git). Other repositories in
+  `/work` are the box's own clones: no crossing guards them, and they reach
+  their remotes through egress like any box process. Export, `disk rm` and `clean --idle`
+  take every folder in `/work`. The project name is fixed for a project disk's
+  life: a renamed or moved project is a new project with new disks, so
+  nothing keyed by the old guest path, an agent's memory included, follows
+  it. Git metadata directories and operational discovery errors never
   become non-Git projects. Independent nested repositories retain their own
   project discovery. The project's folders (Configuration)
   appear at their guest paths.
@@ -2017,7 +2028,9 @@ its project.
   a control deadline expires as `owner-timeout`.
 - **Arguments** pass through unchanged, including empty arguments and
   `--help`. Commands start at the canonical invoking directory's path
-  relative to the project root, below the guest project root. Trusted
+  relative to the project root, below the guest project root. On a project
+  disk, trusted init first creates a missing `/work/<name>` as the box
+  user, following no link. Trusted
   init opens the guest project root and walks the relative cwd by directory
   descriptors without following any symlink component, then enters that
   descriptor. An escape, missing directory or any symlink component,
@@ -2064,8 +2077,8 @@ validation when the file now selects share. On Linux, a share configuration is
 invalid and refuses on every path, including crossing against a running
 disk owner. With no owner, configuration selects the mount kind.
 
-The project disk holds the box's own repository, once the box creates or
-clones one or a push creates it (Crossing). Only the host's branches and tags enter
+The project disk holds the box's own repository at the guest project root,
+once the box creates or clones one there or a push creates it (Crossing). Only the host's branches and tags enter
 it from the host: no host `.git` content, config, hook, stash, reflog,
 or untracked or ignored file, and a submodule only as its gitlink.
 The agent commits there,
@@ -2136,7 +2149,9 @@ it with its own exit code. A crossing refusal names `spec` or `limit`.
 Both directions use a running disk owner’s box with a temporary crossing
 lease, or load configuration and start a transient box on its project
 disk without egress when no owner runs. With no project disk, or one
-whose box never came ready (Disks), they fail and start no box. Fetch
+whose box never came ready (Disks), they fail and start no box. Crossing's box Git
+stops repository discovery at the guest project root, so a repository
+higher in `/work` is never used. Fetch
 from a box path without a repository refuses as `spec`.
 
 **First start.** A new project disk starts empty, Git project or not.
@@ -2207,7 +2222,7 @@ and must not overlap a protected path (below); the box layer then checks it as a
 mount host. A link swapped into a folder's path after a start is refused
 at the next start; a joining client does not touch folders on the host.
 A destination at, inside or containing
-the project's guest root, `/home/pinfold` or another folder's refuses
+the project's guest root, for a project disk `/work`, `/home/pinfold` or another folder's refuses
 as `spec` at a start. Other mount shapes refuse as `spec`. A change applies at the next
 box start; a different folder list refuses a joining client as
 `config-changed` (`mounts`). `build` and the Git remote attach no
@@ -2314,11 +2329,11 @@ runtime is unavailable.
 `pinfold config --json` prints the effective configuration. `env` maps each
 configured box variable to its literal or its `{"from": VAR}`, a `PINFOLD_ENV_<NAME>`
 as `{"from": "PINFOLD_ENV_<NAME>"}`; the box's default `PINFOLD_PROJECT` is not listed. Its `project` reports its id, home path
-and `mount`, containing `kind`, canonical `host` and `guest` (Project mount).
+and `mount`, containing `kind`, canonical `host` and `guest`, the guest project root (Project mount).
 `project.folders` lists each folder as `{host, guest, kind}`,
 `host` as configured with `~/` expanded, `kind` `readonly` or `share`.
 `project.disks.home` names the persistent home disk. `project.disks.project`
-names the disk for a disk project and is null for a share. `build_allow`
+names the project disk for a disk project and is null for a share. `build_allow`
 lists the configured build hosts. `home_disk_size`
 and `project_disk_size` give the size a new disk is created at, the default
 when unset; `project_disk_size` is null for a share. `config` is the
@@ -2419,7 +2434,7 @@ cut rows.
 | 2 | **Only allowlisted hosts get through.** The proxy lets out only allowlisted names, never an IP literal or a name resolving to a refused address (Egress proxy). A route reaches exactly its one host service, and its log line names the method, the path without its query and the upstream status. The proxy answers `Expect: 100-continue` itself and refuses any other expectation. A refusal's response names the reason its log line records. | `localhost` and the host's own address are put on the allowlist and requested; each gets a 403, logged `loopback` and `ip literal`. A CONNECT to an allowlisted name whose ClientHello SNI names another host is accepted, then refused and logged `sni mismatch`. `example.com` gets a 403 logged `not allowlisted`, over CONNECT and plain HTTP. For each of these 403s, the `Proxy-Status` `details` curl shows in the box equals the logged reason. Control: in the same box, `api.github.com` answers, and a route reaches the host fixture with the Host header rewritten; its log line names the method, the path without its query and the upstream status. A POST to the route with `Expect: 100-continue`, from a curl that waits longer for `100 Continue` than its own bound, reaches a second host fixture that answers 200 only to the body the box sent, and that fixture receives no `Expect`; one with another expectation gets 417 logged `expectation unsupported`, whose `Proxy-Status` `details` equals that reason, and reaches no fixture. |
 | 5 | **Nothing can gain privileges.** Box work runs as the host uid with no capabilities and cannot regain privileges, in a VM with its own kernel. | In a box on the built-in `default` image, a grandchild of an exec'd command (fork then exec) has the host uid, every capability set empty and `NoNewPrivs` 1, and its `unshare -U` fails with `ENOSPC`. The box's root is not writable, and its `/tmp` is. PID 1 keeps only `CAP_SYS_ADMIN` and has `NoNewPrivs` 1 in `/proc/1/status`, read through `box exec`, and the exec service is the host uid with every capability set empty. Control: a plain child runs in the same box, and the grandchild's `unshare(0)` succeeds. Two boxes report different `/proc/sys/kernel/random/boot_id` values, and on Linux each differs from the host's, so each box boots its own kernel. |
 | 8 | **Losing the owner fails closed.** If the owner dies, the box loses its way out, and on Linux its VM ends with it. Its claim stays unclean, refusing its name, until a prune retires it once the VM is gone. | A request through the box's route reaches a host fixture that holds it open. SIGKILL of `box up` closes that connection; another state root sees the owner dead and the box `unclean`, a restart of the name is refused `name-in-use`, `box prune` retires the claim, and the name is reusable. SIGKILL of a detached project owner while a session runs makes the client exit 125; on Linux no host process is left below the owner, the VMM included. Control: before the kill, another state root lists the owner alive. |
-| 10 | **Disk-project branches and tags cross only through the Git remote.** A fetch writes box branches only under `refs/remotes/box/*` and adds only new tags; it never moves or deletes the host's own branches or tags, except as the threat model lists. A push lands only in the box's `refs/remotes/host/*` and its tags. Crossing carries no hook or configuration. | (a) A box that writes its own listing names a branch at a host-only commit. `git fetch box` fails naming that branch, no ref under `refs/remotes/box/` changes, and `.git/objects` is unchanged. So does a bundle whose pack also carries an unreachable tag of a tag of a missing commit, failing naming that commit; and, with the host a partial clone of a local promisor, a listing that names the branch at a commit only the promisor holds and a bundle naming it as a prerequisite. (b) Separately, a valid listing carries a tag named like a host tag at another object. After `git fetch --force --tags --prune --prune-tags box`, every host tag and branch is where it was. The box then commits hooks under every client-side name, `core.hooksPath`, `.husky/` and `.githooks/`; the host fetches, merges and checks out twice, and nothing planted runs. With `push.followTags`, `git push box main` lands main only in the box's `refs/remotes/host/main` and its annotated tags as box tags, and changes no box working-tree file; after it and after a repeat, the host's `refs/remotes/box/main` is the box's own main. A fresh start leaves the project disk empty and the host's `.git/config` byte-identical; the first push creates the box repository. Control: a host hook runs, and a legitimate branch and new tag land under `refs/remotes/box/*` and `refs/tags/*`. |
+| 10 | **Disk-project branches and tags cross only through the Git remote.** A fetch writes box branches only under `refs/remotes/box/*` and adds only new tags; it never moves or deletes the host's own branches or tags, except as the threat model lists. A push lands only in the box's `refs/remotes/host/*` and its tags. Crossing carries no hook or configuration. | (a) A box that writes its own listing names a branch at a host-only commit. `git fetch box` fails naming that branch, no ref under `refs/remotes/box/` changes, and `.git/objects` is unchanged. So does a bundle whose pack also carries an unreachable tag of a tag of a missing commit, failing naming that commit; and, with the host a partial clone of a local promisor, a listing that names the branch at a commit only the promisor holds and a bundle naming it as a prerequisite. (b) Separately, a valid listing carries a tag named like a host tag at another object. After `git fetch --force --tags --prune --prune-tags box`, every host tag and branch is where it was. The box then commits hooks under every client-side name, `core.hooksPath`, `.husky/` and `.githooks/`; the host fetches, merges and checks out twice, and nothing planted runs. With `push.followTags`, `git push box main` lands main only in the box's `refs/remotes/host/main` and its annotated tags as box tags, and changes no box working-tree file; after it and after a repeat, the host's `refs/remotes/box/main` is the box's own main. A fresh start leaves the guest project root `/work/<name>` empty and the host's `.git/config` byte-identical; the first push creates the box repository. Control: a host hook runs, and a legitimate branch and new tag land under `refs/remotes/box/*` and `refs/tags/*`. |
 | 11 | **Disks persist and attach exclusively.** A disk outlives its box. One box at a time writes it, and a disk left unclean is not read until a writable run recovers it. Free extents of at least 1 MiB inside a disk are returned to the host by the next stop. | Two writable `up`s race for one new disk: exactly one runs, and the other is refused `disk-in-use`. After the writer's owner is SIGKILLed, a read-only attachment is refused `disk-in-use` while the dead box's claim stands; once `box prune` retires it, the same attachment is refused `disk-unclean` until a writable run ends. `disk rm` of an attached disk is refused `disk-in-use`. The writable run that recovers the disk writes a 256 MiB file, deletes it and makes the disk's root mode 0700; the image's allocated bytes on the host are still at least 240 MiB above the start, and after the stop at least 240 MiB below that. Control: a file one box writes is read by the next box that attaches the disk and, after that trim, by the read-only box; the image grew by at least 240 MiB when the file was written. |
 | 15 | **Cleanup removes only what pinfold made, and never a live project.** `clean` never removes a live project's state or disks, or host files; `clean --idle` without `--all-projects` removes only the current folder's project; and `clean --dry-run` removes nothing. | A kept project with a live box and no clients, beside an idle project, and an artifact version no pin names. `clean --dry-run` from a state root whose daily pass is due keeps that version. `clean --idle 0s` from the live project's folder keeps the idle project's state and disks. Then `clean --idle 0s --all-projects` keeps the live project's: its state directory is unchanged, its disks remain, and a write still reads back through its box. The idle project's checkout tree and configuration file are unchanged. Control: `clean --idle 0s` from the idle project's own folder removes its state and disks and the unpinned version. |
 | 26 | **Credentials stay on the host.** pinfold adds a route's credential at the proxy, on every request to a routed host, followed URLs included, and never puts it in the box; an upstream that returns it can still hand it back (threat model). A `from` variable's, 1Password reference's or `PINFOLD_ENV_` value reaches the box's environment, never host argv, the runtime's records or a file pinfold writes. | One box with an injecting route and Claude, GitHub and Pi login routes at host fixtures, plus a `from` variable, a 1Password reference (a stand-in `op`) and a `PINFOLD_ENV_` value. A launch whose reference the stand-in refuses exits 125 with none of `op`'s output. The guest sends its own credential fields, in other letter cases and under a `Connection` nomination, through each route, a followed `upload_url` included: each fixture receives only the host's credential, and a credential query gets 403 `login credential query` with no upstream request. No route credential, plain, hex or as the GitHub Basic value, is in the box's environment, any file it can read, its home disk or the egress log. On the host no secret, plain, hex or as that Basic value, is in any file under the state, config or cache roots or in any process argv. A configuration literal is in its own file and no other. Control: the same request without the query succeeds; the `from`, reference and `PINFOLD_ENV_` values arrive in the box's environment; the box search finds a canary on the home disk and `ps` one in the session's argv; the session differing only in the refused reference starts; Claude and Pi each complete a fixture exchange through their generated configuration. |
