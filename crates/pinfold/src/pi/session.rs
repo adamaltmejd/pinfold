@@ -7,7 +7,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -590,22 +590,6 @@ async fn admission(
     }
 }
 
-async fn probe(
-    root: &Path,
-    locator: &Locator,
-    signals: &mut Signals,
-    deadline: Instant,
-) -> io::Result<Option<crate::config::ProjectMount>> {
-    let reply = probe_reply(root, locator, signals, deadline).await?;
-    match reply {
-        Reply::Compatible { mount } => Ok(Some(mount)),
-        Reply::Draining { generation } if Some(&generation) == locator.generation.as_ref() => {
-            Ok(None)
-        }
-        other => Err(reply_error(other)),
-    }
-}
-
 fn running_profile(locator: &Locator) -> Option<String> {
     runs::launch_profile(locator.generation.as_deref()?, &locator.name)
 }
@@ -686,19 +670,12 @@ struct Lease {
     writer: OwnedWriteHalf,
     replies: mpsc::Receiver<io::Result<Reply>>,
     reader: tokio::task::JoinHandle<()>,
-    child: Option<Child>,
     ended: Option<io::Result<()>>,
     reason: Option<String>,
     draining: bool,
 }
 impl Lease {
-    fn new(
-        stream: UnixStream,
-        name: String,
-        generation: String,
-        child: Option<Child>,
-        mount: ProjectMount,
-    ) -> Self {
+    fn new(stream: UnixStream, name: String, generation: String, mount: ProjectMount) -> Self {
         let (mut read, writer) = stream.into_split();
         let (send, replies) = mpsc::channel(2);
         let reader = tokio::spawn(async move {
@@ -718,7 +695,6 @@ impl Lease {
             writer,
             replies,
             reader,
-            child,
             ended: None,
             reason: None,
             draining: false,
@@ -802,9 +778,6 @@ impl Lease {
         let reported = self.report_end(signals).await;
         self.reader.abort();
         let _ = (&mut self.reader).await;
-        if let Some(child) = &mut self.child {
-            let _ = child.try_wait();
-        }
         if signals.last().is_some() && self.ended.is_none() {
             return Err(io::ErrorKind::Interrupted.into());
         }
@@ -825,16 +798,19 @@ async fn admit(
     loop {
         let (launch, deadline, discovered) = locked_discovery(root, signals, &mut noticed).await?;
         if let Some(locator) = discovered {
-            let mount = match probe(root, &locator, signals, deadline).await {
-                Ok(Some(mount)) => mount,
-                Ok(None) => {
+            let mount = match probe_reply(root, &locator, signals, deadline).await {
+                Ok(Reply::Compatible { mount }) => mount,
+                Ok(Reply::Draining { generation })
+                    if Some(&generation) == locator.generation.as_ref() =>
+                {
                     wait_name(&locator.name, signals, None).await?;
                     continue;
                 }
-                Err(_error) if retired_or_removing(&locator)? => {
+                _ if retired_or_removing(&locator)? => {
                     wait_name(&locator.name, signals, None).await?;
                     continue;
                 }
+                Ok(other) => return Err(reply_error(other)),
                 Err(error) => return Err(error),
             };
             let Resolved {
@@ -874,13 +850,7 @@ async fn admit(
             };
             match reply {
                 Reply::Admitted { name, generation } => {
-                    return Ok(Some(Lease::new(
-                        stream,
-                        name,
-                        generation,
-                        None,
-                        config.mount,
-                    )));
+                    return Ok(Some(Lease::new(stream, name, generation, config.mount)));
                 }
                 Reply::Kept { rex, .. } => {
                     drop(launch);
@@ -901,14 +871,13 @@ async fn admit(
             .check_worktree(resolved.config.mount)?;
         let resolved = read_op(resolved, signals).await?;
         let mount = resolved.config.mount;
-        let mut child = spawn_owner(
+        let (mut stream, mut diagnostics) = spawn_owner(
             &resolved.snapshot,
             &resolved.values,
             &launch,
             executable,
             &_maintenance,
         )?;
-        let mut stream = child.0;
         let sent = wire::write::<Request>(
             &mut stream,
             Request::Bootstrap {
@@ -921,7 +890,7 @@ async fn admit(
         .await;
         if let Err(error) = sent {
             drop(stream);
-            bootstrap_diagnostics(&mut child.2, signals).await?;
+            bootstrap_diagnostics(&mut diagnostics, signals).await?;
             return Err(error);
         }
         let mut draining = None;
@@ -964,23 +933,16 @@ async fn admit(
             Ok(reply) => reply,
             Err(error) => {
                 drop(stream);
-                bootstrap_diagnostics(&mut child.2, signals).await?;
+                bootstrap_diagnostics(&mut diagnostics, signals).await?;
                 return Err(error);
             }
         };
-        bootstrap_diagnostics(&mut child.2, signals).await?;
+        bootstrap_diagnostics(&mut diagnostics, signals).await?;
         match reply {
             Reply::Admitted { name, generation } => {
-                return Ok(Some(Lease::new(
-                    stream,
-                    name,
-                    generation,
-                    Some(child.1),
-                    mount,
-                )));
+                return Ok(Some(Lease::new(stream, name, generation, mount)));
             }
             Reply::Kept { rex, .. } => {
-                let _ = child.1.try_wait();
                 let _ = forward_diagnostics("pinfold start: started", signals).await;
                 let _ = rex::report(rex, signals).await;
                 return Ok(None);
@@ -1049,7 +1011,7 @@ fn spawn_owner(
     launch: &File,
     executable: &File,
     maintenance: &File,
-) -> io::Result<(UnixStream, Child, Diagnostics)> {
+) -> io::Result<(UnixStream, Diagnostics)> {
     let (client, owner) = {
         let _guard = crate::core::process::fork_guard();
         std::os::unix::net::UnixStream::pair()?
@@ -1129,7 +1091,7 @@ fn spawn_owner(
         }
         Ok(kept)
     });
-    Ok((client, child, Diagnostics { stop, worker }))
+    Ok((client, Diagnostics { stop, worker }))
 }
 
 async fn bootstrap_diagnostics(drain: &mut Diagnostics, signals: &mut Signals) -> io::Result<()> {
@@ -1999,28 +1961,21 @@ async fn serve(
         if teardown.is_err() {
             runs::write_teardown_failure(&generation);
         }
+        let ended = || Reply::Ended {
+            generation: generation.clone(),
+            reason: reason.clone(),
+            teardown_ok: teardown.is_ok(),
+        };
         if let Some(mut writer) = final_leave {
             let reply = if teardown.is_ok() && reason == "sessions-ended" {
                 Reply::Left {}
             } else {
-                Reply::Ended {
-                    generation: generation.clone(),
-                    reason: reason.clone(),
-                    teardown_ok: teardown.is_ok(),
-                }
+                ended()
             };
             let _ = wire::write::<Reply>(&mut writer, reply).await;
         }
         for (_, mut writer) in leases {
-            let _ = wire::write::<Reply>(
-                &mut writer,
-                Reply::Ended {
-                    generation: generation.clone(),
-                    reason: reason.clone(),
-                    teardown_ok: teardown.is_ok(),
-                },
-            )
-            .await;
+            let _ = wire::write::<Reply>(&mut writer, ended()).await;
         }
         let _ = drain_done.send(true);
         teardown.and_then(|()| serving_error.map_or(Ok(0), Err))
@@ -2523,13 +2478,9 @@ pub(crate) async fn borrow(root: &Path, signals: &mut Signals) -> io::Result<Cro
                 continue;
             };
             match reply {
-                Reply::Admitted { name, generation } => Some(Lease::new(
-                    stream,
-                    name,
-                    generation,
-                    None,
-                    ProjectMount::Disk,
-                )),
+                Reply::Admitted { name, generation } => {
+                    Some(Lease::new(stream, name, generation, ProjectMount::Disk))
+                }
                 other => return Err(reply_error(other)),
             }
         } else {
