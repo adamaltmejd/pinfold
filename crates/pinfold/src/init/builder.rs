@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 use super::exec_wire::{FAILED, read_frame, write_frame};
 use super::firecracker::{self, READY};
-use crate::image_limits::{OCI_BYTES, ROOT_BYTES};
+use super::{OCI_BYTES, ROOT_BYTES};
 
 /// What BuildKit's garbage collection keeps of the 24 GiB cache disk when a
 /// builder starts. One build then adds at most a root and its OCI export on

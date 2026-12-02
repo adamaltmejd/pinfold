@@ -3,7 +3,6 @@ mod config;
 mod core;
 mod dirs;
 use crate::init::formatting;
-mod image_limits;
 mod init;
 mod pi;
 mod update;
@@ -38,10 +37,7 @@ fn main() -> ExitCode {
     let (verb, args) = if helper {
         ("remote", &rest[..])
     } else {
-        (
-            rest.first().map(String::as_str).unwrap_or_default(),
-            rest.get(1..).unwrap_or_default(),
-        )
+        (rest[0].as_str(), &rest[1..])
     };
     let run: fn(&[String]) -> io::Result<i32> = match verb {
         "--version" | "-V" => {
