@@ -1997,7 +1997,9 @@ its project.
   value and an empty one differ; a route declaration compares as parsed,
   so an omitted `headers` or `prefix` equals an empty one. Command
   metadata, refreshed Codex tokens, recipe freshness, and seed/shared-file
-  contents are excluded. HOME is canonicalized like the other host roots.
+  contents are excluded. The host roots are the config, state and cache
+  roots and HOME, each canonicalized, and `CODEX_HOME` as set, which
+  selects the Codex login the helper reads.
   HEAD, refs, index contents and mtimes are excluded too. Host and box edits
   and commits do not cause `config-changed`. For a share, the owner also checks the root `.git`
   marker without following it, on every Probe and immediately before every
