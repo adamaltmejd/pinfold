@@ -1,9 +1,7 @@
 //! Guarantee 48: a share reaches only its folder by path, a read-only
 //! folder is read-only, and a project holding a protected path is refused.
 
-use std::collections::hash_map::RandomState;
 use std::fs;
-use std::hash::{BuildHasher, Hasher};
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::time::Duration;
@@ -147,7 +145,7 @@ fn read_only_folder(env: &TestEnv, project: &Project) {
     let stop = project.pinfold(&["stop"]);
     assert_eq!(stop.code, 0, "{stop:?}");
     // A guest path and content no image holds.
-    let token = format!("{:016x}", RandomState::new().build_hasher().finish());
+    let token = e2e::random();
     let guest = format!("/folder-{token}");
     let content = format!("note {token}\n");
     let folder = env.root().join("folder");

@@ -601,11 +601,6 @@ impl Client {
             .unwrap_or_else(|error| panic!("client {}: no line: {error}", self.child.id()))
     }
 
-    /// The client's pid.
-    pub fn id(&self) -> u32 {
-        self.child.id()
-    }
-
     /// In a [`READER`] session: run `line`, and return the lines it printed.
     /// The whole exchange is bounded by the command timeout.
     pub fn ask(&mut self, line: &str) -> Vec<String> {
@@ -1206,6 +1201,17 @@ fn exit_code(status: ExitStatus) -> i32 {
     status
         .code()
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
+}
+
+/// A throwaway random word.
+pub fn random() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    format!(
+        "{:016x}",
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
+    )
 }
 
 /// A box name unique to this suite run and test.
