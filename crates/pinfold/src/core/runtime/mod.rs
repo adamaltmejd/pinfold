@@ -363,7 +363,25 @@ pub trait Runtime: Sync {
 
     /// Every disk in this state root.
     fn list_disks(&self) -> io::Result<Vec<DiskInfo>> {
-        list_disk_images()
+        use std::os::unix::fs::MetadataExt;
+        let mut disks = Vec::new();
+        for entry in crate::dirs::entries(&disks_dir()?)? {
+            let path = entry.path();
+            let Some(name) = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_suffix(".ext4"))
+            else {
+                continue;
+            };
+            let metadata = entry.metadata()?;
+            disks.push(DiskInfo {
+                name: name.to_string(),
+                size: metadata.len(),
+                allocated: metadata.blocks() * 512,
+            });
+        }
+        Ok(disks)
     }
 
     /// Remove a disk no box attaches.
@@ -400,29 +418,6 @@ pub(crate) fn disks_dir() -> io::Result<PathBuf> {
 
 pub(crate) fn disk_path(name: &str) -> io::Result<PathBuf> {
     Ok(disks_dir()?.join(format!("{name}.ext4")))
-}
-
-/// Every disk image in this state root.
-fn list_disk_images() -> io::Result<Vec<DiskInfo>> {
-    use std::os::unix::fs::MetadataExt;
-    let mut disks = Vec::new();
-    for entry in crate::dirs::entries(&disks_dir()?)? {
-        let path = entry.path();
-        let Some(name) = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_suffix(".ext4"))
-        else {
-            continue;
-        };
-        let metadata = entry.metadata()?;
-        disks.push(DiskInfo {
-            name: name.to_string(),
-            size: metadata.len(),
-            allocated: metadata.blocks() * 512,
-        });
-    }
-    Ok(disks)
 }
 
 /// The box's environment in order, a later entry winning: the spec's, a
