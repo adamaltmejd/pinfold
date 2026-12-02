@@ -2280,7 +2280,7 @@ starts: the client names the key and the variable on stderr and exits 125. The v
 `PINFOLD_ENV_` value does: in the environment of the detached owner and
 in the admission snapshot, held in memory and
 sent over the private project socket. The owner starts the box with the
-snapshot's values. The value travels to the owner beside the startup snapshot, never in a
+snapshot's values. An `op` value travels to the owner beside the startup snapshot, never in a
 host environment or in any snapshot a joining client sends; the owner refuses
 as `session-protocol`, before recording anything, values that are not
 exactly the declared references, each once, within the read's bounds.
