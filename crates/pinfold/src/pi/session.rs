@@ -272,10 +272,6 @@ fn running_owners() -> io::Result<Vec<Locator>> {
     Ok(owners)
 }
 
-fn running_roots() -> io::Result<Vec<PathBuf>> {
-    Ok(running_owners()?.into_iter().map(|o| o.root).collect())
-}
-
 /// How `stop` names `root` to a caller: its project name, or its id when
 /// another running project shares the name.
 fn stop_target_name(root: &Path, running: &[PathBuf]) -> String {
@@ -343,26 +339,16 @@ fn close_only(lock: Flock<File>) -> File {
     unsafe { File::from_raw_fd(lock.as_raw_fd()) }
 }
 fn try_launch(root: &Path) -> io::Result<Option<File>> {
-    match Flock::lock(
-        ownership::open_lock(&launch_key(root))?,
-        FlockArg::LockExclusiveNonblock,
-    ) {
-        Ok(lock) => Ok(Some(close_only(lock))),
-        Err((_, nix::errno::Errno::EAGAIN)) => Ok(None),
-        Err((_, error)) => Err(error.into()),
-    }
+    Ok(ownership::try_lock(&launch_key(root), FlockArg::LockExclusiveNonblock)?.map(close_only))
 }
 async fn maintenance(root: &Path, signals: &mut Signals) -> io::Result<File> {
     let deadline = Instant::now() + CONTROL;
+    let key = format!("project:{}", state::project_id(root));
     loop {
-        match Flock::lock(
-            ownership::open_lock(&format!("project:{}", state::project_id(root)))?,
-            FlockArg::LockSharedNonblock,
-        ) {
-            Ok(lock) => return Ok(close_only(lock)),
-            Err((_, nix::errno::Errno::EAGAIN)) => wait_tick(signals, Some(deadline)).await?,
-            Err((_, error)) => return Err(error.into()),
+        if let Some(lock) = ownership::try_lock(&key, FlockArg::LockSharedNonblock)? {
+            return Ok(close_only(lock));
         }
+        wait_tick(signals, Some(deadline)).await?;
     }
 }
 async fn launch_lock(root: &Path, signals: &mut Signals, noticed: &mut bool) -> io::Result<File> {
@@ -2239,7 +2225,9 @@ fn here() -> io::Result<PathBuf> {
 fn elsewhere(root: &Path) -> Vec<String> {
     let mut lines = vec!["pinfold stop: no box running here".to_string()];
     // The listing is advice; a failure to read it leaves the report as it is.
-    let running = running_roots().unwrap_or_default();
+    let running: Vec<PathBuf> = running_owners()
+        .map(|owners| owners.into_iter().map(|o| o.root).collect())
+        .unwrap_or_default();
     let others: Vec<&PathBuf> = running.iter().filter(|other| *other != root).collect();
     if others.is_empty() {
         return lines;

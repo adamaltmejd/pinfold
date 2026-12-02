@@ -67,7 +67,7 @@ pub(crate) fn try_flock(file: File, mode: FlockArg) -> io::Result<Option<Flock<F
     }
 }
 
-fn try_lock(key: &str, mode: FlockArg) -> io::Result<Option<Flock<File>>> {
+pub(crate) fn try_lock(key: &str, mode: FlockArg) -> io::Result<Option<Flock<File>>> {
     try_flock(open_lock(key)?, mode)
 }
 
