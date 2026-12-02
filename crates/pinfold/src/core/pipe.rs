@@ -1,4 +1,5 @@
-//! Nonblocking subprocess pipes with absolute deadlines and cancellation.
+//! Nonblocking pipes and sockets with optional absolute deadlines and
+//! cancellation.
 
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
@@ -25,8 +26,9 @@ pub(crate) fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
     }
 }
 
+/// `Duration::MAX` with no deadline.
 pub(super) fn remaining(
-    deadline: Instant,
+    deadline: impl Into<Option<Instant>>,
     cancel: Option<&AtomicBool>,
     operation: &str,
 ) -> io::Result<Duration> {
@@ -37,6 +39,9 @@ pub(super) fn remaining(
             format!("{operation} cancelled"),
         ));
     }
+    let Some(deadline) = deadline.into() else {
+        return Ok(Duration::MAX);
+    };
     deadline
         .checked_duration_since(Instant::now())
         .ok_or_else(|| {
@@ -51,10 +56,11 @@ pub(super) fn remaining(
 pub(super) fn read(
     source: &mut (impl Read + AsFd),
     buffer: &mut [u8],
-    deadline: Instant,
+    deadline: impl Into<Option<Instant>>,
     cancel: Option<&AtomicBool>,
     operation: &str,
 ) -> io::Result<usize> {
+    let deadline = deadline.into();
     loop {
         remaining(deadline, cancel, operation)?;
         match source.read(buffer) {
@@ -78,10 +84,11 @@ pub(super) fn read(
 pub(crate) fn write_all(
     sink: &mut (impl Write + AsFd),
     mut bytes: &[u8],
-    deadline: Instant,
+    deadline: impl Into<Option<Instant>>,
     cancel: Option<&AtomicBool>,
     operation: &str,
 ) -> io::Result<()> {
+    let deadline = deadline.into();
     while !bytes.is_empty() {
         remaining(deadline, cancel, operation)?;
         match sink.write(bytes) {
@@ -124,10 +131,10 @@ pub(crate) fn read_line(
 }
 
 /// A nonblocking stream whose reads and writes wait for it until
-/// `deadline`, and fail on cancellation.
+/// `deadline`, if any, and fail on cancellation.
 pub(crate) struct Bounded<'a, T> {
     pub stream: T,
-    pub deadline: Instant,
+    pub deadline: Option<Instant>,
     pub cancel: Option<&'a AtomicBool>,
     pub operation: &'a str,
 }
@@ -177,10 +184,11 @@ impl<T: Write + AsFd> Write for Bounded<'_, T> {
 pub(super) fn wait_ready(
     fd: Option<std::os::fd::BorrowedFd<'_>>,
     events: PollFlags,
-    deadline: Instant,
+    deadline: impl Into<Option<Instant>>,
     cancel: Option<&AtomicBool>,
     operation: &str,
 ) -> io::Result<()> {
+    let deadline = deadline.into();
     loop {
         let timeout = remaining(deadline, cancel, operation)?.min(CANCEL_INTERVAL);
         let mut fds: Vec<_> = fd.into_iter().map(|fd| PollFd::new(fd, events)).collect();

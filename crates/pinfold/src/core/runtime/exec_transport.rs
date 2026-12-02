@@ -12,10 +12,9 @@ use nix::libc;
 use nix::poll::{PollFd, PollFlags, poll};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 pub(crate) fn put(payload: &mut Vec<u8>, bytes: &[u8]) {
@@ -274,57 +273,38 @@ fn relay(
                 send_failure = Some(error);
                 deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
             }
+            let watch = |on: bool, fd: RawFd, events| libc::pollfd {
+                fd: if on { fd } else { -1 },
+                events,
+                revents: 0,
+            };
             let mut fds = [
-                libc::pollfd {
-                    fd: if connected {
-                        from_box.as_fd().as_raw_fd()
-                    } else {
-                        -1
-                    },
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-                libc::pollfd {
-                    fd: if connected && writable && writer.pending() {
-                        to_box.as_fd().as_raw_fd()
-                    } else {
-                        -1
-                    },
-                    events: libc::POLLOUT,
-                    revents: 0,
-                },
-                libc::pollfd {
-                    fd: if input_open && input.is_empty() && input_credit != 0 {
-                        stdin.as_raw_fd()
-                    } else {
-                        -1
-                    },
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-                libc::pollfd {
-                    fd: if !closed[0] && !output[0].is_empty() {
-                        stdout.as_raw_fd()
-                    } else {
-                        -1
-                    },
-                    events: libc::POLLOUT,
-                    revents: 0,
-                },
-                libc::pollfd {
-                    fd: if !closed[1] && !output[1].is_empty() {
-                        stderr.as_raw_fd()
-                    } else {
-                        -1
-                    },
-                    events: libc::POLLOUT,
-                    revents: 0,
-                },
-                libc::pollfd {
-                    fd: winch.map_or(-1, |winch| winch.read.as_raw_fd()),
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
+                watch(connected, from_box.as_raw_fd(), libc::POLLIN),
+                watch(
+                    connected && writable && writer.pending(),
+                    to_box.as_raw_fd(),
+                    libc::POLLOUT,
+                ),
+                watch(
+                    input_open && input.is_empty() && input_credit != 0,
+                    stdin.as_raw_fd(),
+                    libc::POLLIN,
+                ),
+                watch(
+                    !closed[0] && !output[0].is_empty(),
+                    stdout.as_raw_fd(),
+                    libc::POLLOUT,
+                ),
+                watch(
+                    !closed[1] && !output[1].is_empty(),
+                    stderr.as_raw_fd(),
+                    libc::POLLOUT,
+                ),
+                watch(
+                    winch.is_some(),
+                    winch.map_or(-1, |winch| winch.read.as_raw_fd()),
+                    libc::POLLIN,
+                ),
             ];
             let timeout = deadline.map_or(100, |end| {
                 end.saturating_duration_since(Instant::now())
@@ -363,72 +343,4 @@ fn relay(
     })();
     // Once EXIT was observed, later drain or terminal-query errors cannot replace it.
     result.or_else(|error| completed.ok_or(error))
-}
-
-/// A nonblocking startup connection whose reads and writes end on `cancel`,
-/// checked at least every 100 ms while blocked.
-pub(super) struct Cancellable<'a, T> {
-    connection: T,
-    cancel: &'a AtomicBool,
-}
-
-impl<'a, T: AsFd> Cancellable<'a, T> {
-    pub(super) fn startup(connection: T, cancel: &'a AtomicBool) -> Self {
-        Self { connection, cancel }
-    }
-
-    /// Not Interrupted: buffered copy routines retry it rather than ending
-    /// the transfer.
-    fn check(&self) -> io::Result<()> {
-        check_cancel(self.cancel)
-            .map_err(|_| io::Error::new(io::ErrorKind::ConnectionAborted, "startup cancelled"))
-    }
-
-    fn wait(&self, events: PollFlags) -> io::Result<()> {
-        loop {
-            self.check()?;
-            let mut fds = [PollFd::new(self.connection.as_fd(), events)];
-            match poll(&mut fds, 100u16) {
-                Err(Errno::EINTR) => continue,
-                Err(error) => return Err(error.into()),
-                // None: bits nix does not know, still an event.
-                Ok(_) if fds[0].any() != Some(false) => return Ok(()),
-                Ok(_) => {}
-            }
-        }
-    }
-}
-
-impl<T: Read + AsFd> Read for Cancellable<'_, T> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        loop {
-            self.check()?;
-            match self.connection.read(buffer) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    self.wait(PollFlags::POLLIN)?;
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                result => return result,
-            }
-        }
-    }
-}
-
-impl<T: Write + AsFd> Write for Cancellable<'_, T> {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        loop {
-            self.check()?;
-            match self.connection.write(buffer) {
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    self.wait(PollFlags::POLLOUT)?;
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                result => return result,
-            }
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }

@@ -9,9 +9,10 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use super::exec_transport::{Cancellable, put};
+use super::exec_transport::put;
 use super::vsock::{self, Dial};
 use crate::core::disk::{self, Directory, Fill, Seeding};
+use crate::core::pipe::Bounded;
 use crate::core::plan::{Env, MountKind, Plan, Values};
 use crate::core::proxy::{NO_PROXY, PROXY_URL};
 use crate::formatting::terminal_text;
@@ -203,7 +204,12 @@ impl Boot {
         cancel: &AtomicBool,
     ) -> io::Result<()> {
         stream.set_nonblocking(true)?;
-        let mut transport = Cancellable::startup(&stream, cancel);
+        let mut transport = Bounded {
+            stream: &stream,
+            deadline: None,
+            cancel: Some(cancel),
+            operation: "box boot",
+        };
         let sent = (|| {
             write_frame(&mut transport, BOOT, &self.request)?;
             for fill in &self.fills {
