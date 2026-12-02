@@ -17,6 +17,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use super::r#box::{Box, Shutdown, Signals, UpError};
 use super::plan::{Disk, Plan};
+use super::process::AsyncCommandGuard;
 use super::runtime;
 use crate::init::{
     ABORT, CONTENT_BYTES, ENTRIES, METADATA_BYTES, PATH_BYTES, STREAM_DIR, STREAM_END,
@@ -63,10 +64,9 @@ pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i3
         let mut command = runtime::runtime().exec_command(&plan.name, &args)?;
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut active_file = None;
-        let spawned = {
-            let _guard = crate::core::process::fork_guard();
-            tokio::process::Command::from(command).kill_on_drop(true).spawn()
-        };
+        let spawned = tokio::process::Command::from(command)
+            .kill_on_drop(true)
+            .spawn_guarded();
         let copied = match spawned {
             Err(error) => Err(error),
             Ok(mut child) => {

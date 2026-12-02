@@ -370,14 +370,6 @@ pub trait Runtime: Sync {
     fn remove_disk(&self, name: &str) -> io::Result<()> {
         crate::core::absent_ok(std::fs::remove_file(disk_path(name)?))
     }
-
-    /// Make the writes a box finished on the disk durable on the host.
-    /// Each guest write the VMM completed is in the image file, and VZ's
-    /// full synchronization makes guest flushes durable; this makes the
-    /// image's own data and metadata so.
-    fn sync_disk(&self, name: &str) -> io::Result<()> {
-        std::fs::File::open(disk_path(name)?)?.sync_all()
-    }
 }
 
 /// The `/tmp` scratch image's size (Always applied).
@@ -402,7 +394,7 @@ pub(crate) fn disk_mkfs_options() -> Vec<String> {
 }
 
 /// `$XDG_STATE_HOME/pinfold/disks`.
-fn disks_dir() -> io::Result<PathBuf> {
+pub(crate) fn disks_dir() -> io::Result<PathBuf> {
     Ok(crate::dirs::state_dir()?.join("disks"))
 }
 

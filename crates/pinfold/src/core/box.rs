@@ -881,7 +881,7 @@ async fn start(
     }
     // A new disk holds its `from` once the guest is ready, so it stays
     // even if a later step fails.
-    disk::filled(runtime, &progress.claimed.created).map_err(Stop::Failed)?;
+    disk::filled(&progress.claimed.created).map_err(Stop::Failed)?;
     progress.claimed.created.clear();
     let actual = runtime.finish_start(&plan.name)?;
     Ok((actual, egress_log))
