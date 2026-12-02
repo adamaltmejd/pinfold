@@ -5,7 +5,7 @@
 //! generation's vsock socket relays other processes' exec connections.
 
 use std::collections::BTreeMap;
-use std::ffi::{CString, OsString};
+use std::ffi::CString;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::AsFd;
@@ -213,7 +213,7 @@ pub struct Prepared {
     initramfs: PathBuf,
     root_disk: PathBuf,
     tmp: PathBuf,
-    image_env: Vec<(OsString, OsString)>,
+    image_env: Vec<(String, String)>,
     /// The generated mounts' guest paths, attached after the disks' fills.
     generated: Vec<PathBuf>,
 }
@@ -245,10 +245,7 @@ pub fn prepare(
         root_disk,
         tmp,
         generated: generated.to_vec(),
-        image_env: image_env
-            .into_iter()
-            .map(|(key, value)| (key.into(), value.into()))
-            .collect(),
+        image_env,
     })
 }
 

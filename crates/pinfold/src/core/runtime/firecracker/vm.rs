@@ -1,6 +1,6 @@
 //! One box's VM: what a start prepares, the boot handshake, and `down`.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -51,7 +51,7 @@ pub struct Prepared {
     /// Each mount's read-only image, in the plan's order.
     mounts: Vec<PathBuf>,
     /// The image's `Env`, the defaults under the spec's.
-    image_env: Vec<(OsString, OsString)>,
+    image_env: Vec<(String, String)>,
     generated: Vec<PathBuf>,
 }
 
@@ -89,10 +89,7 @@ pub fn prepare(
         tmp,
         mounts,
         generated: generated.to_vec(),
-        image_env: image_env
-            .into_iter()
-            .map(|(key, value)| (key.into(), value.into()))
-            .collect(),
+        image_env,
     })
 }
 
