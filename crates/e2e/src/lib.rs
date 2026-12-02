@@ -433,10 +433,27 @@ pub struct Project<'a> {
 }
 
 impl<'a> Project<'a> {
-    /// A new project, configured as on a first run ([`Project::configure`]).
+    /// A new project, configured with `config edit` as on a first run: a
+    /// share on macOS, a disk on Linux.
     pub fn new(env: &'a TestEnv, name: &str) -> Project<'a> {
         let mut project = Project::unconfigured(env, name);
-        project.configure();
+        let projects = env.config_home().join("pinfold/projects");
+        let before = if projects.is_dir() {
+            dir_names(&projects)
+        } else {
+            Vec::new()
+        };
+        project.pinfold(&["config", "edit"]).ok("config edit");
+        let new: Vec<String> = dir_names(&projects)
+            .into_iter()
+            .filter(|name| !before.contains(name))
+            .collect();
+        assert_eq!(
+            new.len(),
+            1,
+            "config edit's new project directories: {new:?}"
+        );
+        project.config_dir = Some(projects.join(&new[0]));
         project
     }
 
@@ -456,28 +473,6 @@ impl<'a> Project<'a> {
             root,
             config_dir: None,
         }
-    }
-
-    /// Create the project's configuration with `config edit`, as on a first
-    /// run: a share on macOS, a disk on Linux.
-    pub fn configure(&mut self) {
-        let projects = self.env.config_home().join("pinfold/projects");
-        let before = if projects.is_dir() {
-            dir_names(&projects)
-        } else {
-            Vec::new()
-        };
-        self.pinfold(&["config", "edit"]).ok("config edit");
-        let new: Vec<String> = dir_names(&projects)
-            .into_iter()
-            .filter(|name| !before.contains(name))
-            .collect();
-        assert_eq!(
-            new.len(),
-            1,
-            "config edit's new project directories: {new:?}"
-        );
-        self.config_dir = Some(projects.join(&new[0]));
     }
 
     pub fn root(&self) -> &Path {
@@ -1010,8 +1005,15 @@ pub struct Below(Vec<(u32, String)>);
 impl Below {
     /// Every live process below `pid`, with its command name; at least one.
     pub fn of(pid: u32) -> Below {
-        let parents: Vec<_> = live()
-            .map(|(child, _, parent, name)| (child, parent, name))
+        // Every process in /proc that is not a zombie.
+        let parents: Vec<_> = fs::read_dir("/proc")
+            .expect("read /proc")
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+            .filter_map(|child| {
+                let (state, parent, name) = stat(child)?;
+                (state != "Z").then_some((child, parent, name))
+            })
             .collect();
         let mut found = Vec::new();
         let mut frontier = vec![pid];
@@ -1043,9 +1045,9 @@ impl Below {
     }
 }
 
-/// `/proc/PID/stat`'s pid, state, parent pid and command name.
+/// `/proc/PID/stat`'s state, parent pid and command name.
 #[cfg(target_os = "linux")]
-fn stat(pid: u32) -> Option<(u32, String, u32, String)> {
+fn stat(pid: u32) -> Option<(String, u32, String)> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // `PID (COMM) STATE PPID PGRP SESSION ...`; COMM may hold spaces and
     // parentheses.
@@ -1054,18 +1056,7 @@ fn stat(pid: u32) -> Option<(u32, String, u32, String)> {
     let mut fields = tail.split_whitespace();
     let state = fields.next()?.to_string();
     let parent = fields.next()?.parse().ok()?;
-    Some((pid, state, parent, name.to_string()))
-}
-
-/// Every process in /proc that is not a zombie, as [`stat`] reads it.
-#[cfg(target_os = "linux")]
-fn live() -> impl Iterator<Item = (u32, String, u32, String)> {
-    fs::read_dir("/proc")
-        .expect("read /proc")
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
-        .filter_map(stat)
-        .filter(|(_, state, ..)| state != "Z")
+    Some((state, parent, name.to_string()))
 }
 
 /// Wait, bounded, until `pid` has exited (see [`exited`]).
