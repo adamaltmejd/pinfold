@@ -41,15 +41,15 @@ fn cleanup_removes_only_pinfolds_garbage() {
     }
 
     // A kept project with a live box and no clients: its one session wrote
-    // a file to its disk and one to the box's own /tmp, which a
-    // replacement box would not have, and ended.
+    // a file to its home disk, a disk on both OSes, and one to the box's
+    // own /tmp, which a replacement box would not have, and ended.
     let box_mark = format!("box-{}", std::process::id());
     live.pinfold(&["start"]).ok("start");
     live.pinfold(&[
         "--",
         "sh",
         "-c",
-        "echo kept > marker && echo \"$1\" > /tmp/e2e-box && sync",
+        "echo kept > \"$HOME/e2e-marker\" && echo \"$1\" > /tmp/e2e-box && sync",
         "sh",
         &box_mark,
     ])
@@ -131,7 +131,7 @@ fn cleanup_removes_only_pinfolds_garbage() {
     assert_eq!(contents(&live.state_dir), live_record);
     let read = live
         .project
-        .pinfold(&["--", "cat", "marker", "/tmp/e2e-box"]);
+        .pinfold(&["--", "sh", "-c", "cat \"$HOME/e2e-marker\" /tmp/e2e-box"]);
     assert_eq!(read.ok("read back"), format!("kept\n{box_mark}"));
 }
 
