@@ -813,7 +813,8 @@ Builder, converter and formatter VMs carry none.
   second over the box's vsock (Transport). The guest boots with `psi=1`.
   A shrink does not return all ballooned memory: VZ can keep guest
   memory resident, so the box's footprint may stay gigabytes above the
-  guest's use. Page cache alone triggers no shrink.
+  guest's use. Page cache alone triggers no shrink. Once host pressure
+  has stayed normal for 30 s, the balloon deflates fully.
 
 ### VMM jail
 
