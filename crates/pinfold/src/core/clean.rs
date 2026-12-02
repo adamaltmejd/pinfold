@@ -60,7 +60,7 @@ fn maintain_due() -> io::Result<()> {
         artifacts::unpinned_versions().and_then(remove_paths),
     );
     report("runs", runs::retired().and_then(remove_paths));
-    report("images", keep_two_images(None));
+    report("images", keep_newest_images(None));
     report("sockets", sweep_sockets());
     Ok(())
 }
@@ -330,14 +330,14 @@ pub fn path_bytes(path: &Path) -> u64 {
     }
 }
 
-/// Keep the newest two builds of every source any image names: each
+/// Keep the newest build of every source any image names: each
 /// non-empty family label, and every caller name a `localhost/pinfold/image-<NAME>`
 /// tag names. `only` limits the pass to one `(label, source)`, the one a
 /// build just made. One image listing and one box listing serve every
 /// source. Call it after dead boxes are pruned: its box listing is
 /// retention's one in-use rule. A failing source is reported and the rest
 /// continue.
-pub fn keep_two_images(only: Option<(Option<&str>, &str)>) -> io::Result<()> {
+pub fn keep_newest_images(only: Option<(Option<&str>, &str)>) -> io::Result<()> {
     let images = image::list_images()?;
     let in_use = in_use_images()?;
     let mut references = reference_counts(&images);
@@ -356,7 +356,8 @@ pub fn keep_two_images(only: Option<(Option<&str>, &str)>) -> io::Result<()> {
         if only.is_some_and(|only| only != (label, source.as_str())) {
             continue;
         }
-        if let Err(error) = keep_two_images_from(&images, &in_use, &mut references, label, &source)
+        if let Err(error) =
+            keep_newest_image_from(&images, &in_use, &mut references, label, &source)
         {
             eprintln!("pinfold: maintenance: images: {source}: {error}");
         }
@@ -365,7 +366,7 @@ pub fn keep_two_images(only: Option<(Option<&str>, &str)>) -> io::Result<()> {
 }
 
 /// The ids of the images every claimed box runs, and every image a start
-/// leases: the one in-use rule [`keep_two_images`] and [`remove_images`]
+/// leases: the one in-use rule [`keep_newest_images`] and [`remove_images`]
 /// share. Dead or alive, every claim counts.
 fn in_use_images() -> io::Result<BTreeSet<String>> {
     let mut ids = BTreeSet::new();
@@ -395,7 +396,7 @@ fn caller_source(reference: &str) -> Option<&str> {
 /// The entries in `images` for a source, one per reference. `label` is
 /// `Some` for a profile or a project, which carry `label = source`; it is
 /// `None` for a caller name, which lives only in its
-/// `localhost/pinfold/image-<NAME>` tags. The filter [`keep_two_images`] and
+/// `localhost/pinfold/image-<NAME>` tags. The filter [`keep_newest_images`] and
 /// [`remove_images`] share.
 fn source_images<'a>(
     images: &'a [ImageInfo],
@@ -422,14 +423,14 @@ fn reference_counts(images: &[ImageInfo]) -> BTreeMap<String, usize> {
     counts
 }
 
-/// Keep the newest two builds in [`source_images`], removing older build
+/// Keep the newest build in [`source_images`], removing older build
 /// tags, from a pass's listings: `images` and `in_use` are read once for
 /// every source, and `references` counts each image's tags as removals
 /// happen, so a later source sees what the earlier ones left. A tag of an
 /// image a listed box uses is removed while another reference still names
 /// the image; the image's last tag stays, and is reported like a failed
 /// removal.
-fn keep_two_images_from(
+fn keep_newest_image_from(
     images: &[ImageInfo],
     in_use: &BTreeSet<String>,
     references: &mut BTreeMap<String, usize>,
@@ -444,7 +445,7 @@ fn keep_two_images_from(
         }
     }
     let mut failures = Vec::new();
-    for ((built, reference), id) in builds.into_iter().rev().skip(2) {
+    for ((built, reference), id) in builds.into_iter().rev().skip(1) {
         if label.is_none() && !built.elapsed().is_ok_and(|age| age > CALLER_IMAGE_GRACE) {
             continue;
         }

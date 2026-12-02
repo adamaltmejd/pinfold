@@ -1159,8 +1159,8 @@ impl CleanPlan {
         }
     }
 
-    /// Remove everything the plan measured, then the builds past each
-    /// source's newest two. Image sizes are unmeasured: the runtime's image
+    /// Remove everything the plan measured, then the builds older than
+    /// each source's newest. Image sizes are unmeasured: the runtime's image
     /// list carries none. Returns how many disks it removed.
     fn remove(self, runtime: &dyn Runtime) -> io::Result<usize> {
         clean::prune_boxes(runtime, &self.boxes);
@@ -1235,7 +1235,7 @@ impl CleanPlan {
             }
         }
         drop(locks);
-        if let Err(error) = clean::keep_two_images(None) {
+        if let Err(error) = clean::keep_newest_images(None) {
             let _ = writeln!(io::stderr(), "pinfold clean: images: {error}; kept");
         }
         disk_failure.map_or(Ok(removed), Err)

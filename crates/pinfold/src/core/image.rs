@@ -181,9 +181,8 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
     if let Err(output) = result {
         return Ok(Err(output));
     }
-    // The second image is for rollback. A failure here is reported but never
-    // fails the build that succeeded.
-    if let Err(error) = clean::keep_two_images(Some((build.label, build.source))) {
+    // A failure here is reported but never fails the build that succeeded.
+    if let Err(error) = clean::keep_newest_images(Some((build.label, build.source))) {
         eprintln!("pinfold: maintenance: {error}");
     }
     // A runtime that cannot answer does not fail a build that succeeded.
