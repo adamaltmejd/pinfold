@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use super::exec_transport::{Cancellable, env_payload};
+use super::exec_transport::env_payload;
 use crate::core::pipe::{self, Bounded, check_cancel};
 use crate::core::runtime::sockets::Sockets;
 use crate::formatting::terminal_text;
@@ -67,7 +67,12 @@ pub fn set_env(
     check_cancel(cancel)?;
     let deadline = Instant::now() + EXEC_DEADLINE;
     let stream = guest.dial(EXEC_PORT, deadline, Some(cancel), "exec handshake")?;
-    let mut transport = Cancellable::startup(&stream, cancel);
+    let mut transport = Bounded {
+        stream: &stream,
+        deadline: None,
+        cancel: Some(cancel),
+        operation: "exec handshake",
+    };
     write_frame(&mut transport, ENV, &env_payload(vars))?;
     answer(&mut transport, ENV_SET).map(drop)
 }
@@ -100,7 +105,7 @@ pub fn unmount(guest: &impl Dial) -> io::Result<()> {
     let stream = guest.dial(CONTROL_PORT, deadline, None, "box unmount")?;
     let mut transport = Bounded {
         stream: &stream,
-        deadline,
+        deadline: Some(deadline),
         cancel: None,
         operation: "box unmount",
     };
@@ -113,7 +118,7 @@ pub fn unmount(guest: &impl Dial) -> io::Result<()> {
 pub(crate) fn set_time(stream: &UnixStream, deadline: Instant) -> io::Result<()> {
     let mut transport = Bounded {
         stream,
-        deadline,
+        deadline: Some(deadline),
         cancel: None,
         operation: "box clock",
     };

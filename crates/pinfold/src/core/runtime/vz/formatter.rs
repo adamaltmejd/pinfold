@@ -193,7 +193,7 @@ fn run(
                 // guest cannot hold a large file's transfer past it.
                 let mut writer = io::BufWriter::new(pipe::Bounded {
                     stream: connection,
-                    deadline,
+                    deadline: Some(deadline),
                     cancel,
                     operation: "build-input",
                 });
