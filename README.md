@@ -230,8 +230,12 @@ macOS, set this in the project’s configuration:
 mounts = [{ host = ".", kind = "disk" }]
 ```
 
-A project disk appears in the box at `/project`, where a share appears
-at the folder's own path; `$PINFOLD_PROJECT` holds that path unless your `env` sets it.
+A project disk appears in the box at `/work`, with the project at
+`/work/<name>`, `<name>` the project folder's name (sanitised); a share appears
+at the folder's own path. `$PINFOLD_PROJECT` holds the project's path unless your `env` sets it.
+Other repositories you clone into `/work` stay in the box: only the
+project crosses, and export, `disk rm` and `clean --idle` take all of `/work`. Rename or
+move the project and it is a new project, with new disks.
 Clone inside the box, or send branches yourself. Only committed branches cross; commit local work (a
 WIP commit is enough) to send it in. After the first start has created the disk:
 
@@ -366,7 +370,7 @@ disk; shares use host files directly. To start fresh:
 1. Finish every command. For a disk Git project, commit guest work you want
    to keep, run `git fetch box`, inspect the commits, then merge or give them a host
    branch to retain them. Stop a kept box with `pinfold stop`.
-   Use `disk export` for other disk files, including an explicit macOS disk
+   Use `disk export` for other files in `/work`, including an explicit macOS disk
    project outside Git. Share edits already reside on the host; stop revokes
    box access and preserves those edits.
 2. Run `pinfold config --json`. Read the exact names from `project.disks.home`
