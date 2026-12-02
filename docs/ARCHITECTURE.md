@@ -2456,8 +2456,3 @@ data, `crates/pinfold/public_suffix_list.dat`, embedded with `include_str!`.
 - Platform dirs are the literal XDG-style paths on both OSes:
   `~/.config/pinfold`, `~/.local/state/pinfold` and `~/.cache/pinfold`,
   with `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` honored.
-
-## Open questions
-
-- `198.18/15` blocking breaks fake-IP DNS proxies (Surge, Clash).
-  Configurable, or documented.

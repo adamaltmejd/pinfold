@@ -469,3 +469,7 @@ A Java client fails at these hosts.
 ## Limits
 
 Read the [threat model](docs/ARCHITECTURE.md#threat-model) and [disks](docs/ARCHITECTURE.md#disks) before use.
+
+The proxy refuses names that resolve into `198.18.0.0/15`, so a host
+fake-IP DNS proxy (Surge, Clash) breaks box egress. This cannot be
+configured; turn fake-IP off for pinfold's hosts.
