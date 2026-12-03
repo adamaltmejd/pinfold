@@ -261,9 +261,12 @@ pub fn build_image(request: ImageRequest) -> Result<Built, ImageError> {
 /// `source` names where the hosts came from: a flag or a configuration key.
 pub(crate) fn check_build_allow(source: &str, hosts: &[String]) -> Result<(), String> {
     for host in hosts {
-        if host.starts_with('.') || rustls::pki_types::DnsName::try_from(host.as_str()).is_err() {
+        if host.starts_with('.')
+            || host.ends_with('.')
+            || rustls::pki_types::DnsName::try_from(host.as_str()).is_err()
+        {
             return Err(format!(
-                "{source} {host:?} must name an exact DNS host, without a scheme, port or suffix"
+                "{source} {host:?} must name an exact DNS host, without a scheme, port, suffix or trailing dot"
             ));
         }
     }

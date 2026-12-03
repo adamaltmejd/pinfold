@@ -1155,6 +1155,13 @@ impl Plan {
         }
         if let Some(egress) = &self.egress {
             for entry in &egress.allow {
+                // The proxy matches a suffix entry by `ends_with`, so `.com.`
+                // would allow every `*.com.` name.
+                if entry.ends_with('.') {
+                    return Err(invalid(format!(
+                        "egress allow entry {entry:?} ends in a dot"
+                    )));
+                }
                 if let Some(suffix) = entry.strip_prefix('.')
                     && on_or_above_public_suffix(suffix)
                 {
