@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "e2e"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "serde_json",
 ]
@@ -243,13 +243,13 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pinfold"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "block2",
  "dispatch2",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "pinfold-init"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "nix",
  "serde",
@@ -310,9 +310,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.46"
+version = "0.23.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
+checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
 dependencies = [
  "once_cell",
  "ring",
