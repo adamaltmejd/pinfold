@@ -5,6 +5,7 @@
 //! host only verifies a bundle and indexes its objects with fsck into a
 //! quarantine. Git, through the remote helper, writes the refs.
 
+use crate::core::pipe::check_cancel;
 use crate::core::process::output_cancellable;
 use crate::core::process::{ExitWait, drain, fork_guard};
 
@@ -193,9 +194,7 @@ pub(crate) fn push_cancellable(
     )?;
     let mut wait = ExitWait::new();
     while !child.exited() {
-        if cancel.load(Ordering::Acquire) {
-            return Err(io::Error::from(io::ErrorKind::Interrupted).into());
-        }
+        check_cancel(cancel)?;
         wait.poll(&mut [])?;
     }
     match child.finish()?.code() {
@@ -276,7 +275,7 @@ fn object_width(repo: &Path, cancel: &AtomicBool) -> Result<usize, CrossingError
 
 /// The box's checked branches and tags, and every host tag at its own id,
 /// their objects held in a quarantine inside REPO's object store until
-/// [`Fetched::land`] moves them in.
+/// [`Quarantine::migrate`] moves them in.
 pub(crate) struct Fetched {
     pub(crate) refs: Refs,
     /// Each new annotated tag's commit, which Git needs to follow it.
@@ -920,9 +919,7 @@ fn receive(
     guest_repo: &str,
     cancel: &AtomicBool,
 ) -> Result<Refs, CrossingError> {
-    if cancel.load(Ordering::Acquire) {
-        return Err(io::Error::from(io::ErrorKind::Interrupted).into());
-    }
+    check_cancel(cancel)?;
     let mut stdin = child.stdin.take();
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();

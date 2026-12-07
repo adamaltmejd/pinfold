@@ -21,7 +21,6 @@ fn main() {
     for path in [
         "src",
         "Cargo.toml",
-        "build.rs",
         "../pinfold-init",
         "../../Cargo.toml",
         "../../Cargo.lock",

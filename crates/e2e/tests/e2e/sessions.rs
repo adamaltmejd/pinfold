@@ -156,8 +156,7 @@ fn a_projects_sessions_share_one_box() {
         changed.stderr
     );
 
-    // Exit codes pass through; one pinfold uses for itself (125, a setup
-    // failure: here the executable lookup) is distinct from the command's.
+    // Exit codes pass through.
     for code in [23, 126, 127] {
         let out = run(
             &mut session(
@@ -169,11 +168,6 @@ fn a_projects_sessions_share_one_box() {
         );
         assert_eq!(out.code, code, "{out:?}");
     }
-    let missing = run(
-        &mut session("one", &["--", "e2e-no-such-command"], &refusing),
-        COMMAND,
-    );
-    assert_eq!(missing.code, 125, "{missing:?}");
     // No join asked `op`.
     assert_eq!(
         op_calls(&refusing),

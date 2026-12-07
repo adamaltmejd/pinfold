@@ -960,15 +960,13 @@ async fn resolve_spec(
     let (resolved, warnings) = control_work(signals, None, move || {
         let resolved = Snapshot::resolve(&root, expected_mount, None, startup)?;
         let warnings = if startup {
-            let mut warnings = launch::image_warnings(
-                &resolved.config,
-                &state::project_id(&root),
-                resolved.plan.image.as_deref().ok_or_else(unavailable)?,
-            )?;
-            warnings.extend(launch::disk_size_notices(
-                &resolved.plan,
-                &state::project_id(&root),
-            )?);
+            let project = state::project_id(&root);
+            let image = resolved.plan.image.as_deref().ok_or_else(unavailable)?;
+            let found = crate::core::image::resolve_image(image)?;
+            let mut warnings =
+                launch::outdated_images(&resolved.config, &project, image, found.as_ref())?
+                    .warnings();
+            warnings.extend(launch::disk_size_notices(&resolved.plan, &project)?);
             warnings
         } else {
             Vec::new()

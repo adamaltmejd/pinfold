@@ -201,7 +201,6 @@ image. `pinfold build` updates them: each build re-resolves stable
 releases and rebuilds only the agent image when one changed, or
 everything with `--no-cache`. Launch never installs agents. In a running
 box, `cat /opt/pinfold/agents/install.txt` shows the installed versions.
-The bare `base` image beneath every profile has none.
 
 `default` seeds `.pi/agent/APPEND_SYSTEM.md`,
 `.claude/CLAUDE.md`, `.codex/AGENTS.md` and agent settings, including these
@@ -293,7 +292,7 @@ agents. A Containerfile that builds on `base`'s image starts
 place of `base`'s, so a profile with `share/` files or an
 `agents/Containerfile` needs a `Containerfile`; without one a profile
 uses `base`'s image, with no agent stage. To install fewer or other agents, edit the profile's
-`agents/Containerfile`; a profile without one gets no agent stage. A changed
+`agents/Containerfile`. A changed
 recipe or share file, or a rebuilt `base`, makes the image report
 `image-outdated` until rebuilt. A profile named like a built-in replaces
 it; a `base` of your own is what every profile builds on.
@@ -339,8 +338,7 @@ disk; shares use host files directly. To start fresh:
    to keep, run `git fetch box`, inspect the commits, then merge or give them a host
    branch to retain them. Stop a kept box with `pinfold stop`.
    Use `disk export` for other files in `/work`, including an explicit macOS disk
-   project outside Git. Share edits already reside on the host; stop revokes
-   box access and preserves those edits.
+   project outside Git. Share edits are already on the host.
 2. Run `pinfold config --json`. Read the exact names from `project.disks.home`
    and `project.disks.project` (null for a share).
 3. Run `pinfold disk rm NAME` for each disk you want to clear. It refuses

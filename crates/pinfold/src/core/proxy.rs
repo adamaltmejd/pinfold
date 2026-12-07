@@ -216,8 +216,8 @@ impl Handoff {
     }
 }
 
-/// Log the refusals a [`Handoff`] made since the last call. A concurrent
-/// call waits until the refusals another has taken are recorded.
+/// Log the refusals a [`Handoff`] made since the last call. Only the
+/// serving thread calls it.
 fn log_refused(refused: &Mutex<Vec<u64>>, log: &AuditLog) {
     if log.path.is_none() {
         refused
@@ -226,7 +226,6 @@ fn log_refused(refused: &Mutex<Vec<u64>>, log: &AuditLog) {
             .clear();
         return;
     }
-    let _draining = log.draining.lock().unwrap_or_else(PoisonError::into_inner);
     let pending = std::mem::take(&mut *refused.lock().unwrap_or_else(PoisonError::into_inner));
     let overflowed = pending.len() > MAX_PENDING_REFUSALS;
     for time in pending {
@@ -314,7 +313,6 @@ fn serve_with(listener: Incoming, rules: Rules, log: Option<PathBuf>) -> io::Res
     let log = Arc::new(AuditLog {
         path: log,
         failure: Mutex::new(Some(failure)),
-        draining: Mutex::new(()),
     });
     let control = Arc::new(Control::default());
     let worker_control = control.clone();
@@ -557,8 +555,8 @@ fn serve(
         Ok(())
     })();
     // An exit the owner did not ask for is a failure: the box can no longer
-    // be served or recorded. It is latched before teardown so `audited`
-    // sees it, and it is not a teardown error for `Server::stop`.
+    // be served or recorded. It is latched before teardown, and it is not
+    // a teardown error for `Server::stop`.
     if accepted.is_err() {
         log.fail();
     }
@@ -571,8 +569,8 @@ fn serve(
             joined = Err(io::Error::other("proxy request worker panicked"));
         }
     }
-    // The owner's notification and `audited` see the worker's exit, which
-    // ends recording.
+    // The owner's notification sees the worker's exit, which ends
+    // recording.
     log.close();
     joined
 }
@@ -1885,7 +1883,6 @@ struct AuditLog {
     /// `None` for a build, which keeps no log.
     path: Option<PathBuf>,
     failure: Mutex<Option<oneshot::Sender<()>>>,
-    draining: Mutex<()>,
 }
 
 impl AuditLog {

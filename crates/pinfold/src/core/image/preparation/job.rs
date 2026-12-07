@@ -462,11 +462,6 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
         .labels
         .get(clean::BASE_LABEL)
         .filter(|base| !base.is_empty())
-        .filter(|_| {
-            clean::FAMILY_LABELS
-                .iter()
-                .any(|family| labelled(&request.labels, family))
-        })
         .map(|expected| {
             bases
                 .iter()

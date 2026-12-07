@@ -114,7 +114,7 @@ fn notice_due(record_only: bool) -> io::Result<()> {
     file.rewind()?;
     file.set_len(0)?;
     file.write_all(&serde_json::to_vec(&previous)?)?;
-    if profile_changed && !record_only {
+    if profile_changed {
         eprintln!(
             "pinfold: bundled-profiles-changed: bundled profiles updated. Your saved settings were kept."
         );
@@ -223,7 +223,7 @@ pub fn run(args: &[String]) -> io::Result<i32> {
 }
 
 /// The name Git runs a `pinfold::` remote's helper by (Git).
-const HELPER: &str = "git-remote-pinfold";
+pub(crate) const HELPER: &str = "git-remote-pinfold";
 
 /// The installed executable, resolved as `update` replaces it.
 pub(crate) fn installed() -> io::Result<PathBuf> {

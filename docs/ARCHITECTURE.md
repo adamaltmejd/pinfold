@@ -33,8 +33,9 @@ identity. Two projects can share one.
 **Project id**: the project name, `-`, and 12 hex digits of the SHA-256
 of the canonical root. One project has one id.
 
-**Profile**: data that shapes a box: an optional image recipe, seeds,
-read-only shared files, and config defaults.
+**Profile**: data that shapes a box: an optional image recipe, an
+optional agent recipe, seeds, read-only shared files, and config
+defaults.
 
 **Project home**: a project's `$HOME`, a disk. It belongs to the project
 from its first start.
@@ -57,7 +58,7 @@ Deleting it there reseeds it at the next start.
 |---|---|---|
 | core | runtimes, box lifecycle, transport, proxy, images, profiles, pinned artifacts, maintenance | programmatic callers, pi layer |
 | pi | project commands, per-project state, disks and config, herdr | the `pinfold` CLI |
-| profiles | box defaults, an optional image recipe, pi's user-level config | applied as data |
+| profiles | box defaults, optional image and agent recipes, the agents' home seeds | applied as data |
 
 Core knows nothing of pi. It owns branch crossing (Disks).
 Core reads nothing from a profile's `pinfold.toml`; the pi layer reads
@@ -415,8 +416,7 @@ resources. `disk-in-use`, `disk-unclean` and `limit` are decided after
 the claim; they release it and leave no state. Failed-start cleanup
 retires the claim and removes its state once no VM of it holds an image
 (Transport); otherwise the claim, state and disks remain unclean
-(Lifecycle). It rolls back no disk or seed, and fetched artifacts may
-already exist.
+(Lifecycle). Fetched artifacts may already exist.
 Stable coordination lock files may remain. `up` resolves `image` in the
 local image catalog (Image preparation); `image-missing` means it could
 not.
@@ -794,10 +794,9 @@ Builder, converter and formatter VMs carry none.
 
 - **Linux:** Firecracker's balloon with free page reporting on. The
   guest reports pages it has freed and the VMM releases them. Page cache
-  is not free memory and is not reported. Firecracker's release notes
-  call reporting a developer preview, which is accepted
-  (`docs/archive/2026-11-27-runtime-spikes.md`). Revisit when a Firecracker
-  release changes reporting's status or a fault in it is reported.
+  is not free memory and is not reported. Reporting is a Firecracker
+  developer preview. Revisit when a release changes its status or a
+  fault in it is reported.
 - **macOS:** VZ's traditional balloon, which has no reporting. The box
   owner shrinks it only under host memory pressure
   (`kern.memorystatus_vm_pressure_level`), from the MemAvailable, balloon
@@ -1330,14 +1329,11 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
 
 The agent stage installs the agents on a selected recipe's image, as a
 build of its own: its own job, deadline and publication. It is the last
-build of every managed build whose selected profile has an agent recipe,
-so an agent update rebuilds only its image.
+build of every managed build whose selected profile has an agent recipe.
 Its recipe is the selected profile's own `agents/Containerfile`
 (Profiles). There is no fallback: without that file there is no agent
-stage, the selected recipe's image launches as it is, and wherever this spec names the agent image it names that image. The
-built-in `default` ships `agents/Containerfile`, pinfold's agent recipe;
-`base` ships none. A profile installs fewer or other agents by editing
-its own recipe.
+stage, the selected recipe's image launches as it is, and wherever this
+spec names the agent image it names that image.
 
 The agent build gets an empty context, the recipe alone, and two build
 arguments: `PINFOLD_BASE`, the unique ref of the image beneath, which the
@@ -1357,7 +1353,7 @@ image beneath and puts them on PATH, with no RUN step.
 
 ### Image preparation
 
-This is a separate internal role, never a box-spec option. Agent Always
+This is a separate internal role, never a box-spec option. Always
 applied and outer VMM confinement (the jail and seccomp on Linux, Apple's
 sandboxed service on macOS), parent lifetime and vsock controls stay exact. The trusted guest service stays root with capability bound
 `0xa82425fb` (mount included) and `no_new_privs`. RUN uses pinned BuildKit's
@@ -1398,7 +1394,7 @@ value enters argv or a file.
 On macOS a third role, the formatter, makes the ext4 images Disks
 lists. It runs only pinfold's init and the builder root's `mkfs.ext4`,
 with no workload. It has no network device, no proxy and no egress, and
-the converter's teardown. Its attachments are exactly the builder root read-only and one new
+uses the converter's teardown. Its attachments are exactly the builder root read-only and one new
 empty disk, its only writable attachment, which it formats; that disk
 may be an agent disk. Its entropy device is a device, not an
 attachment. A host tree reaches it only as an image
@@ -1471,7 +1467,7 @@ daemon.
 
 ## Pinned artifacts
 
-Image agents report their own versions (Images). The host Codex
+Image agents report their own versions (Agent stage). The host Codex
 authentication helper is the only agent pin. It never enters a box.
 
 Artifact and update downloads share a bounded HTTPS-only downloader.
@@ -1484,9 +1480,6 @@ host helper, `codex-app-server`: its version and assets per host `os-arch`
 (`darwin-arm64`, `linux-x64`). The verified installer puts it in
 `~/.cache/pinfold/artifacts/codex/<version>/host-<os-arch>/` on the first
 `up` with a codex or pi `openai-codex` login route. A missing recorded file reinstalls it. A checksum mismatch fails the login.
-
-`scripts/bump-pins.py` moves pins only with a pinfold release (its header holds
-the policy).
 
 `crates/pinfold/vmm.toml` pins the guest kernel for `linux-x64` and
 `darwin-arm64`, and Firecracker for `linux-x64`, each checked against its
@@ -2003,8 +1996,7 @@ ownership until it exits.
   contents are excluded. The host roots are the config, state and cache
   roots and HOME, each canonicalized, and `CODEX_HOME` as set, which
   selects the Codex login the helper reads.
-  HEAD, refs, index contents and mtimes are excluded too. Host and box edits
-  and commits do not cause `config-changed`. For a share, the owner also checks the root `.git`
+  HEAD, refs, index contents and mtimes are excluded too. For a share, the owner also checks the root `.git`
   marker without following it, on every Probe and immediately before every
   Join or Keep grant: a marker that appeared, disappeared or is not a plain
   directory refuses as `config-changed` (`repository`) while that owner
@@ -2034,7 +2026,6 @@ ownership until it exits.
   configured `env` and `PINFOLD_ENV_*` (Configuration). Cwd, terminal metadata and the optional Herdr label are
   per-command execution metadata, carried through private transport, never
   environment-setting argv. They are applied after the restored box environment.
-  Core and crossing commands supply no agent override.
 - **Auth:** a subscription or API key through login routes (Egress proxy),
   kept on the host; else OAuth `/login` once per project, or the environment.
   A profile's login routes provide reusable host auth unless the project's
@@ -2233,8 +2224,7 @@ the selected profile and of `base`, their `pinfold.toml`,
 `artifacts/`, on macOS `artifacts/init` and the supplied init's own
 directory below it, and the lock
 directory. Resolution follows symlinked ancestors
-too, including missing suffixes:
-box content crosses into the project and must not reach them.
+too, including missing suffixes.
 `-- CMD`, `start`, the Git remote, `build` and `config edit` check it, and `doctor`
 reports it as a finding. `config edit` skips the folders, so a
 refused one can be edited out; `build`, the Git remote and `doctor`
@@ -2270,9 +2260,6 @@ snapshot's values. An `op` value travels to the owner beside the startup snapsho
 host environment or in any snapshot a joining client sends; the owner refuses
 as `session-protocol`, before recording anything, values that are not
 exactly the declared references, each once, within the read's bounds.
-A literal is configuration, not a secret: the launch
-record names it, like every box variable, without its value. Secrets
-belong in `from`.
 
 | Key | Env | Default | Meaning |
 |---|---|---|---|
@@ -2413,13 +2400,13 @@ cut rows.
 | 8 | **Losing the owner fails closed.** If the owner dies, the box loses its way out, and on Linux its VM ends with it. Its claim stays unclean, refusing its name, until a prune retires it once the VM is gone. | A request through the box's route reaches a host fixture that holds it open. SIGKILL of `box up` closes that connection; another state root sees the owner dead and the box `unclean`, a restart of the name is refused `name-in-use`, `box prune` retires the claim, and the name is reusable. SIGKILL of a detached project owner while a session runs makes the client exit 125; on Linux no host process is left below the owner, the VMM included. Control: before the kill, another state root lists the owner alive. |
 | 10 | **Disk-project branches and tags cross only through the Git remote.** A fetch writes box branches only under `refs/remotes/box/*` and adds only new tags; it never moves or deletes the host's own branches or tags, except as the threat model lists. A push lands only in the box's `refs/remotes/host/*` and its tags. Crossing carries no hook or configuration. | (a) A box that writes its own listing names a branch at a host-only commit. `git fetch box` fails naming that branch, no ref under `refs/remotes/box/` changes, and `.git/objects` is unchanged. So does a bundle whose pack also carries an unreachable tag of a tag of a missing commit, failing naming that commit; and, with the host a partial clone of a local promisor, a listing that names the branch at a commit only the promisor holds and a bundle naming it as a prerequisite. (b) Separately, a valid listing carries a tag named like a host tag at another object. After `git fetch --force --tags --prune --prune-tags box`, every host tag and branch is where it was. The box then commits hooks under every client-side name, `core.hooksPath`, `.husky/` and `.githooks/`; the host fetches, merges and checks out twice, and nothing planted runs. With `push.followTags`, `git push box main` lands main only in the box's `refs/remotes/host/main` and its annotated tags as box tags, and changes no box working-tree file; after it and after a repeat, the host's `refs/remotes/box/main` is the box's own main. A fresh start leaves the guest project root `/work/<name>` empty and the host's `.git/config` byte-identical; the first push creates the box repository. Control: a host hook runs, and a legitimate branch and new tag land under `refs/remotes/box/*` and `refs/tags/*`. |
 | 11 | **Disks persist and attach exclusively.** A disk outlives its box. One box at a time writes it, and a disk left unclean is not read until a writable run recovers it. Free extents of at least 1 MiB inside a disk are returned to the host by the next stop. | Two writable `up`s race for one new disk: exactly one runs, and the other is refused `disk-in-use`. After the writer's owner is SIGKILLed, a read-only attachment is refused `disk-in-use` while the dead box's claim stands; once `box prune` retires it, the same attachment is refused `disk-unclean` until a writable run ends. `disk rm` of an attached disk is refused `disk-in-use`; after the last box, it removes the image file. The writable run that recovers the disk writes a 256 MiB file, deletes it and makes the disk's root mode 0700; after the stop, the image's allocated bytes on the host are at least 240 MiB below where they stood after the delete. Control: a file one box writes is read by the next box that attaches the disk and, after that trim, by the read-only box; the image grew by at least 240 MiB when the file was written. |
-| 15 | **Cleanup removes only what pinfold made, and never a live project.** `clean` never removes a live project's state or disks, host files, the newest image of a project whose state remains, or an image a box uses; `clean --idle` without `--all-projects` removes only the current folder's project; and `clean --dry-run` removes nothing. | A kept project with a live box and no clients, its image a retired profile's, beside an idle project with a project image, a second retired profile's image and an artifact version no pin names. `clean --dry-run` from a state root whose daily pass is due keeps that version. `clean --idle 0s` from the live project's folder keeps the idle project's state, disks and image, and the live box's image; `box up` finds both. Then `clean --idle 0s --all-projects` keeps the live project's: its state directory is unchanged, its disks remain, and a write still reads back through its box. The idle project's checkout tree and configuration file are unchanged. Control: that clean removes the second retired profile's image (`box up` refuses `image-missing`); `clean --idle 0s` from the idle project's own folder removes its state, disks and image and the unpinned version. |
+| 15 | **Cleanup removes only what pinfold made, and never a live project.** `clean` never removes a live project's state or disks, host files, the newest image of a project whose state remains, or an image a box uses; `clean --idle` without `--all-projects` removes only the current folder's project; and `clean --dry-run` removes nothing. | A kept project with a live box and no clients, its image a retired profile's, beside an idle project with a project image and its agent image, a second retired profile's image and an artifact version no pin names. `clean --dry-run` from a state root whose daily pass is due keeps that version. `clean --idle 0s` from the live project's folder keeps the idle project's state, disks and images, and the live box's image; `box up` finds both. Then `clean --idle 0s --all-projects` keeps the live project's: its state directory is unchanged, its disks remain, and a write still reads back through its box. The idle project's checkout tree and configuration file are unchanged. Control: that clean removes the second retired profile's image (`box up` refuses `image-missing`); `clean --idle 0s` from the idle project's own folder removes its state, disks and images and the unpinned version. |
 | 26 | **Credentials stay on the host.** pinfold adds a route's credential at the proxy, on every request to a routed host, followed URLs included, and never puts it in the box; an upstream that returns it can still hand it back (threat model). A `from` variable's, 1Password reference's or `PINFOLD_ENV_` value reaches the box's environment, never host argv, the runtime's records or a file pinfold writes. | One box with an injecting route and Claude, GitHub and Pi login routes at host fixtures, plus a `from` variable, a 1Password reference (a stand-in `op`) and a `PINFOLD_ENV_` value. A launch whose reference the stand-in refuses exits 125 with none of `op`'s output. The guest sends its own credential fields, in other letter cases and under a `Connection` nomination, through each route, a followed `upload_url` included: each fixture receives only the host's credential, and a credential query gets 403 `login credential query` with no upstream request. No route credential, plain, hex or as the GitHub Basic value, is in the box's environment, any file it can read, its home disk or the egress log. On the host no secret, plain, hex or as that Basic value, is in any file under the state, config or cache roots or in any process argv; the one exemption is the `from`, reference and `PINFOLD_ENV_` values on the home disk and the box's `/tmp` scratch image, which box work writes. A configuration literal is in its own file and no other. Control: the same request without the query succeeds; the `from`, reference and `PINFOLD_ENV_` values arrive in the box's environment; the box search finds a canary on the home disk and `ps` one in the session's argv; the session differing only in the refused reference starts; Claude and Pi each complete a fixture exchange through their generated configuration. |
-| 38 | **Every egress decision is recorded, or the box stops.** Each run has its own egress log and launch record. The launch record is the policy applied at start. | The live egress log is padded to one byte below its 128 MiB cap. The next route request stops the owner with `audit-log` and exit 1, and the log's length is unchanged. Control: in a second run of the same name under another allowlist and memory, an allowed and a refused request each appear once in that run's log, and the first run's log still holds only its own and its launch record is unchanged. Each run's launch record names the allowlist, routes, cpus and memory it applied, and env names without values. |
+| 38 | **Every egress decision is recorded, or the box stops.** Each run has its own egress log and launch record. The launch record is the policy applied at start. | The live egress log is padded to one byte below its 128 MiB cap. The next route request stops the owner with `audit-log` and exit 1, and the log's length is unchanged. Control: in a second run of the same name under another allowlist and memory, an allowed and a refused request each appear once in that run's log, and the first run's log and launch record are unchanged. Each run's launch record names the allowlist, routes, cpus and memory it applied, and env names without values. |
 | 43 | **The VMM reaches only its own box.** Linux only: macOS has no pinfold jail. Each VMM runs as the user in its own jail and sees only its own box's files. | Two boxes up, one with a detached owner. Each VMM process is the user's, with `CapBnd` 0, in user, mount, PID, network, IPC and UTS namespaces of its own. Through `/proc/PID/root` it sees its own disk and not the other box's; no directory from the home is mounted in it but its own vsock socket directory; its jail holds no socket but those in its own vsock socket directory, so no project session or shutdown control socket; every descriptor it holds is in its jail, `/dev/null` or an anonymous kernel object. Control: its own disk is visible. |
 | 44 | **Image work stays in its own VM.** A build's RUN steps have no network but the build's proxy, which refuses the Egress proxy's refused addresses. | In one build, a RUN step's direct connection to a public address, bypassing the proxy, fails; through the proxy `localhost` gets a 403 whose `Proxy-Status` `details`, seen by the RUN step, is `loopback`. Control: in the same RUN step, `example.com` answers through the proxy, and the host reaches the address the direct connection tried. |
 | 45 | **Disk export writes only a new destination.** Export copies a stopped disk's files into a new directory, never over an existing one, and follows no box-planted link. | A stopped disk holding a symlink to a host path and an executable file is exported. The link is copied as a link and its target is untouched; the file stays executable. Export to an existing destination, a dangling symlink, is refused `destination-exists` and leaves the link unchanged. Control: export into a new destination succeeds. |
-| 47 | **A project's sessions share one box.** All of a project's sessions use one box under its startup configuration. One session ending does not end another, and a client with different configuration is refused. Only the launch that starts the box runs `op`. | Two simultaneous first launches, each with a stand-in `op` first on PATH that gives the reference's value, share one owner and generation, and that stand-in is asked once; the box has its value. Killing one client ends its command group while the other keeps working, and SIGKILL of a fetch's Git alone ends the box command it hung, even one that ignores TERM. A client whose `from` variable holds another value is refused `config-changed` naming `env.values`, and one whose 1Password reference differs naming `env.names`. Every later client of the project (the same-value join, the two refused ones, and the exit-code and executable-lookup runs) has instead a stand-in `op` that refuses every read first on PATH, and none asks it. After the configuration file's allowlist changes mid-run, the started allowlist still decides. Commands get literal argv, empty arguments and `--help` included; exits 0, 23, 126 and 127 pass through, and a setup failure exits 125. Control: the same `from` value joins. |
+| 47 | **A project's sessions share one box.** All of a project's sessions use one box under its startup configuration. One session ending does not end another, and a client with different configuration is refused. Only the launch that starts the box runs `op`. | Two simultaneous first launches, each with a stand-in `op` first on PATH that gives the reference's value, share one owner and generation, and that stand-in is asked once; the box has its value. Killing one client ends its command group while the other keeps working, and SIGKILL of a fetch's Git alone ends the box command it hung, even one that ignores TERM. A client whose `from` variable holds another value is refused `config-changed` naming `env.values`, and one whose 1Password reference differs naming `env.names`. Every later client of the project (the same-value join, the two refused ones, and the exit-code runs) has instead a stand-in `op` that refuses every read first on PATH, and none asks it. After the configuration file's allowlist changes mid-run, the started allowlist still decides. Commands get literal argv, empty arguments and `--help` included; exits 0, 23, 126 and 127 pass through. Control: the same `from` value joins. |
 | 48 | **A share reaches only its folder by path, a read-only folder is read-only, and a project holding a protected path is refused.** Through a share the box reaches no host path outside its declared directory; a hard link inside the share to an outside file is not covered (threat model). A project's read-only folder is readable in the box and not writable through it. On macOS no mount or disk lies below a mount's destination. A project holding a protected path, or with a read-only folder overlapping one, is refused. On Linux, which has no shares, the refusal runs for a disk project. | With the project's configuration directory symlinked into the checkout, `-- CMD` and `config edit` are refused `host-path-in-project` and create no state. Separately, with only the selected profile's directory symlinked in, and on macOS with only the supplied init's own directory under `artifacts/init` symlinked into a project with no configuration, the same two commands are refused the same way. A project whose read-only folder is a real directory inside the state root is refused `host-path-in-project` by `-- CMD` at the box start, with the state tree unchanged; with that folder replaced by a host fixture folder at a fresh guest path, the box reads the fixture's unique file there, a write of bytes to it fails `EROFS` and the host file is unchanged. In a running share, the box follows an outward symlink and cannot read an unmounted host fixture. On macOS a `box up` whose read-only mount's destination lies below another read-only mount's is refused `spec`. Control: with each symlink removed the same project runs, and the same `box up` with the two mounts side by side starts. |
 
 ## Code

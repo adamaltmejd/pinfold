@@ -257,12 +257,13 @@ pub fn report(verb: &str, result: io::Result<i32>) -> i32 {
         } else {
             let _ = writeln!(io::stderr(), "pinfold {verb}: {error}");
         }
-        if matches!(verb, "--" | "start" | "stop" | "__project-owner") {
-            125
-        } else {
-            1
-        }
+        if project_verb(verb) { 125 } else { 1 }
     })
+}
+
+/// A verb whose own failures exit 125, so a command's exit codes pass through.
+pub fn project_verb(verb: &str) -> bool {
+    matches!(verb, "--" | "start" | "stop" | "__project-owner")
 }
 
 /// A malformed invocation: `message`, then the verb's syntax from [`syntax`].
@@ -2072,14 +2073,12 @@ pub fn build(args: &[String]) -> io::Result<i32> {
                 "image-base-changed: rebuilt image identity unavailable",
             ));
         }
-        // The agent build records the image beneath as its base itself.
-        let (source, base) = match recipe {
-            Recipe::Profile => (Source::Profile(source), base),
-            Recipe::Project => (Source::Project(source), base),
-            Recipe::Agents => (
-                Source::Agents(below.as_ref().expect("the agent stage builds on an image")),
-                None,
-            ),
+        let source = match recipe {
+            Recipe::Profile => Source::Profile(source),
+            Recipe::Project => Source::Project(source),
+            Recipe::Agents => {
+                Source::Agents(below.as_ref().expect("the agent stage builds on an image"))
+            }
         };
         let built = image::build(Build {
             source,
