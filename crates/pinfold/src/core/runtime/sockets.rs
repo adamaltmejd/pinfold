@@ -58,14 +58,6 @@ fn name(value: &OsStr) -> io::Result<CString> {
     CString::new(value.as_bytes()).map_err(failure)
 }
 
-fn syscall(result: libc::c_int) -> io::Result<libc::c_int> {
-    if result < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(result)
-    }
-}
-
 fn open_at(parent: &File, value: &OsStr, flags: OFlag, mode: Mode) -> io::Result<File> {
     let flags = flags | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW;
     Ok(openat(parent, name(value)?.as_c_str(), flags, mode)?.into())
@@ -227,7 +219,9 @@ impl Sockets {
         check(&self.vsock, true)?;
         check_identity(&self.host, self.path.file_name().unwrap(), &self.directory)?;
         check_identity(&self.directory, OsStr::new("v"), &self.vsock)?;
-        check_generation(&self.directory, &self.generation)?;
+        if read_generation(&self.directory)?.as_deref() != Some(self.generation.as_bytes()) {
+            return Err(failure("socket generation differs"));
+        }
         check_entries(&self.directory, ENTRIES)?;
         check_entries(&self.vsock, &VSOCKETS.map(str::as_bytes))?;
         check_socket(&self.directory, OsStr::new(SOCKET), true, true)?;
@@ -243,12 +237,6 @@ impl Sockets {
             check_length(&self.path.join("v").join(leaf))?;
         }
         Ok(())
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn bind_proxy(&self) -> io::Result<std::os::unix::net::UnixListener> {
-        self.validate()?;
-        bind_at(&self.vsock, OsStr::new("v.sock_3128"))
     }
 
     pub fn bind_control(&self) -> io::Result<std::os::unix::net::UnixListener> {
@@ -270,12 +258,6 @@ impl Sockets {
         connect_at(&self.directory, OsStr::new("c.sock"), deadline, None)
     }
 
-    #[cfg(target_os = "linux")]
-    pub fn bind_boot(&self) -> io::Result<std::os::unix::net::UnixListener> {
-        self.validate()?;
-        bind_at(&self.vsock, OsStr::new("v.sock_1000"))
-    }
-
     /// Unlink `leaf` in the `v` directory, so the next VMM in this
     /// generation can bind it, or so nothing can reach it.
     #[cfg(target_os = "linux")]
@@ -290,11 +272,11 @@ impl Sockets {
         Ok(&self.vsock)
     }
 
-    /// On macOS the box owner answers here for VZ (`vz::Box`).
-    #[cfg(target_os = "macos")]
-    pub fn bind_vsock(&self) -> io::Result<std::os::unix::net::UnixListener> {
+    /// Bind `leaf` in the `v` directory: `v.sock` for VZ on macOS, a
+    /// Firecracker vsock port listener `v.sock_<port>` on Linux.
+    pub fn bind_vsock(&self, leaf: &str) -> io::Result<std::os::unix::net::UnixListener> {
         self.validate()?;
-        bind_at(&self.vsock, OsStr::new("v.sock"))
+        bind_at(&self.vsock, OsStr::new(leaf))
     }
 
     pub fn connect(
@@ -464,13 +446,6 @@ fn read_generation(directory: &File) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-fn check_generation(directory: &File, generation: &str) -> io::Result<()> {
-    if read_generation(directory)?.as_deref() != Some(generation.as_bytes()) {
-        return Err(failure("socket generation differs"));
-    }
-    Ok(())
-}
-
 fn recoverable(
     host: &File,
     leaf: &OsStr,
@@ -586,7 +561,7 @@ pub(crate) fn bind_at(
 ) -> io::Result<std::os::unix::net::UnixListener> {
     let socket = socket_at_until(directory, leaf, false, None)?;
     check_socket(directory, leaf, false, true)?;
-    syscall(unsafe { libc::listen(socket.as_raw_fd(), 128) })?;
+    Errno::result(unsafe { libc::listen(socket.as_raw_fd(), 128) })?;
     use std::os::fd::IntoRawFd;
     Ok(unsafe { std::os::unix::net::UnixListener::from_raw_fd(socket.into_raw_fd()) })
 }
@@ -666,7 +641,7 @@ fn connect_at(
             Err(error) => return Err(error.into()),
         }
     }
-    syscall(unsafe { libc::fcntl(connection.as_raw_fd(), libc::F_SETFL, 0) })?;
+    Errno::result(unsafe { libc::fcntl(connection.as_raw_fd(), libc::F_SETFL, 0) })?;
     Ok(std::os::unix::net::UnixStream::from(connection))
 }
 
@@ -705,17 +680,17 @@ fn socket_at_until(
     let socket_type = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
     #[cfg(target_os = "macos")]
     let socket_type = libc::SOCK_STREAM;
-    let fd = syscall(unsafe { libc::socket(libc::AF_UNIX, socket_type, 0) })?;
+    let fd = Errno::result(unsafe { libc::socket(libc::AF_UNIX, socket_type, 0) })?;
     // SAFETY: socket returned a new descriptor owned here.
     let socket = unsafe { File::from_raw_fd(fd) };
     #[cfg(target_os = "macos")]
-    syscall(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) })?;
+    Errno::result(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) })?;
     if connect {
-        syscall(unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) })?;
+        Errno::result(unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) })?;
     }
     let (mut reader, write) = io::pipe()?;
     crate::core::process::prepare_fork()?;
-    let pid = syscall(unsafe { libc::fork() })?;
+    let pid = Errno::result(unsafe { libc::fork() })?;
     if pid == 0 {
         // Only async-signal-safe syscalls run between fork and _exit. The
         // child isolates cwd and umask from the multithreaded owner.
@@ -835,7 +810,7 @@ fn socket_at_until(
         )));
     }
     if connect {
-        syscall(unsafe { libc::fcntl(fd, libc::F_SETFL, 0) })?;
+        Errno::result(unsafe { libc::fcntl(fd, libc::F_SETFL, 0) })?;
     }
     Ok(socket)
 }
@@ -868,11 +843,12 @@ pub(crate) fn remove_socket(path: &Path) -> io::Result<()> {
 fn entries(directory: &File) -> io::Result<Vec<std::ffi::OsString>> {
     let mut names = Vec::new();
     let copy = directory_at(directory, OsStr::new(".")).map_err(failure)?;
-    crate::core::directory_entries(copy.into(), |leaf| {
-        names.push(leaf.to_owned());
-        Ok(())
-    })
-    .map_err(failure)?;
+    for entry in nix::dir::Dir::from_fd(copy.into()).map_err(failure)?.iter() {
+        let leaf = entry.map_err(failure)?.file_name().to_bytes().to_vec();
+        if leaf != b"." && leaf != b".." {
+            names.push(std::os::unix::ffi::OsStringExt::from_vec(leaf));
+        }
+    }
     Ok(names)
 }
 

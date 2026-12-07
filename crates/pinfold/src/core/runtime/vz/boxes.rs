@@ -317,7 +317,7 @@ impl Box {
             seeding,
             directories,
         )?;
-        let listener = prepared.sockets.bind_vsock()?;
+        let listener = prepared.sockets.bind_vsock("v.sock")?;
         let memory_mib = boot::memory_mib(plan.memory.as_deref());
         let vm = Vm::start(&Config {
             kernel: &prepared.kernel,

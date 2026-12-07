@@ -234,7 +234,7 @@ pub fn format() -> ! {
     }
 }
 
-/// Mount the formatted `device`, remove mkfs's empty `lost+found`, unpack
+/// Mount the formatted `device`, remove mkfs's empty `lost+found`, write
 /// the owner's copy stream onto it if asked, then sync and unmount it.
 fn finish_image(
     host: &mut UnixStream,

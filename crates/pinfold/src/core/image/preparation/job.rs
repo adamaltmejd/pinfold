@@ -18,15 +18,16 @@ use nix::sys::stat::{Mode, SFlag, fstatat};
 use serde::{Deserialize, Serialize};
 use tokio::signal::unix::{SignalKind, signal};
 
+use super::LOCAL_BASE_BYTES;
 use super::catalog::{self, Verified};
 use super::vmm;
-use super::{LOCAL_BASE_BYTES, OCI_BYTES};
 use crate::core::image::BuildRequest;
 use crate::core::ownership::{self, Claim};
 use crate::core::pipe::check_cancel;
-use crate::core::runtime::boot;
+use crate::core::runtime::{self, Proxy, boot};
 use crate::core::{clean, pipe, proxy, sha256_hex};
 use crate::formatting::terminal_text;
+use crate::init::OCI_BYTES;
 use crate::init::exec_wire::{FAILED, write_frame};
 use crate::init::{BOOT, READY};
 
@@ -294,7 +295,7 @@ async fn run_transaction(
     state: PathBuf,
     cancel: Arc<AtomicBool>,
     claim: &mut Claim,
-    proxy: &mut Option<(proxy::Server, vmm::Proxy)>,
+    proxy: &mut Option<(proxy::Server, Proxy)>,
 ) -> io::Result<Option<String>> {
     let preparing = {
         let state = state.clone();
@@ -307,7 +308,7 @@ async fn run_transaction(
     let prepared = watch_worker(preparing, &cancel, claim).await?;
     let (request, prepared) = prepared;
     check_cancel(&cancel)?;
-    let (incoming, port) = vmm::proxy(claim.sockets())?;
+    let (incoming, port) = runtime::proxy(claim.sockets())?;
     let server = proxy::start_build(incoming)?;
     let port = &proxy.insert((server, port)).1;
     let built = run_job(
@@ -770,7 +771,7 @@ async fn run_job(
     output_path: &Path,
     cancel: &Arc<AtomicBool>,
     claim: &mut Claim,
-    port: &vmm::Proxy,
+    port: &Proxy,
 ) -> io::Result<Received> {
     check_cancel(cancel)?;
     catalog::directory(state)?;

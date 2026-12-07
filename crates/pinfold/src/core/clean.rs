@@ -75,7 +75,7 @@ fn report(what: &str, result: io::Result<()>) {
 /// the box, and its state dir goes with it.
 #[derive(Clone)]
 pub struct DeadBox {
-    /// The runtime's container id.
+    /// The box's id.
     pub id: String,
     /// The state dir `box up` created for it.
     pub state_dir: PathBuf,

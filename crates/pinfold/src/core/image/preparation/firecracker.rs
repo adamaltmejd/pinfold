@@ -42,8 +42,7 @@ impl Boot {
     }
 }
 
-/// The build phase's proxy endpoint is a box's.
-pub(super) use crate::core::runtime::{Proxy, proxy};
+use crate::core::runtime::Proxy;
 
 /// A running job VMM.
 pub(super) struct Vm {
@@ -70,7 +69,7 @@ impl Vm {
             // socket without one.
             sockets.remove_vsock("v.sock_3128")?;
         }
-        let listener = sockets.bind_boot()?;
+        let listener = sockets.bind_vsock("v.sock_1000")?;
         listener.set_nonblocking(true)?;
         let listener = UnixListener::from_std(listener)?;
         let plan = Plan {

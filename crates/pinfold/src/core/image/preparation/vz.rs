@@ -54,8 +54,7 @@ impl Boot {
     }
 }
 
-/// The build phase's proxy endpoint is a box's.
-pub(super) use crate::core::runtime::{Proxy, proxy};
+use crate::core::runtime::Proxy;
 
 pub(super) struct Vm {
     boot: Option<oneshot::Receiver<UnixStream>>,

@@ -292,8 +292,7 @@ retire a dead owner's claim, each once no VM holds an image the claim
 records (Transport); while one does, they report it and keep the claim.
 On macOS, retiring a dead owner's claim first waits until 5 s have
 passed since the pruner first saw the owner dead, then tests its image
-locks. launchd ends the Virtualization service by then, so it has either
-taken its locks or is gone. On Linux a VMM killed with its owner keeps
+locks. On Linux a VMM killed with its owner keeps
 its locks until its guest memory is torn down, so retirement waits for
 it, up to 5 s per command. A detached project owner uses the same
 lifecycle.
@@ -767,8 +766,7 @@ run ...` (or `events`); it may never have existed or have been removed
   agent boxes disable nested user namespaces; workloads requiring them are
   unsupported.
 - PID 1 never powers the VM off. On macOS, after init answers the
-  unmount, the owner stops the VM through VZ; an unexpected PID 1 exit ends
-  the box as `exited`, `restarted` (Transport).
+  unmount, the owner stops the VM through VZ.
 - pinfold puts no secret value in a kernel command line, a VM
   configuration, an image layer, a disk or a persisted request; what a
   guest process writes is its own. Explicit disk export may copy those
@@ -835,10 +833,8 @@ before it execs Firecracker:
   control sockets and the generation marker stay outside the VMM's allowed
   socket directory;
 - a capability bounding set of zero, `no_new_privs`, and the user's
-  supplementary groups, which reach nothing in the jail (dropping them
-  needs privilege);
-- a Landlock ruleset requiring ABI 5 or later; older ABIs refuse before
-  ruleset creation. It handles every known access right through the running
+  supplementary groups, which reach nothing in the jail;
+- a Landlock ruleset requiring ABI 5 or later. It handles every known access right through the running
   ABI, TCP and `/dev/kvm`'s ioctls included. Newer ABIs run normally; new rights
   stay unhandled. It allows only: read and execute on the binary; read on
   the kernel, the root and init disks, the mounts' images, the box's
@@ -913,8 +909,7 @@ writes, which hold their locks (Transport).
   1000. Unprivileged work and its descendants may lower it to
   -999, but cannot obtain score-based OOM immunity through either
   `oom_score_adj` or the legacy `oom_adj` interface. The exec service
-  remains protected at -1000. This bounds score-based immunity; it does
-  not guarantee guest liveness under arbitrary memory pressure.
+  remains protected at -1000.
 
 ## Transport
 
@@ -939,8 +934,7 @@ writes, which hold their locks (Transport).
   reply, the owner classifies by the VM's VZ state: stopped is `exited`,
   detail `stopped`; errored is `error`; running is a guest restart,
   `restarted`, and the owner then stops it. A VM that settles into none of
-  these ends as `exited`, detail `error`. If VZ never confirms a stop the
-  owner requested, the owner ends and the claim stays unclean (Lifecycle). Either event the owner has handled
+  these ends as `exited`, detail `error`. Either event the owner has handled
   before the boot handshake completes follows the `failed` contract
   (Process interface); a later one may instead be `exited` after `ready`.
 - **Both:** an end classified before a successful unmount reply is the
@@ -1076,7 +1070,7 @@ identifies it.
   refuses the start. An `https`
   target is resolved and checked like an allowlisted host; an `http` target
   is a host service. The value never reaches argv, the box, the spec or
-  the log. The box cannot read it unless `to` echoes request headers back. Header names that frame the request (`Host`,
+  the log. Header names that frame the request (`Host`,
   `Content-Length`, `Expect`, hop-by-hop) are refused.
 - **Login routes:** a route whose value is `{ "login": AGENT }` carries
   a login for that agent; pinfold owns the origin, its routed hosts and
@@ -1088,7 +1082,7 @@ identifies it.
   for the whole box. Agent precedence remains in force: Claude's managed env
   overrides user settings and inherited env; Codex's user config, supported
   project settings and explicit options override its system layer. Project-local
-  `model_provider` is ignored. Configuration is convenience, not credential isolation.
+  `model_provider` is ignored.
 
   Every login route applies these rules. Validation precedes credential
   refresh, DNS resolution and an upstream connection:
@@ -1444,15 +1438,14 @@ immutable manifests and records labels, config environment, resolved image
 inputs and completed root derivation. There is no registry or resident
 daemon.
 
-`profile/<name>/Containerfile` is each built-in's recipe. A recipe not built
+A recipe not built
 on `default` controls its own agent installation and must retain the resolver
 stage (Images). A missing required asset fails installation.
 
 ## Pinned artifacts
 
-Image agents report their own versions (Images). Only the
-host Codex authentication helper remains an agent-related pin. It never
-enters a box.
+Image agents report their own versions (Images). The host Codex
+authentication helper is the only agent pin. It never enters a box.
 
 Artifact and update downloads share a bounded HTTPS-only downloader.
 It ignores curl configuration, rejects HTTP redirects, caps artifact
@@ -1503,9 +1496,6 @@ VZ's Linux boot loader. A macOS VM has no init disk, so its root disk is
 its first block device.
 
 ## Profiles
-
-A profile works the same for interactive runs and programmatic boxes,
-with or without a TTY.
 
 ```
 ~/.config/pinfold/profiles/<name>/
@@ -1558,7 +1548,7 @@ ready treats it as absent: it removes it and creates it again. Before
 `ready` the guest syncs each new disk's copy. pinfold then fsyncs the
 disk's image, so a disk whose box came ready holds its whole `from` after
 a host power loss. On macOS every VZ disk, in box and job VMs, attaches
-in VZ's cached caching mode (apple/container#614), and each writable disk
+in VZ's cached caching mode, and each writable disk
 in its full synchronization mode, so a guest flush reaches stable storage. A disk has no
 labels and no owner beyond its attachments. A disk, its file, its
 attachments and its records belong to one state root; another root
@@ -1612,8 +1602,7 @@ direction touches a working tree.
   itself. Host data is trusted in this direction. When an unforced tag
   already exists in the box at another object, the box changes nothing
   and exits with a dedicated code, which fails every ref of the push with
-  that reason; `--force` or `+` replaces the tag. Git, planning from the
-  box's listing (Git), usually rejects such a tag before. When
+  that reason; `--force` or `+` replaces the tag. When
   the box path has no `.git`, the push first runs `git init` there, with
   the host repository's object format, and checks nothing out; HEAD
   names Git's default branch, unborn, and `git switch -c BRANCH

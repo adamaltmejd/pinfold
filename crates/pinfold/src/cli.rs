@@ -1462,13 +1462,9 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
     let version = runtime::version()
         .map_err(|e| findings.push(format!("Runtime version: {e}")))
         .ok();
-    let ready = match runtime::preflight() {
-        Ok(()) => true,
-        Err(error) => {
-            findings.push(format!("Runtime: {error}"));
-            false
-        }
-    };
+    let ready = runtime::preflight()
+        .map_err(|e| findings.push(format!("Runtime: {e}")))
+        .is_ok();
     let kernel = nix::sys::utsname::uname()
         .map(|uname| {
             format!(

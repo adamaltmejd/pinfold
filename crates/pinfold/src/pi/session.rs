@@ -1242,22 +1242,18 @@ async fn confirm_first_run(
 /// A set `PINFOLD_PROFILE` decides the profile; otherwise setup asks.
 async fn setup_profile(signals: &mut Signals) -> io::Result<Option<String>> {
     let forced = crate::config::override_value("PINFOLD_PROFILE")?;
-    let name = if let Some(name) = &forced {
-        name.clone()
-    } else {
-        let Some(name) = setup_answer(
+    let name = match &forced {
+        Some(name) => name.clone(),
+        None => match setup_answer(
             "Choose a profile (default, adam, or a saved profile) [default]".into(),
             signals,
         )
         .await?
-        else {
-            return Ok(None);
-        };
-        if name.is_empty() {
-            "default".into()
-        } else {
-            name
-        }
+        {
+            None => return Ok(None),
+            Some(name) if name.is_empty() => crate::config::DEFAULT_PROFILE.into(),
+            Some(name) => name,
+        },
     };
     crate::core::profile::Profile::load(&name)?;
     if forced.is_some() {
@@ -1890,12 +1886,9 @@ async fn serve(
             accepted = listener.accept() => {
                 let stream = match accepted {
                     Ok((stream, _)) => stream,
-                    Err(error) => { if let Err(error) = report_accept(error) { break Err(error); } tokio::task::yield_now().await; continue; },
+                    Err(error) => { if accept_fatal(&error) { break Err(error); } tokio::task::yield_now().await; continue; },
                 };
-                if let Err(error) = wire::peer(&stream) {
-                    eprintln!("pinfold: session peer: {}", terminal_text(&error.to_string()));
-                    continue;
-                }
+                if wire::peer(&stream).is_err() { continue; }
                 tasks.spawn(read_first(stream, events.clone()));
             },
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
@@ -1917,7 +1910,7 @@ async fn serve(
                 accepted = listener.accept() => {
                     let stream = match accepted {
                         Ok((stream, _)) => stream,
-                        Err(error) => { if report_accept(error).is_err() { break; } continue; },
+                        Err(error) => { if accept_fatal(&error) { break; } continue; },
                     };
                     if wire::peer(&stream).is_err() { continue; }
                     tasks.spawn(read_first(stream, events.clone()));
@@ -1983,19 +1976,13 @@ async fn serve(
     result
 }
 
-fn report_accept(error: io::Error) -> io::Result<()> {
-    eprintln!(
-        "pinfold: session accept: {}",
-        terminal_text(&error.to_string())
-    );
-    if matches!(
+/// An accept error that ends the listener; any other is retried. The owner's
+/// stderr is /dev/null by now, so nothing is reported.
+fn accept_fatal(error: &io::Error) -> bool {
+    matches!(
         error.raw_os_error(),
         Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK)
-    ) {
-        Err(error)
-    } else {
-        Ok(())
-    }
+    )
 }
 
 /// Read an accepted client's first request into the owner's events.

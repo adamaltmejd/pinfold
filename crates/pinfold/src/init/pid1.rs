@@ -403,10 +403,9 @@ pub(super) fn make_directories(mut root: OwnedFd, relative: &Path) -> io::Result
 /// Write one copy stream from `input` below `root`, up to its
 /// [`STREAM_END`], with each entry's permission bits. A directory is made
 /// owner-writable and gets its exact mode only at the end, so a read-only
-/// one still takes its entries. An
-/// entry below a symlink the stream made is refused, so none is written
-/// through it. With `missing`, an existing entry is skipped and keeps its
-/// mode.
+/// one still takes its entries. An entry below a symlink the stream made
+/// is refused, so none is written through it. With `missing`, an existing
+/// entry is skipped and keeps its mode.
 pub(super) fn receive_into(
     root: &Path,
     mut input: &mut impl io::Read,

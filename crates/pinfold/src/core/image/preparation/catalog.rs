@@ -17,7 +17,7 @@ use crate::core::pipe::check_cancel;
 use crate::core::{hex, ownership, sha256_hex};
 use crate::dirs;
 
-use super::{OCI_BYTES, ROOT_BYTES};
+use crate::init::{OCI_BYTES, ROOT_BYTES};
 
 const HEADER_MAX: usize = 8 << 10;
 const JSON_MAX: u64 = 1 << 20;
