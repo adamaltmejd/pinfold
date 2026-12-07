@@ -292,8 +292,7 @@ retire a dead owner's claim, each once no VM holds an image the claim
 records (Transport); while one does, they report it and keep the claim.
 On macOS, retiring a dead owner's claim first waits until 5 s have
 passed since the pruner first saw the owner dead, then tests its image
-locks. launchd ends the Virtualization service by then, so it has either
-taken its locks or is gone. On Linux a VMM killed with its owner keeps
+locks. On Linux a VMM killed with its owner keeps
 its locks until its guest memory is torn down, so retirement waits for
 it, up to 5 s per command. A detached project owner uses the same
 lifecycle.
@@ -452,8 +451,7 @@ directory is `/private/tmp/pinfold-<uid>` on macOS and
 
 `list` prints one JSON line per pinfold box whose labels match every `--label`.
 A box is a claim that has claimed its disks (Lifecycle step 2); `list`
-reads pinfold's own claims and whether each VM still runs, and asks no
-runtime.
+reads pinfold's own claims and whether each VM still runs.
 `--label KEY=VALUE` matches that value; `--label KEY` matches any value of
 `KEY`; every box carries `dev.pinfold.owner`, so `--label dev.pinfold.owner`
 lists them all. Each line carries the box's labels and its
@@ -716,9 +714,8 @@ or its owner died without one), `not-applicable` (no egress), or
 `unavailable` (unreadable, malformed, or over 64 KiB). Neither query
 reports liveness; `list` does. Run records never enter a box.
 
-Both queries take no lifetime lock, start no runtime client
-and read only the run's directory, so they answer with no runtime and while
-the runtime stalls. A RUN that is not 64 lowercase hex characters, a
+Both queries take no lifetime lock and read only the run's directory, so
+they answer while a VM stalls. A RUN that is not 64 lowercase hex characters, a
 `--limit` out of range, or a cursor from another run exits 1 before any
 path is built. A run with no records exits 3 with `pinfold box inspect: no
 run ...` (or `events`); it may never have existed or have been removed
@@ -913,8 +910,7 @@ writes, which hold their locks (Transport).
   1000. Unprivileged work and its descendants may lower it to
   -999, but cannot obtain score-based OOM immunity through either
   `oom_score_adj` or the legacy `oom_adj` interface. The exec service
-  remains protected at -1000. This bounds score-based immunity; it does
-  not guarantee guest liveness under arbitrary memory pressure.
+  remains protected at -1000.
 
 ## Transport
 
@@ -939,8 +935,7 @@ writes, which hold their locks (Transport).
   reply, the owner classifies by the VM's VZ state: stopped is `exited`,
   detail `stopped`; errored is `error`; running is a guest restart,
   `restarted`, and the owner then stops it. A VM that settles into none of
-  these ends as `exited`, detail `error`. If VZ never confirms a stop the
-  owner requested, the owner ends and the claim stays unclean (Lifecycle). Either event the owner has handled
+  these ends as `exited`, detail `error`. Either event the owner has handled
   before the boot handshake completes follows the `failed` contract
   (Process interface); a later one may instead be `exited` after `ready`.
 - **Both:** an end classified before a successful unmount reply is the
@@ -1317,7 +1312,6 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   either tag.
   It carries the
   caller's `--label`s, none of which may start with `dev.pinfold.`.
-- A build never touches project homes.
 - Profile and project images record their recipe's SHA-256 as
   `dev.pinfold.containerfile-sha256`: that of the Containerfile the build
   runs, the recipe's with the steps pinfold appends, or for a profile
@@ -1444,15 +1438,14 @@ immutable manifests and records labels, config environment, resolved image
 inputs and completed root derivation. There is no registry or resident
 daemon.
 
-`profile/<name>/Containerfile` is each built-in's recipe. A recipe not built
+A recipe not built
 on `default` controls its own agent installation and must retain the resolver
 stage (Images). A missing required asset fails installation.
 
 ## Pinned artifacts
 
-Image agents report their own versions (Images). Only the
-host Codex authentication helper remains an agent-related pin. It never
-enters a box.
+Image agents report their own versions (Images). The host Codex
+authentication helper is the only agent pin. It never enters a box.
 
 Artifact and update downloads share a bounded HTTPS-only downloader.
 It ignores curl configuration, rejects HTTP redirects, caps artifact
@@ -1503,9 +1496,6 @@ VZ's Linux boot loader. A macOS VM has no init disk, so its root disk is
 its first block device.
 
 ## Profiles
-
-A profile works the same for interactive runs and programmatic boxes,
-with or without a TTY.
 
 ```
 ~/.config/pinfold/profiles/<name>/
@@ -1558,7 +1548,7 @@ ready treats it as absent: it removes it and creates it again. Before
 `ready` the guest syncs each new disk's copy. pinfold then fsyncs the
 disk's image, so a disk whose box came ready holds its whole `from` after
 a host power loss. On macOS every VZ disk, in box and job VMs, attaches
-in VZ's cached caching mode (apple/container#614), and each writable disk
+in VZ's cached caching mode, and each writable disk
 in its full synchronization mode, so a guest flush reaches stable storage. A disk has no
 labels and no owner beyond its attachments. A disk, its file, its
 attachments and its records belong to one state root; another root
@@ -1612,8 +1602,7 @@ direction touches a working tree.
   itself. Host data is trusted in this direction. When an unforced tag
   already exists in the box at another object, the box changes nothing
   and exits with a dedicated code, which fails every ref of the push with
-  that reason; `--force` or `+` replaces the tag. Git, planning from the
-  box's listing (Git), usually rejects such a tag before. When
+  that reason; `--force` or `+` replaces the tag. When
   the box path has no `.git`, the push first runs `git init` there, with
   the host repository's object format, and checks nothing out; HEAD
   names Git's default branch, unborn, and `git switch -c BRANCH

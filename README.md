@@ -228,7 +228,7 @@ at the folder's own path. `$PINFOLD_PROJECT` holds the project's path unless you
 Other repositories you clone into `/work` stay in the box: only the
 project crosses, and export, `disk rm` and `clean --idle` take all of `/work`. Rename or
 move the project and it is a new project, with new disks.
-Clone inside the box, or send branches yourself. Only committed branches cross; commit local work (a
+Only committed branches cross; commit local work (a
 WIP commit is enough) to send it in. After the first start has created the disk:
 
 ```sh
@@ -249,8 +249,7 @@ Do not use `git pull box`, a refspec such as `git fetch box main:other` or
 Without a running box, crossing starts a transient one on the project
 disk, without egress.
 
-On Linux a folder outside Git is refused as `not-git`. See
-[Configuration](docs/ARCHITECTURE.md#configuration) for precedence and recipes.
+On Linux a folder outside Git is refused as `not-git`.
 
 To save a stopped disk into a new host directory, run
 `pinfold disk export NAME DEST [--image IMAGE]`. It uses the local default
@@ -405,8 +404,7 @@ the project mount is `kind = "disk"`.
 mounts = [{ host = ".", kind = "share" }, { host = "~/notes/dataset", guest = "/notes" }]
 ```
 
-On macOS a folder with `kind = "share"` is also writable by the box,
-such as an outbox you open in Finder while the box runs.
+On macOS a folder with `kind = "share"` is also writable by the box.
 
 For disposable Rust build outputs:
 
