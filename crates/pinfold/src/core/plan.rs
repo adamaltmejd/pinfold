@@ -1169,6 +1169,17 @@ impl Plan {
                         "egress allow entry {entry:?} is on or above a public suffix"
                     )));
                 }
+                // The list spells internationalized suffixes in Unicode, so
+                // their Punycode form would pass the check above (#604).
+                if let Some(suffix) = entry.strip_prefix('.')
+                    && suffix
+                        .split('.')
+                        .any(|label| label.to_ascii_lowercase().starts_with("xn--"))
+                {
+                    return Err(invalid(format!(
+                        "egress allow entry {entry:?} has a Punycode label"
+                    )));
+                }
             }
             let mut logins = BTreeSet::new();
             let mut pi_providers = BTreeSet::new();

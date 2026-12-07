@@ -197,7 +197,9 @@ fn only_allowlisted_hosts_get_through() {
     // 417 included) then no longer names its logged reason.
     // Sabotage (not run): drop the trailing-dot check on `egress.allow` in
     // plan.rs; `.com.` then passes the public-suffix check and the box
-    // comes ready.
+    // comes ready. Sabotage (not run): drop the `xn--` check on
+    // `egress.allow` in plan.rs; `.xn--p1ai`, the ASCII form of the public
+    // suffix `.рф`, then comes ready.
     // api.github.com and the route are the positive controls.
     let env = TestEnv::new("allowlist");
     let fixture = Fixture::new(Answer::Status(418));
@@ -221,18 +223,20 @@ fn only_allowlisted_hosts_get_through() {
             },
         })
     };
-    // A suffix entry ending in a dot is refused before any box exists; the
-    // box below, without it, is the control.
-    match env.start(&spec(&[".com."])) {
-        Ok(up) => panic!("came ready allowing `.com.`: {}", up.ready()),
-        Err(line) => {
-            assert_eq!(
-                (&line["event"], &line["reason"]),
-                (&json!("refused"), &json!("spec")),
-                "{line}"
-            );
-            let detail = line["detail"].as_str().unwrap_or_default();
-            assert!(detail.contains(".com."), "{line}");
+    // A suffix entry ending in a dot, or with a Punycode label, is refused
+    // before any box exists; the box below, without either, is the control.
+    for entry in [".com.", ".xn--p1ai"] {
+        match env.start(&spec(&[entry])) {
+            Ok(up) => panic!("came ready allowing `{entry}`: {}", up.ready()),
+            Err(line) => {
+                assert_eq!(
+                    (&line["event"], &line["reason"]),
+                    (&json!("refused"), &json!("spec")),
+                    "{line}"
+                );
+                let detail = line["detail"].as_str().unwrap_or_default();
+                assert!(detail.contains(entry), "{line}");
+            }
         }
     }
     let up = env.up(&spec(&[]));
