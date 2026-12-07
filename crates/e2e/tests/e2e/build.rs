@@ -37,8 +37,8 @@ EOF
 #[test]
 fn image_work_stays_in_its_own_vm() {
     // Sabotage (run): in core/proxy.rs's `start_build`, serve
-    // `Allow::Listed(Vec::new())` instead of `Allow::Any`. example.com then
-    // gets the proxy's 403, not 200.
+    // `Allow::Listed(Vec::new())` instead of `Allow::Any`. The base image's
+    // pull through the proxy is then refused and the build fails.
     // Sabotage (not run): in core/proxy.rs's `resolve_checked`, skip the
     // refused-address check. localhost then reaches the runner's own
     // loopback instead of getting the 403 naming `loopback`.
@@ -71,8 +71,8 @@ fn image_work_stays_in_its_own_vm() {
     assert_eq!(built.code, 0, "image build: {built:?}");
 
     // Sabotage (not run): in core/image/preparation/vz.rs (macOS) or
-    // firecracker.rs (Linux), add a network device to the builder VM's
-    // configuration. The direct connection then succeeds.
+    // firecracker.rs (Linux), give the builder VM a NAT network device and
+    // have init configure its route. The direct connection then succeeds.
     // The RUN step has no route of its own: bash exits 1, not timeout's
     // 124, with the kernel's ENETUNREACH text. Through the proxy
     // example.com answers, and localhost gets the proxy's 403 whose

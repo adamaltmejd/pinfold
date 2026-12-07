@@ -206,9 +206,9 @@ its code-mode host on PATH. Built-in profiles seed `.pi/agent/APPEND_SYSTEM.md`,
 [Pi settings](profile/default/home/.pi/agent/settings.json), into a home only
 when missing, so edited files and older seeds stay.
 
-A build's RUN steps reach any public host through pinfold's proxy, but
-not the host machine or its network. Box egress settings do not apply to
-builds.
+A build's RUN steps reach any host through pinfold's proxy, except IP
+literals and names resolving to loopback, private or other local
+addresses. Box egress settings do not apply to builds.
 
 For a share, host edits are live and the box stages and commits in the
 host's `.git`; a box commit is the host's commit. Host and

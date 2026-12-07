@@ -2253,9 +2253,7 @@ automatic maintenance or notices.
 Layers: environment > the project's file > the selected profile's
 `pinfold.toml` > built-in defaults. Each key takes the highest layer that sets it, lists
 included: a list replaces the ones below it, and `allow = []` allows
-nothing. `pinfold build` builds every image it
-builds, `default`'s included, with the one merged list; `build --profile`
-reads that profile's file only and builds both images with it. An environment variable that is set, even empty, sets its key.
+nothing. An environment variable that is set, even empty, sets its key.
 An override containing non-UTF-8 bytes is refused, naming only its key.
 A `PINFOLD_ENV_` variable whose name is not UTF-8 is refused the same
 way, as `PINFOLD_ENV_*`, naming no part of its name or value; its value

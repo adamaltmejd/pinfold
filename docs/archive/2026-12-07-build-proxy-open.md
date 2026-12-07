@@ -9,7 +9,9 @@ vsock proxy is still their only way out. That proxy now lets out any name.
 It keeps every other proxy rule: ports 443 and 80 only, the SNI check,
 framing, and the refusal of IP literals and of names that resolve to
 loopback, private, link-local, CGNAT and the other refused classes. A RUN
-step still cannot reach the host or its network.
+step still cannot reach the host's loopback or a private network. A host
+or LAN service on a globally routed address is reachable by a name that
+resolves to it, as it is for any allowlisted name in a box.
 
 Removed: the initial build host list, `build_allow` in configuration,
 `--allow HOST` on `build` and `image build`, the build egress log with
