@@ -27,8 +27,8 @@ use crate::core::runtime::{
 pub(super) const SOURCES: &[&[u8]] = &[
     include_bytes!("vz.rs"),
     include_bytes!("../../runtime/vz/formatter.rs"),
-    include_bytes!("../../runtime/vz/tar.rs"),
-    include_bytes!("../../../init/unpack.rs"),
+    include_bytes!("../../disk.rs"),
+    include_bytes!("../../../init/pid1.rs"),
 ];
 /// The guest's devices: a macOS VM has no init disk.
 pub(super) const ROOT: &str = "vda";

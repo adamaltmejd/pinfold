@@ -16,8 +16,8 @@ use std::thread;
 use std::time::Duration;
 
 use super::{
-    BUNDLE, Deadline, ExecMetadata, STREAM_DIR, STREAM_END, STREAM_EXECUTABLE, STREAM_FILE,
-    STREAM_SYMLINK, decode_hex, export, firecracker, formatting,
+    BUNDLE, Deadline, ExecMetadata, STREAM_DIR, STREAM_END, STREAM_FILE, STREAM_SYMLINK,
+    decode_hex, export, firecracker, formatting,
 };
 
 /// Private exec metadata is removed before restoring caller-named variables.
@@ -401,8 +401,11 @@ pub(super) fn make_directories(mut root: OwnedFd, relative: &Path) -> io::Result
 }
 
 /// Write one copy stream from `input` below `root`, up to its
-/// [`STREAM_END`]. Directories and executables get 755, other files 644.
-/// With `missing`, an existing entry is skipped and keeps its mode.
+/// [`STREAM_END`], with each entry's permission bits. A directory gets its
+/// mode only at the end, so a read-only one still takes its entries. An
+/// entry below a symlink the stream made is refused, so none is written
+/// through it. With `missing`, an existing entry is skipped and keeps its
+/// mode.
 pub(super) fn receive_into(
     root: &Path,
     mut input: &mut impl io::Read,
@@ -414,18 +417,28 @@ pub(super) fn receive_into(
         input.read_exact(&mut bytes)?;
         Ok(bytes)
     }
+    fn read_u32(input: &mut impl Read) -> io::Result<u32> {
+        Ok(u32::from_be_bytes(
+            read_bytes(input, 4)?.try_into().unwrap(),
+        ))
+    }
     let present = |result: io::Result<()>| match result {
         Err(error) if missing && error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
         result => result.map(|()| true),
     };
+    let mut directories = Vec::new();
+    let mut symlinks = std::collections::BTreeSet::new();
     loop {
         let tag = read_bytes(&mut input, 1)?[0];
         if tag == STREAM_END {
+            for (path, mode) in directories.into_iter().rev() {
+                fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+            }
             // Before ready, so the host can make a finished fill durable.
             nix::unistd::syncfs(fs::File::open(root)?)?;
             return Ok(());
         }
-        let length = u32::from_be_bytes(read_bytes(&mut input, 4)?.try_into().unwrap()) as usize;
+        let length = read_u32(&mut input)? as usize;
         let relative = PathBuf::from(OsString::from_vec(read_bytes(&mut input, length)?));
         if !relative
             .components()
@@ -436,25 +449,32 @@ pub(super) fn receive_into(
                 relative.display()
             )));
         }
+        if relative
+            .ancestors()
+            .skip(1)
+            .any(|parent| symlinks.contains(parent))
+        {
+            return Err(io::Error::other(format!(
+                "stream path {} is below a symlink the stream made",
+                relative.display()
+            )));
+        }
         let path = root.join(&relative);
         match tag {
             STREAM_DIR => {
-                if present(fs::DirBuilder::new().mode(0o755).create(&path))? {
-                    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+                let mode = read_u32(&mut input)? & 0o7777;
+                if present(fs::DirBuilder::new().mode(0o700).create(&path))? {
+                    directories.push((path, mode));
                 }
             }
-            STREAM_FILE | STREAM_EXECUTABLE => {
-                let mode = if tag == STREAM_EXECUTABLE {
-                    0o755
-                } else {
-                    0o644
-                };
+            STREAM_FILE => {
+                let mode = read_u32(&mut input)? & 0o7777;
                 let size = u64::from_be_bytes(read_bytes(&mut input, 8)?.try_into().unwrap());
                 let mut payload = (&mut input).take(size);
                 let file = fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .mode(mode)
+                    .mode(0o600)
                     .open(&path);
                 let mut file = match file {
                     Err(error) if missing && error.kind() == io::ErrorKind::AlreadyExists => {
@@ -471,10 +491,11 @@ pub(super) fn receive_into(
                 file.set_permissions(fs::Permissions::from_mode(mode))?;
             }
             STREAM_SYMLINK => {
-                let length =
-                    u32::from_be_bytes(read_bytes(&mut input, 4)?.try_into().unwrap()) as usize;
+                let length = read_u32(&mut input)? as usize;
                 let target = OsString::from_vec(read_bytes(&mut input, length)?);
-                present(std::os::unix::fs::symlink(target, &path))?;
+                if present(std::os::unix::fs::symlink(target, &path))? {
+                    symlinks.insert(relative);
+                }
             }
             _ => return Err(io::Error::other(format!("unknown stream tag {tag}"))),
         }

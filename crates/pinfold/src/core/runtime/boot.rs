@@ -246,7 +246,7 @@ impl Boot {
         let sent = (|| {
             write_frame(&mut transport, BOOT, &self.request)?;
             for fill in &self.fills {
-                disk::send(fill, &mut transport)?;
+                disk::send(&fill.from, &fill.entries, &mut transport)?;
             }
             if let Some(seeding) = &self.seeding {
                 disk::send_seeds(&seeding.relative, &seeding.seeds, &mut transport)?;

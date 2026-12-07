@@ -11,7 +11,6 @@ pub(crate) mod balloon;
 pub(crate) mod boxes;
 pub(crate) mod formatter;
 pub(crate) mod initramfs;
-pub(crate) mod tar;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
