@@ -1,5 +1,6 @@
 //! Image builds. One path builds every family: a profile's or a project's
-//! image from its recipe alone, and a caller's image from the caller's own
+//! image from its recipe alone, the agent stage on the image beneath from a
+//! profile's agent recipe, and a caller's image from the caller's own
 //! context.
 
 use std::collections::BTreeMap;
@@ -20,6 +21,22 @@ pub use preparation::{
 
 /// The recipe a managed image was built from ([`recipe_hash`]).
 pub const CONTAINERFILE_LABEL: &str = "dev.pinfold.containerfile-sha256";
+
+/// The agent build's argument naming the image beneath by unique ref.
+pub const BASE_ARG: &str = "PINFOLD_BASE";
+/// The agent build's argument that is new on every build, so a stage
+/// declaring it reruns.
+const RESOLVE_ARG: &str = "PINFOLD_AGENT_RESOLVE";
+
+/// The agent image's stable ref over the image `beneath` names, a
+/// `localhost/pinfold/<stem>:<tag>` ref.
+pub fn agents_ref(beneath: &str) -> String {
+    let stem = beneath
+        .strip_prefix("localhost/pinfold/")
+        .and_then(|rest| rest.rsplit_once(':'))
+        .map_or(beneath, |(stem, _)| stem);
+    format!("localhost/pinfold/agents-{stem}:latest")
+}
 
 /// A recipe's identity: the SHA-256 of the Containerfile its build runs,
 /// or with share files, that of it and the files together. Hashing the
@@ -64,18 +81,26 @@ pub enum Context<'a> {
     },
 }
 
+/// What a build makes, which names its repository and its family labels.
+pub enum Source<'a> {
+    /// A profile's image, by profile name.
+    Profile(&'a str),
+    /// A project's image, by project id.
+    Project(&'a str),
+    /// The agent stage on the image just built beneath it, whose family
+    /// labels it keeps.
+    Agents(&'a Built),
+    /// A caller's image, by name; the name lives only in its tags.
+    Caller(&'a str),
+}
+
 /// One build of one source.
 pub struct Build<'a> {
-    /// The family label naming the source on the image, which retention
-    /// groups by; a caller's source lives only in its tags, so its label is
-    /// `None`.
-    pub label: Option<&'static str>,
-    /// The source: a profile name, a project id or a caller image name.
-    pub source: &'a str,
+    pub source: Source<'a>,
     pub context: Context<'a>,
     /// Whether the runtime may reuse its layer cache.
     pub cache: bool,
-    /// Labels beyond the family and base labels.
+    /// Labels beyond the family labels; a profile or project build's base.
     pub labels: BTreeMap<String, String>,
 }
 
@@ -108,21 +133,32 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
     let id = format!("{nanos:x}-{}", std::process::id());
     let mut labels = build.labels;
     // The runtime copies the base image's labels onto the new image, so
-    // every family label goes on every image: its own with its source, the
-    // other empty. A caller has no label: both go on empty and its name
-    // lives only in its tags. Retention then never counts this image as
-    // another family's, whatever it builds on.
+    // every family label goes on every image: a profile's or project's own
+    // with its source and the other empty, the agent image's both as the
+    // image beneath has them, a caller's both empty. Retention groups by
+    // repository; source-gone removal finds an agent image by its labels.
     for family in clean::FAMILY_LABELS {
-        let value = if build.label == Some(family) {
-            build.source
-        } else {
-            ""
+        let value = match &build.source {
+            Source::Profile(name) if family == clean::PROFILE_LABEL => name,
+            Source::Project(id) if family == clean::PROJECT_LABEL => id,
+            Source::Agents(beneath) => beneath.labels.get(family).map_or("", String::as_str),
+            _ => "",
         };
         labels.insert(family.to_string(), value.to_string());
+    }
+    let mut build_args = BTreeMap::new();
+    if let Source::Agents(beneath) = &build.source {
+        let base = beneath.id.clone().ok_or_else(|| {
+            io::Error::other("image-base-changed: rebuilt image identity unavailable")
+        })?;
+        labels.insert(clean::BASE_LABEL.to_string(), base);
+        build_args.insert(BASE_ARG.to_string(), beneath.reference.clone());
+        build_args.insert(RESOLVE_ARG.to_string(), id.clone());
     }
     // Likewise the base: the caller set the resolved digest, or this makes
     // it empty, never an inherited copy.
     labels.entry(clean::BASE_LABEL.to_string()).or_default();
+    let profile = matches!(build.source, Source::Profile(_));
     // Caller contexts have other inputs, so they have no source fingerprint.
     // Clear an inherited fingerprint rather than claiming it is their own.
     labels.insert(
@@ -131,24 +167,20 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
             Context::Alone {
                 containerfile,
                 share,
-            } => recipe_hash(
-                build.label == Some(clean::PROFILE_LABEL),
-                containerfile,
-                share,
-            ),
+            } => recipe_hash(profile, containerfile, share),
             Context::Dir { .. } => String::new(),
         },
     );
-    let stem = match build.label {
-        Some(label) => label.trim_start_matches("dev.pinfold."),
-        None => "image",
+    let repository = match &build.source {
+        Source::Profile(name) => format!("localhost/pinfold/profile-{name}"),
+        Source::Project(id) => format!("localhost/pinfold/project-{id}"),
+        Source::Agents(beneath) => agents_ref(&beneath.latest)
+            .trim_end_matches(":latest")
+            .to_string(),
+        Source::Caller(name) => format!("localhost/pinfold/image-{name}"),
     };
-    let repository = format!("localhost/pinfold/{stem}-{}", build.source);
     let latest = format!("{repository}:latest");
     let reference = format!("{repository}:{id}");
-    // Declared only by the agent resolver stage; other layers keep their cache.
-    let build_arg = matches!(&build.context, Context::Alone { .. })
-        .then(|| ("PINFOLD_AGENT_RESOLVE".to_string(), id.clone()));
     let request = |context: &Path, containerfile: &Path| {
         preparation::build(BuildRequest {
             context: context.to_path_buf(),
@@ -156,7 +188,7 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
             tags: vec![latest.clone(), reference.clone()],
             labels: labels.clone(),
             cache: build.cache,
-            build_arg: build_arg.clone(),
+            build_args: build_args.clone(),
         })
     };
     let result = match build.context {
@@ -167,7 +199,7 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
             let context = dirs::cache_dir()?.join("build").join(&id);
             fs::create_dir_all(&context)?;
             let containerfile = context.join("Containerfile");
-            let recipe = generated(build.label == Some(clean::PROFILE_LABEL), bytes, share);
+            let recipe = generated(profile, bytes, share);
             let result = profile::write_share(share, &context.join("share"))
                 .and_then(|()| fs::write(&containerfile, recipe))
                 .and_then(|()| request(&context, &containerfile));
@@ -180,7 +212,7 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
         return Ok(Err(output));
     }
     // A failure here is reported but never fails the build that succeeded.
-    if let Err(error) = clean::keep_newest_images(Some((build.label, build.source))) {
+    if let Err(error) = clean::keep_newest_images(Some(&repository)) {
         eprintln!("pinfold: maintenance: {error}");
     }
     // A runtime that cannot answer does not fail a build that succeeded.
@@ -239,8 +271,7 @@ pub fn build_image(request: ImageRequest) -> Result<Built, ImageError> {
     let failed = |error: io::Error| ImageError::Refused(RefusalReason::Runtime, error.to_string());
     eprintln!("pinfold: building image {}", request.name);
     build(Build {
-        label: None,
-        source: &request.name,
+        source: Source::Caller(&request.name),
         context: Context::Dir {
             dir: &request.context,
             containerfile: &request.containerfile,
@@ -277,6 +308,6 @@ pub struct BuildRequest {
     /// Whether the runtime may reuse its layer cache. Without it every step
     /// reruns.
     pub cache: bool,
-    /// One managed-build argument; absent for caller builds.
-    pub build_arg: Option<(String, String)>,
+    /// Build arguments; only the agent stage has any.
+    pub build_args: BTreeMap<String, String>,
 }

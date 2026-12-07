@@ -37,14 +37,32 @@ fn cleanup_removes_only_pinfolds_garbage() {
     // project's box runs. Dropping only the in-use test passes: the live
     // owner's lease still keeps the image.
     // The retired profile's image going is the positive control.
+    // Sabotage (not run): in core/image.rs's `build`, give an agent image
+    // empty family labels. The idle project's agent image then stays after
+    // its state is gone.
     // Its own cache root, so its `clean` empties only its own builder
     // cache and retires only its own images. Small images: the default
     // image's tools are not needed.
     let env = TestEnv::own_cache("clean");
     let [retired, boxed] = retired_profiles(&env);
-    // This root's `default` has no recipe, so the idle project's
-    // Containerfile builds alone.
-    fs::create_dir_all(env.config_home().join("pinfold/profiles/default")).unwrap();
+    // This root's `base` is the Debian base alone, and its `default` adds
+    // nothing but an agent recipe that installs nothing, so the idle
+    // project has both a project image and an agent image over it.
+    let profiles = env.config_home().join("pinfold/profiles");
+    for (file, recipe) in [
+        ("base/Containerfile", "FROM debian:trixie-slim\n"),
+        (
+            "default/Containerfile",
+            "FROM localhost/pinfold/profile-base:latest\n",
+        ),
+        (
+            "default/agents/Containerfile",
+            "ARG PINFOLD_BASE\nFROM ${PINFOLD_BASE}\n",
+        ),
+    ] {
+        fs::create_dir_all(profiles.join(file).parent().unwrap()).unwrap();
+        fs::write(profiles.join(file), recipe).unwrap();
+    }
     let live = Project::new(&env, "live");
     let idle = Project::new(&env, "idle");
     let file = live.config_dir().join("pinfold.toml");
@@ -83,8 +101,11 @@ fn cleanup_removes_only_pinfolds_garbage() {
     fs::write(idle.root().join("host-file"), "host\n").unwrap();
 
     let (live, idle) = (Facts::of(&env, &live), Facts::of(&env, &idle));
-    // The project image's repository (Image preparation).
-    let idle_image = format!("localhost/pinfold/project-{}:latest", idle.id);
+    // The project image's and its agent image's repositories (Images).
+    let idle_images = [
+        format!("localhost/pinfold/project-{}:latest", idle.id),
+        format!("localhost/pinfold/agents-project-{}:latest", idle.id),
+    ];
     // The live box's image, by id: which of its tags stays is not the
     // guarantee.
     let listed = run(
@@ -141,7 +162,9 @@ fn cleanup_removes_only_pinfolds_garbage() {
     // The retired profile's image is gone; the idle project's, whose state
     // stays, and the retired one a live box runs, stay.
     assert!(!has_image(&env, &retired), "clean kept {retired}");
-    assert!(has_image(&env, &idle_image), "clean removed {idle_image}");
+    for image in &idle_images {
+        assert!(has_image(&env, image), "clean removed {image}");
+    }
     assert!(has_image(&env, &boxed_id), "clean removed {boxed_id}");
     // From its own folder, it removes it.
     let cleaned = run(
@@ -153,8 +176,10 @@ fn cleanup_removes_only_pinfolds_garbage() {
     for path in idle.state() {
         assert!(!path.exists(), "{} after clean", path.display());
     }
-    // Its image went with its state.
-    assert!(!has_image(&env, &idle_image), "clean kept {idle_image}");
+    // Its images went with its state.
+    for image in &idle_images {
+        assert!(!has_image(&env, image), "clean kept {image}");
+    }
     assert_eq!(tree(&idle.root), idle_tree);
     assert_eq!(fs::read(&idle.config).unwrap(), idle_config);
 
@@ -176,16 +201,16 @@ fn cleanup_removes_only_pinfolds_garbage() {
 }
 
 /// Two profile images built in `env`'s cache root from another
-/// configuration root, over a `default` of the Debian base alone. `env`'s
+/// configuration root, over a `base` of the Debian base alone. `env`'s
 /// own configuration root has neither profile, so both are retired.
 fn retired_profiles(env: &TestEnv) -> [String; 2] {
     let side = env.root().join("side-config");
     let profiles = side.join("pinfold/profiles");
     let names = ["e2e-retired", "e2e-boxed"];
     for (name, recipe) in [
-        ("default", "FROM debian:trixie-slim\n"),
-        (names[0], "FROM localhost/pinfold/profile-default:latest\n"),
-        (names[1], "FROM localhost/pinfold/profile-default:latest\n"),
+        ("base", "FROM debian:trixie-slim\n"),
+        (names[0], "FROM localhost/pinfold/profile-base:latest\n"),
+        (names[1], "FROM localhost/pinfold/profile-base:latest\n"),
     ] {
         fs::create_dir_all(profiles.join(name)).unwrap();
         fs::write(profiles.join(name).join("Containerfile"), recipe).unwrap();

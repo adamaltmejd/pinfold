@@ -5,7 +5,7 @@ use std::fs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
-use e2e::{Below, COMMAND, Project, TestEnv, box_name, default_image, json_lines, run};
+use e2e::{Below, COMMAND, Project, TestEnv, base_image, box_name, json_lines, run};
 use serde_json::json;
 
 const NAMESPACES: [&str; 6] = ["user", "mnt", "pid", "net", "ipc", "uts"];
@@ -16,7 +16,7 @@ fn the_vmm_reaches_only_its_own_box() {
     // core/runtime/firecracker/jail.rs. Each VMM then shares the host's
     // IPC namespace. Each block below names its own.
     // Each VMM seeing its own disks is the positive control.
-    let image = default_image();
+    let image = base_image();
     let env = TestEnv::new("jail");
     let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
     // pinfold's state, the disks among it, lives under the home by default.

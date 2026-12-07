@@ -1181,7 +1181,7 @@ fn resolve_profile(plan: &mut Plan, supplied: Option<Profile>) -> io::Result<Opt
                 "image-source-missing: profile has no Containerfile; select an image",
             ));
         };
-        plan.image = Some(recipe.image_ref());
+        plan.image = Some(profile.launch_ref(recipe.image_ref()));
     }
     Ok(Some(profile))
 }

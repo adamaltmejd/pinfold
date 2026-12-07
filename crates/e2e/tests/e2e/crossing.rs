@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use e2e::{Project, TestEnv, default_image, dir_names, tree};
+use e2e::{Project, TestEnv, base_image, dir_names, tree};
 
 /// Git's client-side hook names (githooks(5)).
 const HOOKS: [&str; 18] = [
@@ -93,7 +93,7 @@ fn disk_project_branches_and_tags_cross_only_through_the_git_remote() {
     // promisor's commit lands in `.git/objects`.
     // The legitimate fetch, from the host as a partial clone, and the
     // host's own hooks are the positive controls.
-    default_image();
+    base_image();
     let env = TestEnv::new("crossing");
     let project = Project::new(&env, "crossing");
     fs::write(

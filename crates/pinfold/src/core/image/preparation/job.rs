@@ -77,7 +77,7 @@ impl Phase {
 struct Job<'a> {
     phase: Phase,
     cache: bool,
-    build_arg: Option<&'a (String, String)>,
+    build_args: &'a BTreeMap<String, String>,
     labels: &'a BTreeMap<String, String>,
     bases: Vec<Base>,
 }
@@ -94,7 +94,7 @@ struct Prepared {
 
 #[derive(Default)]
 struct Inputs {
-    build_arg: Option<(String, String)>,
+    build_args: BTreeMap<String, String>,
     contexts: Vec<Base>,
     metadata: Vec<catalog::BaseMetadata>,
     served: BTreeSet<usize>,
@@ -449,46 +449,40 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
         Err(error) => return Err(error),
     }
     let context_bytes = budget.bytes;
-    // A managed build's CLI resolved its base profile image before this
-    // snapshot. Keep that identity even if another publisher has since
-    // moved latest.
+    // A managed build's CLI resolved the image beneath it before this
+    // snapshot: for a profile or project recipe the profile image it
+    // `FROM`s by its stable ref, for the agent stage the image its base
+    // argument names by unique ref. Bind that ref to the recorded identity
+    // even if another publisher has since moved or removed it.
+    let agent_base = request.build_args.get(crate::core::image::BASE_ARG);
+    let labelled = |labels: &BTreeMap<String, String>, label: &str| {
+        labels.get(label).is_some_and(|source| !source.is_empty())
+    };
     let selected_base = request
         .labels
         .get(clean::BASE_LABEL)
         .filter(|base| !base.is_empty())
         .filter(|_| {
-            [clean::PROJECT_LABEL, clean::PROFILE_LABEL]
+            clean::FAMILY_LABELS
                 .iter()
-                .any(|family| {
-                    request
-                        .labels
-                        .get(*family)
-                        .is_some_and(|source| !source.is_empty())
-                })
+                .any(|family| labelled(&request.labels, family))
         })
         .map(|expected| {
             bases
                 .iter()
                 .find(|image| {
                     &image.id == expected
-                        && image
-                            .labels
-                            .get(clean::PROFILE_LABEL)
-                            .is_some_and(|profile| !profile.is_empty())
+                        && (labelled(&image.labels, clean::PROFILE_LABEL)
+                            || agent_base.is_some()
+                                && labelled(&image.labels, clean::PROJECT_LABEL))
                 })
                 .ok_or_else(|| {
                     io::Error::other(
-                        "image-base-changed: selected local profile is no longer present",
+                        "image-base-changed: the selected local image beneath is no longer present",
                     )
                 })
         })
         .transpose()?;
-    let selected_reference = selected_base.map(|image| {
-        format!(
-            "localhost/pinfold/profile-{}",
-            image.labels[clean::PROFILE_LABEL]
-        )
-    });
     if bases.len() > 4096 {
         return Err(io::Error::other("resource: local base metadata count"));
     }
@@ -497,21 +491,32 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
         check_cancel(cancel)?;
         for reference in &image.references {
             let reference = reference.strip_suffix(":latest").unwrap_or(reference);
-            let selected = selected_reference.as_deref() == Some(reference);
-            let selected_image = if selected {
-                selected_base.expect("a selected reference has a selected base")
-            } else {
-                image
-            };
             contexts.insert(
                 reference.to_string(),
                 Base {
                     reference: reference.to_string(),
-                    digest: selected_image.id.clone(),
+                    digest: image.id.clone(),
                     directory: String::new(),
                 },
             );
         }
+    }
+    if let Some(image) = selected_base {
+        let reference = match agent_base {
+            Some(reference) => reference.clone(),
+            None => format!(
+                "localhost/pinfold/profile-{}",
+                image.labels[clean::PROFILE_LABEL]
+            ),
+        };
+        contexts.insert(
+            reference.clone(),
+            Base {
+                reference,
+                digest: image.id.clone(),
+                directory: String::new(),
+            },
+        );
     }
     let contexts: Vec<_> = contexts.into_values().collect();
     write_job(
@@ -519,7 +524,7 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
         &Job {
             phase: Phase::Build,
             cache: request.cache,
-            build_arg: request.build_arg.as_ref(),
+            build_args: &request.build_args,
             labels: &BTreeMap::new(),
             bases: contexts.clone(),
         },
@@ -540,7 +545,7 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
         cache: request.cache,
         input_bytes: context_bytes,
         inputs: Arc::new(Mutex::new(Inputs {
-            build_arg: request.build_arg.clone(),
+            build_args: request.build_args.clone(),
             contexts,
             metadata: bases,
             ..Inputs::default()
@@ -642,7 +647,7 @@ fn select_bases(
         &Job {
             phase: Phase::Build,
             cache,
-            build_arg: inputs.build_arg.as_ref(),
+            build_args: &inputs.build_args,
             labels,
             bases: contexts,
         },
@@ -686,7 +691,7 @@ fn prepare_conversion(verified: &Verified, state: &Path, cancel: &AtomicBool) ->
         &Job {
             phase: Phase::Convert,
             cache: false,
-            build_arg: None,
+            build_args: &BTreeMap::new(),
             labels: &verified.labels,
             bases: vec![Base {
                 reference: "prepared".into(),

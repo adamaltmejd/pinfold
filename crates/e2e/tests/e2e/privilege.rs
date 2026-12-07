@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::process::Command;
 
-use e2e::{TestEnv, box_name, default_image, run};
+use e2e::{TestEnv, base_image, box_name, run};
 use serde_json::json;
 
 // Linux errno values, from the guest kernel on both runtimes.
@@ -44,7 +44,7 @@ fn nothing_can_gain_privileges() {
     // Sabotage (run): drop `drop_bounding(0)` from `become_box_user` in
     // init/firecracker.rs: CapBnd is then PID 1's full set. Each block below names its own.
     // The plain child and unshare(0) are the positive controls.
-    let image = default_image();
+    let image = base_image();
     let env = TestEnv::new("privilege");
     let uid = host_uid();
     let name = box_name("privilege");

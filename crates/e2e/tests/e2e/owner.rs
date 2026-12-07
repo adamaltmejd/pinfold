@@ -2,7 +2,7 @@
 //! stays unclean until a prune, and the leftover can be removed.
 
 use e2e::{
-    Answer, COMMAND, Client, Fixture, Held, Leftover, Project, TestEnv, box_name, default_image,
+    Answer, COMMAND, Client, Fixture, Held, Leftover, Project, TestEnv, base_image, box_name,
     hold_maintenance, json_lines, run, spawn,
 };
 use serde_json::json;
@@ -16,7 +16,7 @@ fn losing_the_owner_fails_closed() {
     // core/box.rs's `take_claim`. The restart then comes ready. The other root
     // seeing the owner alive before the kill, and the name coming up again
     // after the prune, are the positive controls.
-    let image = default_image();
+    let image = base_image();
     let env = TestEnv::new("owner");
     // A second state root, created before the hold below.
     let other = TestEnv::new("owner-other");

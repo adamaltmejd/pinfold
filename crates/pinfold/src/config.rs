@@ -21,17 +21,6 @@ use crate::pi::state::project_id;
 pub(crate) const DEFAULT_PROFILE: &str = "default";
 const DEFAULT_CPUS: f64 = 4.0;
 const DEFAULT_MEMORY: &str = "8G";
-const DEFAULT_ALLOW: [&str; 9] = [
-    "api.anthropic.com",
-    "platform.claude.com",
-    "api.openai.com",
-    "auth.openai.com",
-    "chatgpt.com",
-    "openrouter.ai",
-    "opencode.ai",
-    "registry.npmjs.org",
-    "pi.dev",
-];
 
 /// The project mount's kind. Further `mounts` entries are folders
 /// ([`Config::folders`]).
@@ -60,7 +49,7 @@ impl ProjectMount {
         } else {
             "\"disk\" gives the box its own isolated disk"
         };
-        let profile_help = "# Profile to use (default, adam, or a saved profile):\n";
+        let profile_help = "# Profile to use (default, base, or a saved profile):\n";
         // Profile::load accepts only ASCII names safe in a TOML string.
         let (chosen, example) = match profile {
             Some(name) => (
@@ -438,9 +427,7 @@ impl Config {
             profile,
             image: merged.image,
             containerfile,
-            allow: merged
-                .allow
-                .unwrap_or_else(|| DEFAULT_ALLOW.iter().map(|host| host.to_string()).collect()),
+            allow: merged.allow.unwrap_or_default(),
             routes: merged.routes.unwrap_or_default(),
             cpus: merged.cpus.unwrap_or(DEFAULT_CPUS),
             memory: merged.memory.unwrap_or_else(|| DEFAULT_MEMORY.to_string()),

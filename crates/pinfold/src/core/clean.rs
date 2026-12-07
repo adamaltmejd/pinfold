@@ -315,38 +315,34 @@ pub fn path_bytes(path: &Path) -> u64 {
     }
 }
 
-/// Keep the newest build of every source any image names: each
-/// non-empty family label, and every caller name a `localhost/pinfold/image-<NAME>`
-/// tag names. `only` limits the pass to one `(label, source)`, the one a
+/// Keep the newest build of every `localhost/pinfold/` repository any
+/// image's tags name. `only` limits the pass to one repository, the one a
 /// build just made. One image listing and one [`in_use_images`] serve
-/// every source. A failing source is reported and
-/// the rest continue.
-pub fn keep_newest_images(only: Option<(Option<&str>, &str)>) -> io::Result<()> {
+/// every repository. A failing repository is reported and the rest
+/// continue.
+pub fn keep_newest_images(only: Option<&str>) -> io::Result<()> {
     let images = image::list_images()?;
     let in_use = in_use_images()?;
     let mut references = reference_counts(&images);
-    let mut sources: BTreeSet<(Option<&'static str>, String)> = BTreeSet::new();
-    for image in &images {
-        for label in FAMILY_LABELS {
-            if let Some(source) = image.labels.get(label).filter(|value| !value.is_empty()) {
-                sources.insert((Some(label), source.clone()));
-            }
-        }
-        if let Some(source) = caller_source(&image.reference) {
-            sources.insert((None, source.to_string()));
-        }
-    }
-    for (label, source) in sources {
-        if only.is_some_and(|only| only != (label, source.as_str())) {
-            continue;
-        }
-        if let Err(error) =
-            keep_newest_image_from(&images, &in_use, &mut references, label, &source)
-        {
-            eprintln!("pinfold: maintenance: images: {source}: {error}");
+    let repositories: BTreeSet<&str> = images
+        .iter()
+        .filter_map(|image| repository(&image.reference))
+        .filter(|repository| only.is_none_or(|only| only == *repository))
+        .collect();
+    for repository in repositories {
+        if let Err(error) = keep_newest_image_from(&images, &in_use, &mut references, repository) {
+            eprintln!("pinfold: maintenance: images: {repository}: {error}");
         }
     }
     Ok(())
+}
+
+/// The `localhost/pinfold/` repository a reference tags.
+fn repository(reference: &str) -> Option<&str> {
+    let (repository, _) = reference.rsplit_once(':')?;
+    repository
+        .starts_with("localhost/pinfold/")
+        .then_some(repository)
 }
 
 /// The ids of the images every claimed box runs, and every image a start
@@ -378,10 +374,9 @@ fn caller_source(reference: &str) -> Option<&str> {
 }
 
 /// The entries in `images` for a source, one per reference. `label` is
-/// `Some` for a profile or a project, which carry `label = source`; it is
-/// `None` for a caller name, which lives only in its
-/// `localhost/pinfold/image-<NAME>` tags. The filter [`keep_newest_images`] and
-/// [`remove_images`] share.
+/// `Some` for a profile or a project, which carry `label = source`, as do
+/// the agent images built on them; it is `None` for a caller name, which
+/// lives only in its `localhost/pinfold/image-<NAME>` tags.
 fn source_images<'a>(
     images: &'a [ImageInfo],
     label: Option<&str>,
@@ -407,10 +402,10 @@ fn reference_counts(images: &[ImageInfo]) -> BTreeMap<String, usize> {
     counts
 }
 
-/// Keep the newest build in [`source_images`], removing older build
+/// Keep the newest build tag of `repository`, removing older build
 /// tags, from a pass's listings: `images` and `in_use` are read once for
-/// every source, and `references` counts each image's tags as removals
-/// happen, so a later source sees what the earlier ones left. A tag of an
+/// every repository, and `references` counts each image's tags as removals
+/// happen, so a later repository sees what the earlier ones left. A tag of an
 /// image a listed box uses is removed while another reference still names
 /// the image; the image's last tag stays, and is reported like a failed
 /// removal.
@@ -418,19 +413,23 @@ fn keep_newest_image_from(
     images: &[ImageInfo],
     in_use: &BTreeSet<String>,
     references: &mut BTreeMap<String, usize>,
-    label: Option<&str>,
-    source: &str,
+    repository: &str,
 ) -> io::Result<()> {
     // One entry per build tag, oldest first, naming its image.
     let mut builds: BTreeMap<(SystemTime, String), String> = BTreeMap::new();
-    for image in source_images(images, label, source) {
+    for image in images
+        .iter()
+        .filter(|image| self::repository(&image.reference) == Some(repository))
+    {
         if let Some(built) = build_time(&image.reference) {
             builds.insert((built, image.reference.clone()), image.id.clone());
         }
     }
     let mut failures = Vec::new();
     for ((built, reference), id) in builds.into_iter().rev().skip(1) {
-        if label.is_none() && !built.elapsed().is_ok_and(|age| age > CALLER_IMAGE_GRACE) {
+        if caller_source(&reference).is_some()
+            && !built.elapsed().is_ok_and(|age| age > CALLER_IMAGE_GRACE)
+        {
             continue;
         }
         // A box keeps an image's last tag alive; any other tag of that

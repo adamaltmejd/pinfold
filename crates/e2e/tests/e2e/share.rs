@@ -7,8 +7,8 @@ use std::path::Path;
 use std::time::Duration;
 
 #[cfg(target_os = "macos")]
-use e2e::{DEFAULT_IMAGE, box_name};
-use e2e::{Project, TestEnv, default_image, run, tree};
+use e2e::{BASE_IMAGE, box_name};
+use e2e::{Project, TestEnv, base_image, run, tree};
 #[cfg(target_os = "macos")]
 use serde_json::json;
 
@@ -32,10 +32,10 @@ fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
         assert_eq!(built.code, 0, "build --profile default: {built:?}");
         env
     } else {
-        default_image();
+        base_image();
         TestEnv::new("protected")
     };
-    // A user profile on default's image, which each project selects.
+    // A user profile on base's image, which each project selects.
     let profile = env.config_home().join("pinfold/profiles/e2e-profile");
     fs::create_dir_all(&profile).unwrap();
     fs::write(profile.join("pinfold.toml"), "").unwrap();
@@ -253,7 +253,7 @@ fn no_mount_below_a_mount(env: &TestEnv) {
     let spec = |inner_guest: &str| {
         json!({
             "name": name,
-            "image": DEFAULT_IMAGE,
+            "image": BASE_IMAGE,
             "mounts": [
                 { "host": outer, "guest": "/outer" },
                 { "host": inner, "guest": inner_guest },

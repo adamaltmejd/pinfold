@@ -1,7 +1,7 @@
 //! Guarantees 1 and 2: the box's only way out is its proxy, and the proxy
 //! lets out only allowlisted names and routes.
 
-use e2e::{Answer, Exec, Fixture, TestEnv, box_name, default_image};
+use e2e::{Answer, Exec, Fixture, TestEnv, base_image, box_name};
 use serde_json::{Value, json};
 
 // Linux errno values, from the guest kernel on both runtimes.
@@ -88,7 +88,7 @@ fn box_has_no_network_but_loopback() {
     // Without `egress` the box has no proxy: its port refuses, and the
     // host resets a vsock connect on every port, 3128 included.
     let name = box_name("no-egress");
-    let up = env.up(&json!({ "name": name, "image": default_image() }));
+    let up = env.up(&json!({ "name": name, "image": base_image() }));
     assert_eq!(tcp_connect(&env, &name, "127.0.0.1", 3128), ECONNREFUSED);
     assert_eq!(vsock_sweep(&env, &name), "done");
     drop(up);
@@ -96,7 +96,7 @@ fn box_has_no_network_but_loopback() {
     let name = box_name("route");
     let _up = env.up(&json!({
         "name": name,
-        "image": default_image(),
+        "image": base_image(),
         "egress": { "routes": { "fixture.internal": fixture.route() } },
     }));
     assert_loopback_only(&env, &name);
@@ -214,7 +214,7 @@ fn only_allowlisted_hosts_get_through() {
         allow.extend_from_slice(extra);
         json!({
             "name": name,
-            "image": default_image(),
+            "image": base_image(),
             "egress": {
                 "allow": allow,
                 "routes": {

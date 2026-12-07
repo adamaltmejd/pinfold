@@ -7,14 +7,14 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::thread;
 
-use e2e::{BoxUp, COMMAND, TestEnv, box_name, default_image, hold_maintenance, json_lines, run};
+use e2e::{BoxUp, COMMAND, TestEnv, base_image, box_name, hold_maintenance, json_lines, run};
 use serde_json::{Value, json};
 
 /// A box with one disk at `/data`.
 fn spec(name: &str, disk: &str, readonly: bool) -> Value {
     json!({
         "name": name,
-        "image": default_image(),
+        "image": base_image(),
         "disks": [{ "name": disk, "guest": "/data", "size": "1G", "readonly": readonly }],
     })
 }
@@ -43,7 +43,7 @@ fn disks_persist_and_attach_exclusively() {
     // The writable recovery run and the read-only run after it are the
     // positive controls; the image's growth by the written file is the
     // reclaim's.
-    default_image();
+    base_image();
     let env = TestEnv::new("disk-attach");
     let disk = format!("e2e-{}-attach", std::process::id());
     let (first, second) = (box_name("attach-a"), box_name("attach-b"));
@@ -193,7 +193,7 @@ fn disk_export_writes_only_a_new_destination() {
     // link to 0644 without AT_SYMLINK_NOFOLLOW. The 0600 host target then
     // becomes 0644.
     // The export into a new destination is the positive control.
-    default_image();
+    base_image();
     let env = TestEnv::new("export");
     let disk = format!("e2e-{}-export", std::process::id());
     let root = env.root().to_path_buf();

@@ -2,8 +2,8 @@
 """Repin repository dependencies and tools (ARCHITECTURE.md, Pinned artifacts).
 
 Policy:
-- The host helper, infrastructure, image-tool, Rust and Cargo pins move only
-  with a pinfold release.
+- The host helper, infrastructure, Rust and Cargo pins move only with a
+  pinfold release.
 - The Public Suffix List moves only with `--suffix-list`, which a manual
   release passes and the nightly does not. That run prints the allow entries
   newly refused or no longer refused; the release notes name them under
@@ -11,14 +11,13 @@ Policy:
 - Versions only move up to stable releases and are never rehashed at the
   same version.
 - The host helper takes the latest stable release once its assets exist.
-  Other image tools wait seven full days after their last required asset was
-  published; a missing publication time makes them ineligible.
+  Firecracker waits seven full days after its last required asset was
+  published; a missing publication time makes it ineligible.
 - Cargo dependencies take the latest stable, non-yanked version.
 - A publisher integrity failure aborts before any pin file is written.
 """
 
 import argparse
-import base64
 import datetime
 import hashlib
 import json
@@ -30,31 +29,10 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PROFILE = ROOT / "profile"
 HOST_HELPER = ROOT / "crates" / "pinfold" / "host-helper.toml"
 VMM = ROOT / "crates" / "pinfold" / "vmm.toml"
 KERNEL = ROOT / "guest-kernel" / "pins"
 SUFFIX_LIST = ROOT / "crates" / "pinfold" / "public_suffix_list.dat"
-# Containerfile pins that move together, by ADD destination. An npm package
-# comes after one whose dependencies or optionalDependencies name it at the
-# same version.
-IMAGE_TOOLS = {
-    "bun": (PROFILE / "adam/Containerfile", ["/tmp/bun-aarch64.zip", "/tmp/bun-x64.zip"]),
-    "fff": (
-        PROFILE / "adam/Containerfile",
-        [
-            "/tmp/pi-fff.tgz",
-            "/tmp/fff-bun.tgz",
-            "/tmp/fff-bin-aarch64.tgz",
-            "/tmp/fff-bin-x64.tgz",
-        ],
-    ),
-    "ponytail": (PROFILE / "adam/Containerfile", ["/tmp/ponytail.tgz"]),
-    "anydoc": (
-        PROFILE / "adam/Containerfile",
-        ["/tmp/anydoc.tgz", "/tmp/anydoc-aarch64.tgz", "/tmp/anydoc-x64.tgz"],
-    ),
-}
 WAIT = datetime.timedelta(days=7)
 VERSION = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
 
@@ -180,76 +158,8 @@ def github(urls, cutoff):
     return current, target, rows
 
 
-def npm(urls, cutoff):
-    parts = [
-        re.fullmatch(
-            rf"https://registry\.npmjs\.org/((?:@[^/]+/)?[^/]+)/-/[^/]+-({VERSION})\.tgz",
-            url,
-        )
-        for url in urls
-    ]
-    if not all(parts) or len({part[2] for part in parts}) != 1:
-        raise ValueError(f"{urls[0]}: pins are not one npm version")
-    names, current = [part[1] for part in parts], version(parts[0][2])
-    packages = [
-        json.loads(fetch(f"https://registry.npmjs.org/{name}")) for name in names
-    ]
-    ceiling = version(packages[0].get("dist-tags", {}).get("latest"))
-    if ceiling is None:
-        raise ValueError(f"{names[0]}: latest version is not stable")
-    if ceiling <= current:
-        return None
-
-    def complete(candidate):
-        manifests = [package["versions"].get(candidate) for package in packages]
-        if not all(manifests):
-            return False
-        named = [
-            manifest.get("dependencies", {}) | manifest.get("optionalDependencies", {})
-            for manifest in manifests
-        ]
-        return all(
-            any(earlier.get(name) == candidate for earlier in named[:index])
-            for index, name in enumerate(names)
-            if index
-        ) and all(
-            not manifest.get("deprecated")
-            and old_enough(package.get("time", {}).get(candidate), cutoff)
-            for package, manifest in zip(packages, manifests)
-        )
-
-    eligible = [
-        (number, candidate)
-        for candidate in packages[0]["versions"]
-        if (number := version(candidate)) is not None
-        and current < number <= ceiling
-        and complete(candidate)
-    ]
-    if not eligible:
-        return current, ceiling, None
-    target, candidate = max(eligible)
-    rows = []
-    for package in packages:
-        dist = package["versions"][candidate]["dist"]
-        url = dist["tarball"]
-        if not url.startswith("https://registry.npmjs.org/"):
-            raise ValueError(f"{url}: tarball is outside registry.npmjs.org")
-        # The strongest integrity hash; never npm's legacy SHA-1.
-        checks = re.findall(
-            r"(?:^|\s)sha(256|384|512)-(\S+)", dist.get("integrity", "")
-        )
-        if not checks:
-            raise ValueError(f"{url}: no strong npm integrity")
-        bits, digest = max(checks, key=lambda check: int(check[0]))
-        rows.append(
-            (url, verified(url, f"sha{bits}", base64.b64decode(digest, validate=True)))
-        )
-    return current, target, rows
-
-
 SOURCES = [
     ("https://github.com/", github),
-    ("https://registry.npmjs.org/", npm),
 ]
 
 
@@ -440,11 +350,9 @@ def main():
         help="also move the Public Suffix List (a caller change; manual releases only)",
     )
     args = parser.parse_args()
-    recipes = sorted({path for path, _ in IMAGE_TOOLS.values()})
     texts = {
         path: path.read_text()
         for path in [
-            *recipes,
             HOST_HELPER,
             VMM,
             KERNEL,
@@ -453,27 +361,8 @@ def main():
             SUFFIX_LIST,
         ]
     }
-    pins = {}
-    for path in recipes:
-        rows = re.findall(
-            r"^ADD --checksum=sha256:([0-9a-f]{64}) (\S+) (\S+)$",
-            texts[path],
-            re.MULTILINE,
-        )
-        expected = [
-            dest
-            for source, dests in IMAGE_TOOLS.values()
-            if source == path
-            for dest in dests
-        ]
-        if sorted(dest for _, _, dest in rows) != sorted(expected):
-            raise ValueError(f"{path}: ADD pins do not match IMAGE_TOOLS")
-        pins.update({(path, dest): (url, sha) for sha, url, dest in rows})
     cutoff = datetime.datetime.now(datetime.timezone.utc) - WAIT
-    tools = [
-        (name, path, [pins[path, dest] for dest in dests], cutoff)
-        for name, (path, dests) in IMAGE_TOOLS.items()
-    ]
+    tools = []
     for helper in tomllib.loads(texts[HOST_HELPER])["host_helper"]:
         rows = [(asset["url"], asset["sha256"]) for asset in helper["asset"]]
         tools.append((helper["name"], HOST_HELPER, rows, None))
