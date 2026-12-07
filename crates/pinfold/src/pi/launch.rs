@@ -207,16 +207,16 @@ pub(crate) fn resolve_image(config: &Config, project: &str) -> String {
 pub(crate) struct MissingManagedImage {
     pub(crate) reference: String,
     pub(crate) mount: ProjectMount,
-    profile: Option<String>,
+    build: String,
 }
 
 impl std::fmt::Display for MissingManagedImage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "image {} is missing; run `pinfold build", self.reference)?;
-        if let Some(profile) = &self.profile {
-            write!(f, " --profile {profile}")?;
-        }
-        write!(f, "`")
+        write!(
+            f,
+            "image {} is missing; run `{}`",
+            self.reference, self.build
+        )
     }
 }
 
@@ -267,26 +267,23 @@ pub(crate) fn outdated_images(
             )),
         };
     }
+    let build = match &config.containerfile {
+        Some(_) => "pinfold build".to_string(),
+        None => format!("pinfold build --profile {}", config.profile.name),
+    };
     let Some(built) = resolved else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             MissingManagedImage {
                 reference: image.to_owned(),
                 mount: config.mount,
-                profile: config
-                    .containerfile
-                    .is_none()
-                    .then(|| config.profile.name.clone()),
+                build,
             },
         ));
     };
     // The selected image and the images it builds on, top first, each with
     // its recipe: the project's, the profile's and `default`'s, where each
     // has one.
-    let build = match &config.containerfile {
-        Some(_) => "pinfold build".to_string(),
-        None => format!("pinfold build --profile {}", config.profile.name),
-    };
     let mut images_beneath = Vec::new();
     if let Some((_, bytes)) = &config.containerfile {
         images_beneath.push((Some(built.clone()), image::recipe_hash(false, bytes, &[])));
