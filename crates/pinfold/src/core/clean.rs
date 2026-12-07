@@ -318,10 +318,9 @@ pub fn path_bytes(path: &Path) -> u64 {
 /// Keep the newest build of every source any image names: each
 /// non-empty family label, and every caller name a `localhost/pinfold/image-<NAME>`
 /// tag names. `only` limits the pass to one `(label, source)`, the one a
-/// build just made. One image listing and one box listing serve every
-/// source. Call it after dead boxes are pruned: its box listing is
-/// retention's one in-use rule. A failing source is reported and the rest
-/// continue.
+/// build just made. One image listing and one [`in_use_images`] serve
+/// every source. A failing source is reported and
+/// the rest continue.
 pub fn keep_newest_images(only: Option<(Option<&str>, &str)>) -> io::Result<()> {
     let images = image::list_images()?;
     let in_use = in_use_images()?;
