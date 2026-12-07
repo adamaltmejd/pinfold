@@ -309,12 +309,12 @@ impl Claim {
                     Ok(_) => return Err(io::Error::other("fresh project name has existing state")),
                 }
             }
-        } else if record(&self.name)?.is_some() {
-            // A dead owner's claim stays until `clean`, `box prune` or
-            // `box down` retires it.
-            return Err(io::Error::other("the name has an unclean claim"));
-        }
-        if !fresh {
+        } else {
+            if record(&self.name)?.is_some() {
+                // A dead owner's claim stays until `clean`, `box prune` or
+                // `box down` retires it.
+                return Err(io::Error::other("the name has an unclean claim"));
+            }
             absent_ok(fs::remove_dir_all(state_dir))?;
         }
         let generation = super::random_hex()?;
