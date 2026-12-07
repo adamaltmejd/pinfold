@@ -224,12 +224,11 @@ async fn run_script(box_: &mut Box, name: &str, script: &Script, signals: &mut S
             &argv,
         )
     });
-    let joined = |joined: Result<io::Result<_>, tokio::task::JoinError>| {
-        joined.unwrap_or_else(|_| Err(io::Error::other("home step worker failed")))
-    };
     tokio::select! {
         biased;
-        ran = &mut worker => Ran::Exited(joined(ran)),
+        ran = &mut worker => Ran::Exited(
+            ran.unwrap_or_else(|_| Err(io::Error::other("home step worker failed"))),
+        ),
         ended = box_.ended() => {
             cancel.store(true, Ordering::Release);
             let _ = worker.await;

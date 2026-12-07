@@ -964,8 +964,7 @@ async fn resolve_spec(
             let image = resolved.plan.image.as_deref().ok_or_else(unavailable)?;
             let found = crate::core::image::resolve_image(image)?;
             let mut warnings =
-                launch::outdated_images(&resolved.config, &project, image, found.as_ref())?
-                    .warnings();
+                launch::outdated_images(&resolved.config, &project, image, found.as_ref())?;
             warnings.extend(launch::disk_size_notices(&resolved.plan, &project)?);
             warnings
         } else {

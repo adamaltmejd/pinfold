@@ -139,18 +139,19 @@ fn push(
         } else {
             None
         };
-        let valid = match &target {
-            Some(target) => {
-                crossing::valid_ref(repo, source, &cancel)?
-                    && crossing::valid_ref(repo, target, &cancel)?
+        let target = match target {
+            Some(target)
+                if crossing::valid_ref(repo, source, &cancel)?
+                    && crossing::valid_ref(repo, &target, &cancel)? =>
+            {
+                target
             }
-            None => false,
-        };
-        let Some(target) = target.filter(|_| valid) else {
-            report.push_str(&format!(
-                "error {destination} only a branch to a branch or a tag to a tag can be pushed\n"
-            ));
-            continue;
+            _ => {
+                report.push_str(&format!(
+                    "error {destination} only a branch to a branch or a tag to a tag can be pushed\n"
+                ));
+                continue;
+            }
         };
         // A branch always moves `host/BRANCH`; a tag keeps Git's rule.
         let force = forced || target.starts_with("refs/remotes/");

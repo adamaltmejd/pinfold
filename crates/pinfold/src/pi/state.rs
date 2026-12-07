@@ -36,7 +36,7 @@ pub fn guest_root(mount: crate::config::ProjectMount, root: &Path) -> PathBuf {
 }
 /// Record this run in the project's `state.json`. `root` is canonical.
 pub fn record_run(root: &Path) -> io::Result<()> {
-    let dir = dirs::state_dir()?.join("projects").join(project_id(root));
+    let dir = project_state(&project_id(root))?;
     fs::create_dir_all(&dir)?;
     let state = StateFile {
         root: root.to_path_buf(),
@@ -54,11 +54,13 @@ struct HomeRecord {
     disk: (u64, u64, i128),
 }
 
+/// The project's state directory.
+fn project_state(id: &str) -> io::Result<PathBuf> {
+    Ok(dirs::state_dir()?.join("projects").join(id))
+}
+
 fn home_record_path(id: &str) -> io::Result<PathBuf> {
-    Ok(dirs::state_dir()?
-        .join("projects")
-        .join(id)
-        .join("home.json"))
+    Ok(project_state(id)?.join("home.json"))
 }
 
 /// The home disk's file identity: device, inode and birth time in
@@ -150,10 +152,7 @@ pub(crate) fn record_home(id: &str, hash: &str) -> io::Result<()> {
 
 /// Read only this root's record when damaged Git metadata prevents discovery.
 pub(crate) fn recorded(root: &Path) -> io::Result<bool> {
-    let path = dirs::state_dir()?
-        .join("projects")
-        .join(project_id(root))
-        .join("state.json");
+    let path = project_state(&project_id(root))?.join("state.json");
     match fs::read(path) {
         Ok(bytes) => {
             Ok(serde_json::from_slice::<StateFile>(&bytes).is_ok_and(|state| state.root == root))

@@ -1498,7 +1498,7 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
                 Err(error) => Err(io::Error::other(error.to_string())),
             };
             match found {
-                Ok(found) => findings.extend(found.warnings()),
+                Ok(found) => findings.extend(found),
                 Err(error) => findings.push(format!("Image: {error}")),
             }
             if json {
