@@ -607,13 +607,9 @@ impl Layer {
         self.allow = higher.allow.or(self.allow);
         self.routes = higher.routes.or(self.routes);
         // Unlike the other keys, `env` is replaced name by name.
-        self.env = match (self.env, higher.env) {
-            (Some(mut lower), Some(higher)) => {
-                lower.extend(higher);
-                Some(lower)
-            }
-            (lower, higher) => higher.or(lower),
-        };
+        if let Some(higher) = higher.env {
+            self.env.get_or_insert_default().extend(higher);
+        }
         self
     }
 }
@@ -629,22 +625,18 @@ fn profile_name(file: Option<String>) -> io::Result<String> {
 /// Each host `PINFOLD_ENV_<NAME>` as `<NAME>`, read by name. One whose
 /// name is not UTF-8 is refused, naming neither its value nor its bytes.
 fn env_overrides() -> io::Result<Vec<(String, Env)>> {
-    let mut found = Vec::new();
-    for (name, _) in env::vars_os() {
-        if !name.as_encoded_bytes().starts_with(b"PINFOLD_ENV_") {
-            continue;
-        }
-        let Some(name) = name.to_str() else {
-            return Err(invalid(
-                "PINFOLD_ENV_*",
-                "a variable's name is not valid UTF-8",
-            ));
-        };
-        let from = name.to_string();
-        let name = name["PINFOLD_ENV_".len()..].to_string();
-        found.push((name, Env::Secret { from }));
-    }
-    Ok(found)
+    env::vars_os()
+        .filter(|(name, _)| name.as_encoded_bytes().starts_with(b"PINFOLD_ENV_"))
+        .map(|(from, _)| {
+            let from = from
+                .into_string()
+                .map_err(|_| invalid("PINFOLD_ENV_*", "a variable's name is not valid UTF-8"))?;
+            Ok((
+                from["PINFOLD_ENV_".len()..].to_string(),
+                Env::Secret { from },
+            ))
+        })
+        .collect()
 }
 
 pub(crate) fn override_value(name: &str) -> io::Result<Option<String>> {
