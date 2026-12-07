@@ -123,12 +123,11 @@ it first creates it with the default mount (share on macOS, disk on
 Linux) and commented examples of the other keys. A project recipe is a
 `Containerfile` beside it.
 
-Box work runs as your host uid. The project home, `/home/pinfold`, is a disk that persists.
-A disk project also retains its project disk. Both are created at 64G
-unless `home_disk_size = "128G"` or `project_disk_size = "…"` is set in
-the project's configuration before the disk is created, at the first start
-(or, for the home, a first home step) (a whole number and `G`, at least 1G;
-a share has no project disk); a disk never grows.
+Box work runs as your host uid. The project home, `/home/pinfold`, is a
+disk that persists; a disk project also keeps a project disk. Each is
+created at 64G. Set `home_disk_size = "128G"` or `project_disk_size` (a
+whole number and `G`, at least 1G) in the project's configuration before
+the disk exists; a disk never grows, and a share has no project disk.
 `pinfold disk list` shows sizes and originating folders. `disk rm --all`
 removes unattached disks in the current state root.
 
@@ -206,7 +205,7 @@ box, `cat /opt/pinfold/agents/install.txt` shows the installed versions.
 `default` seeds `.pi/agent/APPEND_SYSTEM.md`,
 `.claude/CLAUDE.md`, `.codex/AGENTS.md` and agent settings, including these
 [Pi settings](profile/default/home/.pi/agent/settings.json), into a home only
-when missing, so edited files and older seeds stay.
+when missing.
 
 A build's RUN steps reach any host through pinfold's proxy, except IP
 literals and names resolving to loopback, private or other local
@@ -276,8 +275,8 @@ explicit image cannot be combined with a project Containerfile.
 
 A profile lives in `~/.config/pinfold/profiles/NAME/`. `pinfold profile`
 lists every profile and its folder or that it is built in. Every profile
-builds on `base`, and is complete: its settings, `home/`, `share/` and
-`agents/` are its own, not added to `base`'s. Start from a copy:
+builds on `base`, and is complete: its settings, `home/`, `share/`,
+`agents/` and `home.sh` are its own, not added to `base`'s. Start from a copy:
 `pinfold profile new mine` copies `default`'s files, its agent recipe
 included, to edit. To add a tool, append to the copy's Containerfile:
 
@@ -303,12 +302,13 @@ Keep Pi settings, extensions and skills in their native files under
 
 To install user-level tools into the project home, put a `home.sh` in
 the profile, or beside the project's Containerfile, or both. `pinfold
-build` runs them after the image build, the profile's first, in a short
-box on the new image with the project's allowlist and no routes. It runs
-them again only when a script changes, the home disk is new, a run
-failed, or with `pinfold build --home`. A
-running project box skips the step: stop it and build again. Write the
-scripts to be safe to rerun. Starts never run them.
+build` runs them after the image build, the profile's first, under
+`/bin/sh` in a short box on the new image: the project's allowlist, and
+no project mount, folders, routes or `env`. It runs them again only when
+a script changes, the home disk is new, a run failed, or with `pinfold
+build --home`. A running project box skips the step: stop it and build
+again. Write the scripts to be safe to rerun. Starts, and the build a
+first start offers, never run them.
 
 ## From another agent
 
