@@ -547,7 +547,8 @@ The box spec `up` reads from stdin:
   it: the namespace is pinfold's. So is a disk `name` starting with
   `pin-`: only a project creates such a disk (pi layer).
 - `profile` applies the profile's `home/` (see Profiles), and its agent image
-  (or `base`'s, when it has no Containerfile) if `image` is absent; egress, env and resources come only
+  (or `base`'s image `localhost/pinfold/profile-base:latest`, when it has
+  no Containerfile) if `image` is absent; egress, env and resources come only
   from the spec.
 - `PINFOLD_ALLOW` defaults to every host the box can reach by name,
   comma-separated: the allowlist the proxy applies (`egress.allow` and a
@@ -1284,7 +1285,7 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   every recipe in it to run in full. Launch never installs agents. A managed build
   first rebuilds each image beneath it that has a recipe, in order:
   `base`, then the selected profile, then the project, and last the
-  agent stage on the selected one.
+  agent stage on the selected one, when it has an agent recipe.
   Each image's publication is a separate operation: a failed build may leave
   successfully rebuilt images beneath it published. Stderr names each
   image as its build starts; those named before the failed one are the
@@ -1329,11 +1330,11 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
 
 The agent stage installs the agents on a selected recipe's image, as a
 build of its own: its own job, deadline and publication. It is the last
-build of every managed build, so an agent update rebuilds only its image.
+build of every managed build whose selected profile has an agent recipe,
+so an agent update rebuilds only its image.
 Its recipe is the selected profile's own `agents/Containerfile`
 (Profiles). There is no fallback: without that file there is no agent
-stage, the selected recipe's image launches as it is, without agents,
-and wherever this spec names the agent image it names that image. The
+stage, the selected recipe's image launches as it is, and wherever this spec names the agent image it names that image. The
 built-in `default` ships `agents/Containerfile`, pinfold's agent recipe;
 `base` ships none. A profile installs fewer or other agents by editing
 its own recipe.
@@ -1536,8 +1537,11 @@ its first block device.
   `base` is the toolchain beneath every profile: Debian, the box user
   and shell setup, with no agents, agent seeds or allowlist. `default`
   builds on it and adds the agents' home seeds, its `share/` (Pi's
-  `operating-context.ts` extension), the agents' API allowlist and
-  `agents/Containerfile`. A project that names no profile gets
+  `operating-context.ts` extension), `agents/Containerfile` and the
+  agents' hosts as its `allow`: `api.anthropic.com`,
+  `platform.claude.com`, `api.openai.com`, `auth.openai.com`,
+  `chatgpt.com`, `openrouter.ai`, `opencode.ai`, `registry.npmjs.org`,
+  `pi.dev`. A project that names no profile gets
   `default`. A user profile with the same name replaces the whole
   built-in; a user `base` is also what every other profile builds on.
 - A profile is complete: its `pinfold.toml`, `home/`, `share/` and
@@ -2274,7 +2278,7 @@ belong in `from`.
 |---|---|---|---|
 | `profile` | `PINFOLD_PROFILE` | `default` | Profile name |
 | `image` | — | — | Local image reference, independent of the profile; project overrides profile |
-| `allow` | `PINFOLD_ALLOW` | `api.anthropic.com`, `platform.claude.com`, `api.openai.com`, `auth.openai.com`, `chatgpt.com`, `openrouter.ai`, `opencode.ai`, `registry.npmjs.org`, `pi.dev` | Hosts the proxy lets through |
+| `allow` | `PINFOLD_ALLOW` | `[]` | Hosts the proxy lets through |
 | `routes` | `PINFOLD_ROUTES` | `{}` | Proxy routes: `name = "host:port"` for a host service, an injecting route `name = { to = "https://…", headers = { Authorization = { from = "VAR", prefix = "Bearer " } } }`, or a login route such as `name = { login = "pi", provider = "openrouter", from = "OPENROUTER_API_KEY" }` (`pi`, `claude`, `github` or `codex`; see Egress proxy) |
 | `mounts` | — | — | The project mount, then folders (above); project file only |
 | `cpus` | `PINFOLD_CPUS` | 4 | |

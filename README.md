@@ -290,10 +290,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends tree && rm -rf 
 agents. A Containerfile that builds on `base`'s image starts
 `FROM localhost/pinfold/profile-base:latest`. A profile's
 `share/` files are built into its image at `/opt/pinfold/profile`, in
-place of `base`'s, so a profile with `share/` or `agents/` needs a
-`Containerfile`; without one a profile uses `base`'s image, with no
-agents. To install fewer or other agents, edit the profile's
-`agents/Containerfile`; a profile without one has no agents. A changed
+place of `base`'s, so a profile with `share/` files or an
+`agents/Containerfile` needs a `Containerfile`; without one a profile
+uses `base`'s image, with no agent stage. To install fewer or other agents, edit the profile's
+`agents/Containerfile`; a profile without one gets no agent stage. A changed
 recipe or share file, or a rebuilt `base`, makes the image report
 `image-outdated` until rebuilt. A profile named like a built-in replaces
 it; a `base` of your own is what every profile builds on.
