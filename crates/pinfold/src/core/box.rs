@@ -1348,9 +1348,9 @@ async fn resolve_logins(
     signals: &mut Signals,
     cancel_start: &mut Option<tokio::sync::watch::Receiver<bool>>,
 ) -> Result<Option<login::Token>, UpError> {
-    // The worker gets only the login routes' values. Its helper waits
-    // see the worker's cancellation through `with_cancellation`.
-    let login_values = values.only(plan.logins().filter_map(|(_, login)| login.source()?.ok()));
+    // The worker's helper waits see its cancellation through
+    // `with_cancellation`.
+    let login_values = values.clone();
     let login_plan = plan.clone();
     startup_work(signals, cancel_start, None, move || {
         login_plan

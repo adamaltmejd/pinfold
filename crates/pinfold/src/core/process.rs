@@ -1,7 +1,11 @@
 //! Exclude process creation while descriptors temporarily lack CLOEXEC.
 
 use super::pipe::check_cancel;
+use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, poll};
+use nix::sys::signal::{Signal, kill};
+use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+use nix::unistd::Pid;
 use std::cell::RefCell;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
@@ -221,21 +225,17 @@ impl StdioRelay {
 
     pub(crate) fn finished(&mut self) -> io::Result<bool> {
         let Some(pid) = self.pid else { return Ok(true) };
-        let mut status = 0;
-        let result = loop {
-            let result = unsafe { nix::libc::waitpid(pid, &mut status, nix::libc::WNOHANG) };
-            if result >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                break result;
+        let status = loop {
+            match waitpid(Pid::from_raw(pid), Some(WaitPidFlag::WNOHANG)) {
+                Err(Errno::EINTR) => {}
+                result => break result?,
             }
         };
-        if result < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if result == 0 {
+        if status == WaitStatus::StillAlive {
             return Ok(false);
         }
         self.pid.take();
-        if nix::libc::WIFEXITED(status) && nix::libc::WEXITSTATUS(status) == 0 {
+        if matches!(status, WaitStatus::Exited(_, 0)) {
             Ok(true)
         } else {
             Err(io::Error::other("stdio relay failed"))
@@ -302,14 +302,9 @@ impl Drop for StdioRelay {
     fn drop(&mut self) {
         self.close();
         if let Some(pid) = self.pid.take() {
-            unsafe {
-                nix::libc::kill(pid, nix::libc::SIGKILL);
-                while nix::libc::waitpid(pid, std::ptr::null_mut(), 0) < 0 {
-                    if nix::errno::Errno::last_raw() != nix::libc::EINTR {
-                        break;
-                    }
-                }
-            }
+            let pid = Pid::from_raw(pid);
+            let _ = kill(pid, Signal::SIGKILL);
+            while waitpid(pid, None) == Err(Errno::EINTR) {}
         }
     }
 }

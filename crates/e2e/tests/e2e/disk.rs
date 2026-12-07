@@ -169,13 +169,14 @@ fn disks_persist_and_attach_exclusively() {
     let reading = env.up(&spec(&reader, &disk, true));
     assert_eq!(read(&reader), marker);
     drop(reading);
+    assert!(
+        image.exists(),
+        "{} after the read-only box",
+        image.display()
+    );
     let (code, lines) = rm(&env);
     assert_eq!(code, 0, "{lines:?}");
-    assert_eq!(
-        (&lines[0]["event"], &lines[0]["existed"]),
-        (&json!("removed"), &json!(true)),
-        "{lines:?}"
-    );
+    assert!(!image.exists(), "{} after disk rm", image.display());
 }
 
 fn mode(path: &Path) -> u32 {

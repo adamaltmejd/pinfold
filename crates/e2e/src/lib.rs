@@ -1039,8 +1039,12 @@ impl Below {
     /// Wait, bounded, until each process has exited: gone from /proc, or a
     /// zombie no one has reaped yet.
     pub fn wait_gone(&self) {
+        let deadline = Instant::now() + COMMAND;
         for (pid, _) in &self.0 {
-            wait_exited(*pid);
+            while !exited(*pid) {
+                assert!(Instant::now() < deadline, "{pid} did not exit");
+                thread::sleep(Duration::from_millis(10));
+            }
         }
     }
 }
@@ -1057,16 +1061,6 @@ fn stat(pid: u32) -> Option<(String, u32, String)> {
     let state = fields.next()?.to_string();
     let parent = fields.next()?.parse().ok()?;
     Some((state, parent, name.to_string()))
-}
-
-/// Wait, bounded, until `pid` has exited (see [`exited`]).
-#[cfg(target_os = "linux")]
-fn wait_exited(pid: u32) {
-    let deadline = Instant::now() + COMMAND;
-    while !exited(pid) {
-        assert!(Instant::now() < deadline, "{pid} did not exit");
-        thread::sleep(Duration::from_millis(10));
-    }
 }
 
 /// Whether `pid` has exited: gone from /proc (ENOENT, or ESRCH while it

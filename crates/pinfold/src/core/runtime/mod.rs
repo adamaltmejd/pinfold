@@ -25,10 +25,10 @@ use std::time::{Duration, Instant};
 use nix::fcntl::FlockArg;
 
 use crate::core::ownership;
+use vsock::Dial;
 
 /// What `box up` holds for its box: the VM it runs itself on Linux, the
-/// VM it drives through VZ on macOS. Each has `up`, `ready`, `wait` and
-/// `down`.
+/// VM it drives through VZ on macOS.
 #[cfg(target_os = "linux")]
 pub use firecracker::{
     Prepared, Proxy, Vm as Child, describe, down, preflight, prepare, proxy, version,
@@ -209,8 +209,6 @@ pub(crate) fn tmp_image(state_dir: &Path) -> PathBuf {
     state_dir.join("tmp.ext4")
 }
 
-// Inventory is pinfold's own claims, which no runtime is asked about, so
-// nothing can stall it.
 /// Create an empty disk of `bytes`: a new sparse image, mode 0600,
 /// formatted with its root the user's. The image is closed before it
 /// is formatted, and removed if that fails: a formatter VM that still
@@ -257,7 +255,14 @@ pub fn finish_start(name: &str) -> io::Result<BoxInfo> {
 /// host user's. TTY exec preserves the host's terminal identity.
 pub fn exec(name: &str, context: &ExecContext<'_>, argv: &[String]) -> io::Result<ExitStatus> {
     let sockets = sockets::Sockets::open(&record(name)?.generation)?;
-    vsock::exec(&sockets, context, argv).map(exit_status)
+    let deadline = Instant::now() + vsock::EXEC_DEADLINE;
+    let connection = sockets.dial(
+        crate::init::EXEC_PORT,
+        deadline,
+        context.cancel,
+        "exec handshake",
+    )?;
+    exec_transport::exec(&connection, context, argv).map(exit_status)
 }
 
 /// `box exec` of this executable, for a caller that pipes its stdio.

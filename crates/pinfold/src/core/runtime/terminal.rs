@@ -1,4 +1,4 @@
-//! Host terminal setup shared by the execution transports.
+//! Host terminal setup for the exec transport.
 
 use std::io::{self, IsTerminal};
 use std::os::fd::{AsRawFd, OwnedFd};

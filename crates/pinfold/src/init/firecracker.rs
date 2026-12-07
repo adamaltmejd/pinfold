@@ -1335,13 +1335,9 @@ fn exec(connection: UnixStream, payload: &[u8], vars: Vec<(OsString, OsString)>)
                 return write_frame(&mut output, FAILED, message.as_bytes());
             }
             write_frame(&mut output, STDERR, message.as_bytes())?;
-            // The public process interface keeps the shell's spawn codes.
-            let code: i32 = if error.kind() == io::ErrorKind::NotFound {
-                127
-            } else {
-                126
-            };
-            return write_frame(&mut output, super::exec_wire::EXIT, &code.to_be_bytes());
+            // `init exec` maps a missing program to 127 itself; failing to
+            // start it at all is the shell's 126.
+            return write_frame(&mut output, super::exec_wire::EXIT, &126i32.to_be_bytes());
         }
     };
     drop(command);

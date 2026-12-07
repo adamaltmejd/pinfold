@@ -198,8 +198,9 @@ fn only_allowlisted_hosts_get_through() {
     // Sabotage (not run): drop the trailing-dot check on `egress.allow` in
     // plan.rs; `.com.` then passes the public-suffix check and the box
     // comes ready. Sabotage (not run): drop the `xn--` check on
-    // `egress.allow` in plan.rs; `.xn--p1ai`, the ASCII form of the public
-    // suffix `.рф`, then comes ready.
+    // `egress.allow` in plan.rs; `.foo.XN--p1ai`, below the ASCII form of
+    // the public suffix `.рф`, then comes ready, as it does when the check
+    // reads only the first label or only lowercase.
     // api.github.com and the route are the positive controls.
     let env = TestEnv::new("allowlist");
     let fixture = Fixture::new(Answer::Status(418));
@@ -223,9 +224,10 @@ fn only_allowlisted_hosts_get_through() {
             },
         })
     };
-    // A suffix entry ending in a dot, or with a Punycode label, is refused
-    // before any box exists; the box below, without either, is the control.
-    for entry in [".com.", ".xn--p1ai"] {
+    // A suffix entry ending in a dot, or with a Punycode label (below
+    // another, in capitals), is refused before any box exists; the box
+    // below, without either, is the control.
+    for entry in [".com.", ".foo.XN--p1ai"] {
         match env.start(&spec(&[entry])) {
             Ok(up) => panic!("came ready allowing `{entry}`: {}", up.ready()),
             Err(line) => {
