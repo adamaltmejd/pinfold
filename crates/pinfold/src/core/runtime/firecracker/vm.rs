@@ -36,7 +36,10 @@ const GUEST_CID: u32 = 3;
 pub struct Proxy;
 
 pub fn proxy(sockets: &Sockets) -> io::Result<(proxy::Incoming, Proxy)> {
-    Ok((proxy::Incoming::Listener(sockets.bind_proxy()?), Proxy))
+    Ok((
+        proxy::Incoming::Listener(sockets.bind_vsock("v.sock_3128")?),
+        Proxy,
+    ))
 }
 
 /// What [`prepare`] made for one start.
@@ -211,7 +214,7 @@ impl Vm {
         let state_dir = prepared.state_dir;
         let sockets = prepared.sockets;
         let vsock_directory = sockets.vsock_directory()?;
-        let listener = sockets.bind_boot()?;
+        let listener = sockets.bind_vsock("v.sock_1000")?;
         listener.set_nonblocking(true)?;
         let listener = UnixListener::from_std(listener)?;
 

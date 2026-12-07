@@ -70,7 +70,7 @@ impl Vm {
             // socket without one.
             sockets.remove_vsock("v.sock_3128")?;
         }
-        let listener = sockets.bind_boot()?;
+        let listener = sockets.bind_vsock("v.sock_1000")?;
         listener.set_nonblocking(true)?;
         let listener = UnixListener::from_std(listener)?;
         let plan = Plan {

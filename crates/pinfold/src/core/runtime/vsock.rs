@@ -175,10 +175,6 @@ impl Clock {
     }
 }
 
-fn unanswered(port: u32) -> io::Error {
-    io::Error::other(format!("the box does not answer on vsock port {port}"))
-}
-
 /// The generation's vsock socket: Firecracker's own, or on macOS the box
 /// owner's broker, which relays a connection it opened through VZ. Both
 /// answer a CONNECT with a line starting `OK `.
@@ -202,7 +198,9 @@ impl Dial for Sockets {
         // What follows the line is the guest's.
         let line = pipe::read_line(&mut connection, deadline, cancel, operation)?;
         if !line.starts_with(b"OK ") {
-            return Err(unanswered(port));
+            return Err(io::Error::other(format!(
+                "the box does not answer on vsock port {port}"
+            )));
         }
         Ok(connection)
     }
