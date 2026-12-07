@@ -58,7 +58,7 @@ Deleting it there reseeds it at the next start.
 |---|---|---|
 | core | runtimes, box lifecycle, transport, proxy, images, profiles, pinned artifacts, maintenance | programmatic callers, pi layer |
 | pi | project commands, per-project state, disks and config, herdr | the `pinfold` CLI |
-| profiles | box defaults, optional image and agent recipes, the agents' home seeds, an optional home script | applied as data; the script runs in a box |
+| profiles | box defaults, optional image and agent recipes, the agents' home seeds, an optional home script | applied as data |
 
 Core knows nothing of pi. It owns branch crossing (Disks).
 Core reads nothing from a profile's `pinfold.toml`; the pi layer reads
@@ -241,9 +241,8 @@ sysctl rather than the failing call.
    disk's `from` is size-checked here. Record writable disks unclean and their
    attachments before any preparation write. Remove only an empty
    formatter-created `lost+found` on a fresh disk before population or guest
-   work; reused disks retain their contents. A fresh disk is populated from
-   its initial source first, as the box user. Each fresh disk is populated
-   immediately after its own
+   work; reused disks retain their contents. Each fresh disk is populated from
+   its initial source, as the box user, immediately after its own
    mount, before deeper attachments. Then create missing generated-mount
    parents as the box user, without changing existing ownership, and only
    then attach generated configuration. A failed start rolls no disk
@@ -1312,8 +1311,6 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   either tag.
   It carries the
   caller's `--label`s, none of which may start with `dev.pinfold.`.
-- An image build never touches project homes; `pinfold build`'s home
-  step does (pi layer).
 - Profile, project and agent images record their recipe's SHA-256 as
   `dev.pinfold.containerfile-sha256`: that of the Containerfile the build
   runs, the recipe's with the steps pinfold appends, or for a profile
@@ -2380,7 +2377,7 @@ with its memory limit.
 `doctor --json` prints the diagnostic report as structured data. Its
 `config` has the `config --json` report's shape, or is null when doctor
 has no project report. Its `boxes` lists those boxes as `{box,
-memory_limit}`, limit in bytes or null. Its `config.egress.routes` holds each route as
+memory_limit}`, limit in bytes. Its `config.egress.routes` holds each route as
 configured, a login route with its `login`.
 
 `pinfold --version` (`-V`) and `pinfold --help` (`-h`) answer without
