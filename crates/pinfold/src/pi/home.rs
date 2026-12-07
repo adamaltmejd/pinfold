@@ -198,12 +198,15 @@ async fn run_script(box_: &mut Box, name: &str, script: &Script, signals: &mut S
     std::thread::spawn(move || {
         let _ = writer.write_all(&bytes);
     });
+    // A failed stdin relay ends as plain EOF, so the copy's length is
+    // checked: a truncated script must not run and be recorded.
     let argv = [
         "/bin/sh",
         "-c",
-        r#"cat > "$1" && cd "$HOME" && exec /bin/sh "$1" < /dev/null"#,
+        r#"cat > "$1" && [ "$(wc -c < "$1")" -eq "$2" ] && cd "$HOME" && exec /bin/sh "$1" < /dev/null"#,
         "sh",
         script.guest,
+        &script.bytes.len().to_string(),
     ]
     .map(String::from);
     let cancel = Arc::new(AtomicBool::new(false));
