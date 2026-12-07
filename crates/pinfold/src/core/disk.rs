@@ -385,7 +385,7 @@ fn header(out: &mut impl Write, tag: u8, path: &Path) -> io::Result<()> {
     out.write_all(bytes)
 }
 
-/// Write `fill`'s tree as the stream `init receive` reads.
+/// Write `fill`'s tree as the copy stream the guest's `receive_into` reads.
 pub fn send(fill: &Fill, out: &mut dyn Write) -> io::Result<()> {
     let mut out = io::BufWriter::new(out);
     for entry in &fill.entries {
@@ -426,7 +426,7 @@ pub fn send(fill: &Fill, out: &mut dyn Write) -> io::Result<()> {
 }
 
 /// Write `seeds` below `home`, a path relative to the disk's root, as the
-/// stream `init receive --missing` reads: each seed's directories, then
+/// copy stream `receive_into` reads with `missing`: each seed's directories, then
 /// the seed.
 pub fn send_seeds(home: &Path, seeds: &[Seed], out: &mut dyn Write) -> io::Result<()> {
     let mut out = io::BufWriter::new(out);

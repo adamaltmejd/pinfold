@@ -144,7 +144,6 @@ pub type Refs = BTreeMap<String, String>;
 /// Bundle REPO's SOURCES and fetch them in the box with REFSPECS, whose
 /// destinations the caller puts under `refs/remotes/host/` or `refs/tags/`.
 /// Cancellation reaps each host helper before return.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn push_cancellable(
     name: &str,
     repo: &Path,
@@ -155,12 +154,6 @@ pub(crate) fn push_cancellable(
 ) -> Result<(), CrossingError> {
     check_guest_repo(guest_repo)?;
     let format = object_format(object_width(repo, cancel)?);
-    if sources.is_empty() {
-        return Err(spec(format!(
-            "{} has no branches",
-            terminal_text(&repo.to_string_lossy())
-        )));
-    }
     let bundle = Bundle::new()?;
     let path = bundle.path.as_str();
     let sources: String = sources.iter().map(|source| format!("{source}\n")).collect();
