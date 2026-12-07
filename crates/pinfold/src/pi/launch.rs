@@ -395,6 +395,27 @@ pub(crate) fn build_plan(config: &Config, id: &str, root: &Path, image: &str) ->
     })
 }
 
+/// The home step's transient box: the project box on `image` with only
+/// its home disk and allowlist, and only `HOME` set. With no project
+/// mount, `PINFOLD_PROJECT` would name nothing.
+pub(crate) fn home_plan(config: &Config, id: &str, image: &str) -> io::Result<Plan> {
+    let [home, _] = state::disk_names(id);
+    Ok(Plan {
+        profile: Some(config.profile.name.clone()),
+        disks: vec![empty_writable_disk(
+            home,
+            Path::new(state::HOME),
+            config.home_disk_size.clone(),
+        )],
+        env: BTreeMap::from([("HOME".to_string(), Env::Exact(state::HOME.to_string()))]),
+        egress: Some(Egress {
+            allow: config.allow.clone(),
+            routes: BTreeMap::new(),
+        }),
+        ..box_plan(config, id, image)?
+    })
+}
+
 /// At a box start, refuse a folder destination at, inside or containing
 /// another's. The box layer refuses only equal destinations; a folder
 /// nested in the project or home would add a mount point there, on macOS
