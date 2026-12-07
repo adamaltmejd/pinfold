@@ -127,8 +127,7 @@ Box work runs as your host uid. The project home, `/home/pinfold`, is a disk tha
 A disk project also retains its project disk. Both are created at 64G
 unless `home_disk_size = "128G"` or `project_disk_size = "…"` is set in
 the project's configuration before the first start (a whole number and `G`,
-at least 1G; a share has no project disk); a disk never grows. Free space
-inside a disk is returned to the host when pinfold stops the box.
+at least 1G; a share has no project disk); a disk never grows.
 `pinfold disk list` shows sizes and originating folders. `disk rm --all`
 removes unattached disks in the current state root.
 
@@ -181,10 +180,9 @@ over every path at its origin; see [Login routes](docs/ARCHITECTURE.md#egress-pr
 and the [threat model](docs/ARCHITECTURE.md#threat-model).
 
 Each `pinfold -- CMD` starts or joins a session; the box ends when no session, Git crossing or `start`
-keep remains, and `pinfold stop` ends everything. When a client leaves early,
-its command's process group gets TERM, then KILL. Joining keeps the running
+keep remains, and `pinfold stop` ends everything. Joining keeps the running
 policy and credentials; changed host roots or effective configuration refuse as
-`config-changed`, so stop the box first. `start` and `stop` print nothing to stdout.
+`config-changed`, so stop the box first.
 `pinfold stop NAME` stops another project's box from anywhere, by project
 name (its folder's name, sanitised) or id, as bare `pinfold stop` lists them.
 A name no running project has, or one two share, exits 125; use the id.
@@ -251,8 +249,7 @@ Do not use `git pull box`, a refspec such as `git fetch box main:other` or
 Without a running box, crossing starts a transient one on the project
 disk, without egress.
 
-Outside Git on macOS, a share exposes the folder’s existing host files. On Linux a folder outside Git
-is refused as `not-git`. See
+On Linux a folder outside Git is refused as `not-git`. See
 [Configuration](docs/ARCHITECTURE.md#configuration) for precedence and recipes.
 
 To save a stopped disk into a new host directory, run
@@ -339,8 +336,7 @@ RUN curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --tarball
 
 Rebuild the image to update it. Then run `pinfold start` in a Rex pane. It
 starts Rex in the box and prints a `unix://` address on its own line. Add
-it once in the Rex app under Add Remote Host…. It works only while the
-box runs.
+it once in the Rex app under Add Remote Host….
 Turn off Remote Control in the Rex app first; with it on, `start` sets up
 nothing. Read the threat model's Rex entry before use.
 
@@ -360,18 +356,13 @@ disk; shares use host files directly. To start fresh:
 3. Run `pinfold disk rm NAME` for each disk you want to clear. It refuses
    attached disks; the removals are separate operations, so serialize access
    to the project. Never delete state or disk files directly.
-4. Launch `pinfold -- pi` or `pinfold -- pi -p "TASK"` again.
 
-`pinfold clean [--dry-run] [--idle AGE [--all-projects]]` reclaims disk
-space: it runs the automatic maintenance now, and removes the unused build
-cache, the images of profiles whose directory is gone and the images of
-projects with no state (a project built but never run has none).
-`--dry-run` shows what it would remove. `--idle AGE` also removes the
-state and disks of the current folder's project if it has not run for that
-long and has no live box; `--all-projects` widens that to every such
-project. AGE is a whole number and a unit, `s`, `m`, `h` or `d`, such as
-`30d`. Neither the idle removal nor the image removal is automatic. A project whose checkout was moved or
-deleted keeps its state and disks; they go only with
+`pinfold clean [--dry-run] [--idle AGE [--all-projects]]` runs the automatic
+maintenance now and removes the unused build cache, images of profiles whose
+directory is gone and images of projects with no state. `--dry-run` previews.
+`--idle AGE` (such as `30d`) also removes the current project's state and
+disks if idle with no live box; `--all-projects` widens it to every such
+project. A project whose checkout moved or was deleted keeps its state until
 `--idle AGE --all-projects` or `disk rm`.
 
 ## Configuration
@@ -381,8 +372,7 @@ See [Configuration](docs/ARCHITECTURE.md#configuration) for layers, keys and def
 A profile's `pinfold.toml` or the project's configuration sets the box's
 environment with `env`. A literal is plain configuration and shows in
 `pinfold config --json`. `from` reads a host variable, or a 1Password
-reference (`from = "op://…"`), when the box starts, and neither pinfold
-nor the box runtime writes it down.
+reference (`from = "op://…"`), when the box starts.
 Every `env` value is readable by any process in the box, so credentials
 belong in a route ([GitHub access](#github-access)).
 
