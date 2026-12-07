@@ -278,9 +278,7 @@ sysctl rather than the failing call.
 
 The box owner does steps 1–5, holds the proxy, and does step 7 on shutdown.
 Public `box exec` and project commands are admitted only after steps 1–5
-complete. Public `pinfold box up` ends on `down`, stdin EOF or SIGTERM. If
-the owner dies, its VM ends with it and the box has no way out (fails
-closed).
+complete. Public `pinfold box up` ends on `down`, stdin EOF or SIGTERM.
 
 An abnormal end leaves its claim in place, and pinfold recovers nothing
 on its own: an owner's death, a failed start or teardown whose VM may
@@ -753,8 +751,9 @@ run ...` (or `events`); it may never have existed or have been removed
   (Memory); on macOS, an entropy device, as every VZ VM has.
   Firecracker adds its own seccomp filters. The box owner runs it as the
   user in the VMM jail with a parent-death signal.
-- The VM ends with its owner: on Linux by that signal, on macOS because
-  Apple's service stops a VM whose client has died (Transport).
+- The VM ends with its owner, so a box whose owner dies has no way out
+  (fails closed): on Linux by that signal, on macOS because Apple's
+  service stops a VM whose client has died (Transport).
 - In the guest, PID 1 sets `no_new_privs` on itself first and
   `user.max_user_namespaces` to 0, and requires an effective value of 0
   before readiness; failing to set either, or an unreadable or nonzero
@@ -780,8 +779,7 @@ run ...` (or `events`); it may never have existed or have been removed
 
 On macOS, read-only is the guest's mount flag; the controls above keep
 box processes from removing or replacing the mount. VZ also shares the
-directory read-only, as defence in depth against a guest-kernel
-compromise, which is outside this protection. Every process that looks
+directory read-only. Every process that looks
 at a share runs as the host uid. Box work cannot list the exec service's
 `/proc/<pid>/fd`.
 
@@ -852,10 +850,6 @@ before it execs Firecracker:
 The VMM's standard descriptors are `/dev/null`. Its only other
 descriptors from the owner are read-write ones on the images it
 writes, which hold their locks (Transport).
-
-A compromised VMM reaches only that tree, as the user: no other box's
-disks or socket, no host network, no host process. Getting further needs
-a host kernel bug.
 
 ### Process supervision
 
