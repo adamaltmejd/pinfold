@@ -2072,14 +2072,12 @@ pub fn build(args: &[String]) -> io::Result<i32> {
                 "image-base-changed: rebuilt image identity unavailable",
             ));
         }
-        // The agent build records the image beneath as its base itself.
-        let (source, base) = match recipe {
-            Recipe::Profile => (Source::Profile(source), base),
-            Recipe::Project => (Source::Project(source), base),
-            Recipe::Agents => (
-                Source::Agents(below.as_ref().expect("the agent stage builds on an image")),
-                None,
-            ),
+        let source = match recipe {
+            Recipe::Profile => Source::Profile(source),
+            Recipe::Project => Source::Project(source),
+            Recipe::Agents => {
+                Source::Agents(below.as_ref().expect("the agent stage builds on an image"))
+            }
         };
         let built = image::build(Build {
             source,

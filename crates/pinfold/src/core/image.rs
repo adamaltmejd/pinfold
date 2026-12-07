@@ -100,16 +100,15 @@ pub struct Build<'a> {
     pub context: Context<'a>,
     /// Whether the runtime may reuse its layer cache.
     pub cache: bool,
-    /// Labels beyond the family labels; a profile or project build's base.
+    /// Labels beyond the family labels: a managed build's base.
     pub labels: BTreeMap<String, String>,
 }
 
 /// The image one build made.
 pub struct Built {
-    /// The unique ref, `pinfold/<family>-<source>:<build>`.
+    /// The unique ref, `<repository>:<build>`.
     pub reference: String,
-    /// The stable ref, `pinfold/<family>-<source>:latest`, now naming the
-    /// same image.
+    /// The stable ref, `<repository>:latest`, now naming the same image.
     pub latest: String,
     /// The image's id in the runtime, what a box's `ready` and `list`
     /// report as `image.id`; `None` when the runtime cannot resolve it.
@@ -148,10 +147,6 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
     }
     let mut build_args = BTreeMap::new();
     if let Source::Agents(beneath) = &build.source {
-        let base = beneath.id.clone().ok_or_else(|| {
-            io::Error::other("image-base-changed: rebuilt image identity unavailable")
-        })?;
-        labels.insert(clean::BASE_LABEL.to_string(), base);
         build_args.insert(BASE_ARG.to_string(), beneath.reference.clone());
         build_args.insert(RESOLVE_ARG.to_string(), id.clone());
     }
