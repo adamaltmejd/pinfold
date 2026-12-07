@@ -49,11 +49,10 @@ pub fn run(args: &[String]) -> io::Result<i32> {
                 }
                 listed = true;
                 let remote = remote.clone();
-                let landing =
-                    launch::cross(guard, git, move |runtime, name, root, guest, cancel| {
-                        crossing::fetch_cancellable(runtime, name, guest, root, &remote, cancel)
-                    })?
-                    .map_err(|error| io::Error::other(describe(&error)))?;
+                let landing = launch::cross(guard, git, move |name, root, guest, cancel| {
+                    crossing::fetch_cancellable(name, guest, root, &remote, cancel)
+                })?
+                .map_err(|error| io::Error::other(describe(&error)))?;
                 let listing = listing(&landing.refs, &landing.peeled)?;
                 fetched = Some(landing);
                 send(&mut output, &listing)?;
@@ -65,15 +64,14 @@ pub fn run(args: &[String]) -> io::Result<i32> {
                 // again and reports whatever still stands in its way. Git
                 // sees only the tags: it would move the host's `box/BRANCH`
                 // for a branch it calls up to date.
-                let pushed =
-                    match launch::cross(guard, git, |runtime, name, root, guest, cancel| {
-                        crossing::pushed_cancellable(runtime, name, root, guest, cancel)
-                    }) {
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                            return Err(error);
-                        }
-                        crossed => crossed.ok().and_then(Result::ok).unwrap_or_default(),
-                    };
+                let pushed = match launch::cross(guard, git, |name, root, guest, cancel| {
+                    crossing::pushed_cancellable(name, root, guest, cancel)
+                }) {
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                        return Err(error);
+                    }
+                    crossed => crossed.ok().and_then(Result::ok).unwrap_or_default(),
+                };
                 let tags: Refs;
                 (held, tags) = pushed
                     .into_iter()
@@ -171,8 +169,8 @@ fn push(
         let pushed = if refspecs.is_empty() {
             Ok(())
         } else {
-            launch::cross(check, git, move |runtime, name, root, guest, cancel| {
-                crossing::push_cancellable(runtime, name, root, guest, &sources, &refspecs, cancel)
+            launch::cross(check, git, move |name, root, guest, cancel| {
+                crossing::push_cancellable(name, root, guest, &sources, &refspecs, cancel)
             })?
         };
         if let Err(error) = &pushed {

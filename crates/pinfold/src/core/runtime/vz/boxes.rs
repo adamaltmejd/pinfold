@@ -28,7 +28,7 @@ use crate::core::plan::{Plan, Values};
 use crate::core::runtime::boot::{self, Boot, Drives};
 use crate::core::runtime::sockets::Sockets;
 use crate::core::runtime::vsock::{self, Dial};
-use crate::core::runtime::{Runtime, Stopped, running, tmp_image};
+use crate::core::runtime::{Stopped, running, tmp_image};
 use crate::core::{artifacts, pipe, proxy};
 use crate::init::exec_wire::{FrameReader, read_frame, write_frame};
 use crate::init::{CONTROL_PORT, EXEC_PORT, HEARTBEAT};
@@ -46,70 +46,71 @@ const ORPHAN_WAIT: Duration = Duration::from_secs(5);
 /// also the memory stream's for its handshake.
 const BROKER_DEADLINE: Duration = Duration::from_secs(10);
 
-/// VZ, driven by pinfold itself.
-pub struct Vz;
-
-impl Runtime for Vz {
-    fn preflight(&self) -> io::Result<()> {
-        let mut missing = Vec::new();
-        match macos_major() {
-            Ok(major) if major >= 26 => {}
-            Ok(major) => missing.push(format!("macos: macOS {major} is older than 26")),
-            Err(error) => missing.push(format!("macos: {error}")),
-        }
-        match entitled() {
-            Ok(true) => {}
-            Ok(false) => missing.push(
-                "entitlement: pinfold is not signed with com.apple.security.virtualization"
-                    .to_string(),
-            ),
-            Err(error) => missing.push(format!("entitlement: {error}")),
-        }
-        match on_apfs(&crate::dirs::state_dir()?) {
-            Ok(true) => {}
-            Ok(false) => missing
-                .push("apfs: the state root is not on APFS, which /tmp cloning needs".to_string()),
-            Err(error) => missing.push(format!("apfs: {error}")),
-        }
-        if !missing.is_empty() {
-            return Err(io::Error::other(missing.join("; ")));
-        }
-        Ok(())
+/// Refuse a host the runtime cannot serve, before `up` or a build
+/// creates any state.
+pub fn preflight() -> io::Result<()> {
+    let mut missing = Vec::new();
+    match macos_major() {
+        Ok(major) if major >= 26 => {}
+        Ok(major) => missing.push(format!("macos: macOS {major} is older than 26")),
+        Err(error) => missing.push(format!("macos: {error}")),
     }
+    match entitled() {
+        Ok(true) => {}
+        Ok(false) => missing.push(
+            "entitlement: pinfold is not signed with com.apple.security.virtualization".to_string(),
+        ),
+        Err(error) => missing.push(format!("entitlement: {error}")),
+    }
+    match on_apfs(&crate::dirs::state_dir()?) {
+        Ok(true) => {}
+        Ok(false) => missing
+            .push("apfs: the state root is not on APFS, which /tmp cloning needs".to_string()),
+        Err(error) => missing.push(format!("apfs: {error}")),
+    }
+    if !missing.is_empty() {
+        return Err(io::Error::other(missing.join("; ")));
+    }
+    Ok(())
+}
 
+/// Refuse while a VM of the claim `name` holds its images, after the
+/// wait a dead owner's VM gets (Lifecycle): its claim is then not
+/// retired.
+pub fn down(name: &str) -> io::Result<()> {
     // A dead owner's VM may not hold its image locks yet, so retirement
     // first waits until ORPHAN_WAIT has passed since this process first
     // saw the claim's owner dead (Lifecycle). An owner retires its own
     // claim before removing it, which skips this.
-    fn down(&self, name: &str) -> io::Result<()> {
-        static SEEN: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
-        let Some(record) = ownership::record(name)? else {
-            return Ok(());
-        };
-        let first = *SEEN
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entry(record.generation.clone())
-            .or_insert_with(Instant::now);
-        while let Some(left) = (first + ORPHAN_WAIT).checked_duration_since(Instant::now()) {
-            if crate::core::process::is_cancelled() {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            thread::sleep(left.min(Duration::from_millis(50)));
+    static SEEN: Mutex<BTreeMap<String, Instant>> = Mutex::new(BTreeMap::new());
+    let Some(record) = ownership::record(name)? else {
+        return Ok(());
+    };
+    let first = *SEEN
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entry(record.generation.clone())
+        .or_insert_with(Instant::now);
+    while let Some(left) = (first + ORPHAN_WAIT).checked_duration_since(Instant::now()) {
+        if crate::core::process::is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
         }
-        if running(&record)? == Some(true) {
-            return Err(io::Error::other("a VM still holds the box's images"));
-        }
-        Ok(())
+        thread::sleep(left.min(Duration::from_millis(50)));
     }
+    if running(&record)? == Some(true) {
+        return Err(io::Error::other("a VM still holds the box's images"));
+    }
+    Ok(())
+}
 
-    fn describe(&self) -> &'static str {
-        "Virtualization.framework (one VM per box, pinned guest kernel)"
-    }
+/// The runtime's name and the isolation it gives each box, for `doctor`.
+pub fn describe() -> &'static str {
+    "Virtualization.framework (one VM per box, pinned guest kernel)"
+}
 
-    fn version(&self) -> io::Result<String> {
-        sysctl_string(c"kern.osproductversion")
-    }
+/// The box runtime's version.
+pub fn version() -> io::Result<String> {
+    sysctl_string(c"kern.osproductversion")
 }
 
 fn sysctl_string(name: &std::ffi::CStr) -> io::Result<String> {

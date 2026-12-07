@@ -14,7 +14,7 @@ use crate::core::r#box::{Box, Refusal, RefusalReason, Shutdown, Signals, UpError
 use crate::core::image::{self, Build, Context, ImageError, ImageRequest};
 use crate::core::plan::{Plan, Route};
 use crate::core::profile::{self, Profile};
-use crate::core::runtime::{BoxInfo, Runtime, runtime};
+use crate::core::runtime::{self, BoxInfo};
 use crate::core::{clean, disk, runs};
 use crate::dirs;
 use crate::formatting::terminal_text;
@@ -454,8 +454,7 @@ fn refused_box(refusal: &Refusal) -> i32 {
 
 fn exec(args: &[String]) -> io::Result<i32> {
     let (name, tty, argv) = parse_exec(args)?;
-    let runtime = runtime();
-    let Some(box_) = found(runtime, "exec", &name)? else {
+    let Some(box_) = found("exec", &name)? else {
         return Ok(3);
     };
     let lock = match box_.labels.get(crate::core::ownership::GENERATION_LABEL) {
@@ -469,7 +468,7 @@ fn exec(args: &[String]) -> io::Result<i32> {
     // A TTY only makes sense when both ends are terminals; `--tty` forces it
     // for callers that drive pinfold through their own pty.
     let tty = tty || (io::stdin().is_terminal() && io::stdout().is_terminal());
-    let status = runtime.exec(
+    let status = runtime::exec(
         &name,
         &crate::core::runtime::ExecContext {
             tty,
@@ -482,19 +481,18 @@ fn exec(args: &[String]) -> io::Result<i32> {
 
 fn stat(args: &[String]) -> io::Result<i32> {
     let name = single_name(args, "stat")?;
-    let runtime = runtime();
-    if found(runtime, "stat", &name)?.is_none() {
+    if found("stat", &name)?.is_none() {
         return Ok(3);
     }
-    let report = serde_json::to_string(&runtime.stat(&name)?).map_err(io::Error::other)?;
+    let report = serde_json::to_string(&runtime::stat(&name)?).map_err(io::Error::other)?;
     println!("{report}");
     Ok(0)
 }
 
 /// The runtime's pinfold box `name`. An absent box is pinfold's own failure,
 /// which `exec` and `stat` tell apart from the command's by exit 3.
-fn found(runtime: &dyn Runtime, verb: &str, name: &str) -> io::Result<Option<BoxInfo>> {
-    let found = runtime.inspect(name)?;
+fn found(verb: &str, name: &str) -> io::Result<Option<BoxInfo>> {
+    let found = runtime::inspect(name)?;
     if found.is_none() {
         eprintln!("pinfold box {verb}: no box named {name:?}");
     }
@@ -503,7 +501,7 @@ fn found(runtime: &dyn Runtime, verb: &str, name: &str) -> io::Result<Option<Box
 
 fn list(args: &[String]) -> io::Result<i32> {
     let filters = parse_labels(args)?;
-    for box_ in runtime().list()? {
+    for box_ in runtime::list()? {
         let matches = filters.iter().all(|(key, value)| match value {
             Some(value) => box_.labels.get(key) == Some(value),
             None => box_.labels.contains_key(key),
@@ -538,8 +536,7 @@ fn prune(args: &[String]) -> io::Result<i32> {
     if !args.is_empty() {
         return Err(usage("box prune", "prune takes no arguments"));
     }
-    let runtime = runtime();
-    let removed = clean::boxes(runtime).map(|boxes| clean::prune_boxes(runtime, &boxes));
+    let removed = clean::boxes().map(|boxes| clean::prune_boxes(&boxes));
     clean::prune_leftover_states()?;
     for dead in &removed? {
         println!(
@@ -658,7 +655,6 @@ pub fn disk(args: &[String]) -> io::Result<i32> {
         }
         return Ok(status);
     }
-    let runtime = runtime();
     match args {
         [verb] if verb == "list" => {
             let attached = disk::attachments(None)?;
@@ -670,7 +666,7 @@ pub fn disk(args: &[String]) -> io::Result<i32> {
                     }
                 }
             }
-            let mut disks = runtime.list_disks()?;
+            let mut disks = runtime::list_disks()?;
             let mut rows = vec![
                 [
                     "NAME",
@@ -745,15 +741,14 @@ pub fn disk(args: &[String]) -> io::Result<i32> {
             Ok(0)
         }
         [verb, name] if verb == "rm" && name == "--all" => {
-            let mut names: Vec<String> = runtime
-                .list_disks()?
+            let mut names: Vec<String> = runtime::list_disks()?
                 .into_iter()
                 .map(|disk| disk.name)
                 .collect();
             names.sort();
             let mut status = 0;
             for name in names {
-                match remove_disk(runtime, &name, json) {
+                match remove_disk(&name, json) {
                     Ok(code) => status |= code,
                     Err(error) => {
                         if json {
@@ -774,7 +769,7 @@ pub fn disk(args: &[String]) -> io::Result<i32> {
             }
             Ok(status)
         }
-        [verb, name] if verb == "rm" => remove_disk(runtime, name, json),
+        [verb, name] if verb == "rm" => remove_disk(name, json),
         [verb, ..] if matches!(verb.as_str(), "list" | "export" | "rm") => {
             Err(usage(&format!("disk {verb}"), "invalid arguments"))
         }
@@ -785,7 +780,7 @@ pub fn disk(args: &[String]) -> io::Result<i32> {
     }
 }
 
-fn remove_disk(runtime: &dyn Runtime, name: &str, json: bool) -> io::Result<i32> {
+fn remove_disk(name: &str, json: bool) -> io::Result<i32> {
     if let Err(error) = profile::check_name("disk", name) {
         let detail = error.to_string();
         return Ok(if json {
@@ -795,7 +790,7 @@ fn remove_disk(runtime: &dyn Runtime, name: &str, json: bool) -> io::Result<i32>
             1
         });
     }
-    match disk::remove(runtime, name)? {
+    match disk::remove(name)? {
         disk::Removal::InUse(holder) => Ok(if json {
             refused(
                 "disk",
@@ -850,8 +845,7 @@ fn human_size(bytes: u64) -> String {
 
 pub fn clean(args: &[String]) -> io::Result<i32> {
     let (dry_run, idle) = parse_clean(args)?;
-    let runtime = runtime();
-    let plan = CleanPlan::measure(runtime, idle.as_ref())?;
+    let plan = CleanPlan::measure(idle.as_ref())?;
     let total = human_size(plan.total());
     let action = if dry_run {
         format!("dry run; {total} measured")
@@ -902,9 +896,9 @@ pub fn clean(args: &[String]) -> io::Result<i32> {
             .iter()
             .map(|project| project.dir.clone())
             .collect();
-        let removal = plan.remove(runtime);
+        let removal = plan.remove();
         // A failed measurement leaves the removal's outcome as it was.
-        match CleanPlan::measure(runtime, idle.as_ref()) {
+        match CleanPlan::measure(idle.as_ref()) {
             Ok(mut after) => {
                 // The same projects as before: one started meanwhile kept
                 // its state.
@@ -1076,8 +1070,8 @@ enum Scope {
 }
 
 impl CleanPlan {
-    fn measure(runtime: &dyn Runtime, idle: Option<&Idle>) -> io::Result<CleanPlan> {
-        let boxes = clean::boxes(runtime)?;
+    fn measure(idle: Option<&Idle>) -> io::Result<CleanPlan> {
+        let boxes = clean::boxes()?;
         let box_paths: BTreeSet<PathBuf> = boxes
             .dead
             .iter()
@@ -1100,7 +1094,7 @@ impl CleanPlan {
             .map(|entry| clean::path_bytes(&entry.path()))
             .sum();
 
-        let disks = runtime.list_disks()?;
+        let disks = runtime::list_disks()?;
         let attached = match idle {
             Some(_) => disk::attachments(None)?,
             None => BTreeMap::new(),
@@ -1251,8 +1245,8 @@ impl CleanPlan {
     /// Remove everything the plan measured, then the builds older than
     /// each source's newest. Image sizes are unmeasured: the runtime's image
     /// list carries none. Returns how many disks it removed.
-    fn remove(self, runtime: &dyn Runtime) -> io::Result<usize> {
-        clean::prune_boxes(runtime, &self.boxes);
+    fn remove(self) -> io::Result<usize> {
+        clean::prune_boxes(&self.boxes);
         clean::prune_leftover_states()?;
         if let Err(error) = image::purge_build_cache() {
             let _ = writeln!(io::stderr(), "pinfold clean: build cache: {error}; kept");
@@ -1270,11 +1264,10 @@ impl CleanPlan {
         if !locks.is_empty() {
             // All candidates stay locked through this one fresh snapshot.
             // A dead box a failed prune left behind keeps its project too.
-            let fresh = clean::boxes(runtime)?;
+            let fresh = clean::boxes()?;
             let mut live = fresh.live_projects;
             live.extend(fresh.dead.into_iter().filter_map(|dead| dead.project));
-            let present: BTreeSet<String> = runtime
-                .list_disks()?
+            let present: BTreeSet<String> = runtime::list_disks()?
                 .into_iter()
                 .map(|disk| disk.name)
                 .collect();
@@ -1295,7 +1288,7 @@ impl CleanPlan {
                         .iter()
                         .filter(|name| present.contains(name.as_str()))
                     {
-                        match disk::remove(runtime, name) {
+                        match disk::remove(name) {
                             Ok(disk::Removal::Removed { existed }) => {
                                 removed += usize::from(existed)
                             }
@@ -1466,12 +1459,10 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
         Ok((root, config))
     });
     let root = project.as_ref().map_or(&cwd, |(root, _)| root);
-    let runtime = runtime();
-    let version = runtime
-        .version()
+    let version = runtime::version()
         .map_err(|e| findings.push(format!("Runtime version: {e}")))
         .ok();
-    let ready = match runtime.preflight() {
+    let ready = match runtime::preflight() {
         Ok(()) => true,
         Err(error) => {
             findings.push(format!("Runtime: {error}"));
@@ -1517,7 +1508,7 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
         Err(error) => findings.push(error.to_string()),
     }
 
-    let disk = CleanPlan::measure(runtime, None)
+    let disk = CleanPlan::measure(None)
         .map_err(|e| findings.push(format!("Disk usage: {e}")))
         .ok();
     if let Some(plan) = &disk
@@ -1556,7 +1547,7 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
         println!(
             "{}",
             serde_json::json!({
-                "root": utf8(root, what)?, "runtime": runtime.describe(), "runtime_ready": ready,
+                "root": utf8(root, what)?, "runtime": runtime::describe(), "runtime_ready": ready,
                 "version": version, "kernel": kernel, "config": configuration, "image": image,
                 "artifacts": pins, "findings": findings, "boxes": boxes, "disk": disk
             })
@@ -1574,7 +1565,7 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
     println!("\nProject   {}", terminal_text(&root.to_string_lossy()));
     println!(
         "Runtime   {} ({})",
-        runtime.describe(),
+        runtime::describe(),
         terminal_text(version.as_deref().unwrap_or("version unknown"))
     );
     if let Some(kernel) = kernel {

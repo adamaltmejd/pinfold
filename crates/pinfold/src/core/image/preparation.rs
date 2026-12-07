@@ -59,7 +59,7 @@ pub fn purge_build_cache() -> io::Result<()> {
 }
 
 /// Retire a dead build owner's claim, under its name lock, once no VM
-/// holds an image the claim records (`Runtime::down`), restoring
+/// holds an image the claim records (`runtime::down`), restoring
 /// permissions on its recorded state first; that state may be another
 /// builder version's or another cache root's.
 pub(crate) fn retire_orphan_job(name: &str, lock: &Flock<File>) -> io::Result<()> {

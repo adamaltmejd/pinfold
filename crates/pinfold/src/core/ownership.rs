@@ -232,7 +232,7 @@ pub fn retire_orphan(name: &str, _lock: &Flock<File>) -> io::Result<Option<Recor
     let Some(mut record) = record(name)? else {
         return Ok(None);
     };
-    crate::core::runtime::runtime().down(name)?;
+    crate::core::runtime::down(name)?;
     mark_retiring(&mut record)?;
     Ok(Some(record))
 }
@@ -243,7 +243,7 @@ pub fn remove_record(name: &str, generation: &str) -> io::Result<()> {
         && record.generation == generation
     {
         if !record.retiring {
-            crate::core::runtime::runtime().down(name)?;
+            crate::core::runtime::down(name)?;
         }
         mark_retiring(&mut record)?;
         let cleanup = Sockets::remove(generation);

@@ -10,7 +10,7 @@ use nix::fcntl::Flock;
 
 use crate::core::image::{self, ImageInfo};
 use crate::core::runtime::sockets::Sockets;
-use crate::core::runtime::{BoxInfo, Runtime};
+use crate::core::runtime::{self, BoxInfo};
 use crate::core::{artifacts, ownership, runs};
 use crate::dirs;
 
@@ -98,11 +98,11 @@ pub struct Boxes {
 }
 
 /// Read the runtime's box list once.
-pub fn boxes(runtime: &dyn Runtime) -> io::Result<Boxes> {
+pub fn boxes() -> io::Result<Boxes> {
     let mut dead = Vec::new();
     let mut live_projects = BTreeSet::new();
     let mut running = Vec::new();
-    for box_ in runtime.list()? {
+    for box_ in runtime::list()? {
         if box_.running {
             running.push((box_.id.clone(), box_.memory_limit));
         }
@@ -160,13 +160,12 @@ pub fn owner(box_: &BoxInfo) -> io::Result<(Option<i32>, bool)> {
 /// Remove the observed generation only while its name is unowned.
 /// Return whether a matching runtime box was removed.
 pub fn remove_orphan(
-    runtime: &dyn Runtime,
     name: &str,
     generation: Option<&str>,
     _lock: &Flock<File>,
 ) -> io::Result<bool> {
     let mut removed = false;
-    if let Some(current) = runtime.inspect(name)? {
+    if let Some(current) = runtime::inspect(name)? {
         if current
             .labels
             .get(ownership::GENERATION_LABEL)
@@ -188,14 +187,14 @@ pub fn remove_orphan(
 }
 
 /// Inventory is advisory. A restarted generation is never removed by it.
-pub fn prune_boxes(runtime: &dyn Runtime, boxes: &Boxes) -> Vec<DeadBox> {
+pub fn prune_boxes(boxes: &Boxes) -> Vec<DeadBox> {
     let mut removed = Vec::new();
     for box_ in &boxes.dead {
         let result = (|| {
             let Some(lock) = ownership::try_name_lock(&box_.id)? else {
                 return Ok(false);
             };
-            remove_orphan(runtime, &box_.id, box_.generation.as_deref(), &lock)
+            remove_orphan(&box_.id, box_.generation.as_deref(), &lock)
         })();
         match result {
             Ok(true) => removed.push(box_.clone()),

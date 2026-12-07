@@ -15,7 +15,6 @@ use crate::core::clean;
 use crate::core::crossing::CrossingError;
 use crate::core::image::ImageInfo;
 use crate::core::plan::{Disk, Egress, Env, Mount, MountKind, Plan};
-use crate::core::runtime::Runtime;
 use crate::core::{disk, image};
 use crate::formatting::terminal_text;
 use crate::pi::context::Context;
@@ -24,8 +23,8 @@ use crate::pi::state::{self, project_id};
 /// One crossing for the Git remote helper: find the disk project at the
 /// current directory, let CHECK refuse its root, then run WORK against the
 /// box that attaches its project disk, or a transient box on that disk,
-/// without egress, when none does. WORK gets the runtime, the box's
-/// name, the root, its guest path and a flag that a signal, the box's end
+/// without egress, when none does. WORK gets the box's name,
+/// the root, its guest path and a flag that a signal, the box's end
 /// or Git closing GIT, the helper's input, sets.
 pub(crate) fn cross<T, W>(
     check: impl FnOnce(&Path) -> io::Result<()>,
@@ -34,9 +33,7 @@ pub(crate) fn cross<T, W>(
 ) -> io::Result<Result<T, CrossingError>>
 where
     T: Send + 'static,
-    W: FnOnce(&'static dyn Runtime, &str, &Path, &str, &AtomicBool) -> Result<T, CrossingError>
-        + Send
-        + 'static,
+    W: FnOnce(&str, &Path, &str, &AtomicBool) -> Result<T, CrossingError> + Send + 'static,
 {
     let runtime = Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
@@ -76,7 +73,6 @@ where
             let guest = state::guest_root(ProjectMount::Disk, &root)
                 .to_string_lossy()
                 .into_owned();
-            let box_runtime = crate::core::runtime::runtime();
             let no_disk = || {
                 io::Error::new(
                     io::ErrorKind::NotFound,
@@ -87,8 +83,7 @@ where
                 lease.release_launch();
                 (name, None)
             } else {
-                if !box_runtime
-                    .list_disks()?
+                if !crate::core::runtime::list_disks()?
                     .iter()
                     .any(|listed| listed.name == disk)
                     || disk::unfilled(&disk)?
@@ -132,7 +127,7 @@ where
             let worker_cancel = cancel.clone();
             let target = name.clone();
             let mut worker = tokio::task::spawn_blocking(move || {
-                work(box_runtime, &target, &root, &guest, &worker_cancel)
+                work(&target, &root, &guest, &worker_cancel)
             });
             let (crossed, terminal) = tokio::select! {
                 biased;
@@ -440,7 +435,7 @@ pub(crate) fn disk_size_notices(plan: &Plan, id: &str) -> io::Result<Vec<String>
         return Ok(Vec::new());
     }
     let [home, _] = state::disk_names(id);
-    let listed = crate::core::runtime::runtime().list_disks()?;
+    let listed = crate::core::runtime::list_disks()?;
     let gib = |bytes: u64| match bytes % (1 << 30) {
         0 => format!("{}G", bytes >> 30),
         _ => format!("{bytes} bytes"),
