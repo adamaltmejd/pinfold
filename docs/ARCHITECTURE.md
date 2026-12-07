@@ -451,7 +451,8 @@ directory is `/private/tmp/pinfold-<uid>` on macOS and
 
 `list` prints one JSON line per pinfold box whose labels match every `--label`.
 A box is a claim that has claimed its disks (Lifecycle step 2); `list`
-reads pinfold's own claims and whether each VM still runs.
+reads pinfold's own claims and whether each VM still runs, and asks no
+runtime.
 `--label KEY=VALUE` matches that value; `--label KEY` matches any value of
 `KEY`; every box carries `dev.pinfold.owner`, so `--label dev.pinfold.owner`
 lists them all. Each line carries the box's labels and its
@@ -714,8 +715,9 @@ or its owner died without one), `not-applicable` (no egress), or
 `unavailable` (unreadable, malformed, or over 64 KiB). Neither query
 reports liveness; `list` does. Run records never enter a box.
 
-Both queries take no lifetime lock and read only the run's directory, so
-they answer while a VM stalls. A RUN that is not 64 lowercase hex characters, a
+Both queries take no lifetime lock, start no runtime client
+and read only the run's directory, so they answer with no runtime and while
+the runtime stalls. A RUN that is not 64 lowercase hex characters, a
 `--limit` out of range, or a cursor from another run exits 1 before any
 path is built. A run with no records exits 3 with `pinfold box inspect: no
 run ...` (or `events`); it may never have existed or have been removed
@@ -1309,6 +1311,7 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   either tag.
   It carries the
   caller's `--label`s, none of which may start with `dev.pinfold.`.
+- A build never touches project homes.
 - Profile and project images record their recipe's SHA-256 as
   `dev.pinfold.containerfile-sha256`: that of the Containerfile the build
   runs, the recipe's with the steps pinfold appends, or for a profile
