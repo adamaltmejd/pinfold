@@ -230,20 +230,6 @@ impl std::fmt::Display for MissingManagedImage {
 
 impl std::error::Error for MissingManagedImage {}
 
-pub(crate) fn image_warnings(
-    config: &Config,
-    project: &str,
-    image: &str,
-) -> io::Result<Vec<String>> {
-    outdated_images(
-        config,
-        project,
-        image,
-        image::resolve_image(image)?.as_ref(),
-    )
-    .map(|found| found.warnings())
-}
-
 /// The outdated images beneath and including the launched one, `base`
 /// first, each with its reason, and the one build that refreshes them all.
 #[derive(Default)]
