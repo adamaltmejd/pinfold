@@ -126,8 +126,9 @@ Linux) and commented examples of the other keys. A project recipe is a
 Box work runs as your host uid. The project home, `/home/pinfold`, is a disk that persists.
 A disk project also retains its project disk. Both are created at 64G
 unless `home_disk_size = "128G"` or `project_disk_size = "…"` is set in
-the project's configuration before the first start or home step (a whole number and `G`,
-at least 1G; a share has no project disk); a disk never grows.
+the project's configuration before the disk is created, at the first start
+(or, for the home, a first home step) (a whole number and `G`, at least 1G;
+a share has no project disk); a disk never grows.
 `pinfold disk list` shows sizes and originating folders. `disk rm --all`
 removes unattached disks in the current state root.
 
