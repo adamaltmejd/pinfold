@@ -71,8 +71,7 @@ use nix::sys::socket::{AddressFamily, Backlog, SockFlag, SockType, VsockAddr};
 use nix::unistd::{ForkResult, Gid, Uid};
 
 pub use super::{
-    BOOT, BOOT_PORT, CLEAN, CONTROL_PORT, ENV_SET, EXEC_PORT, HEARTBEAT, PROXY_PORT, READY, STAT,
-    TIME, UNMOUNT,
+    BOOT, BOOT_PORT, CLEAN, CONTROL_PORT, ENV_SET, EXEC_PORT, HEARTBEAT, READY, STAT, TIME, UNMOUNT,
 };
 const HOST_CID: u32 = libc::VMADDR_CID_HOST;
 /// The work cgroup's pids cap.
@@ -1151,7 +1150,7 @@ fn exec_service(request: &Request, host: UnixStream, mut dropped: io::PipeReader
         Err(error) => fail(&mut host, &error),
     };
     if let Some(relay) = relay
-        && let Err(error) = super::pid1::serve_relay(relay, || vsock_connect(PROXY_PORT))
+        && let Err(error) = super::pid1::serve_relay(relay)
     {
         fail(&mut host, &error)
     }
