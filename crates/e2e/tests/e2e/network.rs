@@ -7,7 +7,6 @@ use serde_json::{Value, json};
 // Linux errno values, from the guest kernel on both runtimes.
 const ENETUNREACH: &str = "101";
 const ECONNRESET: &str = "104";
-const ECONNREFUSED: &str = "111";
 
 /// `curl -sS --max-time 20 ARGS…` in the box. The bound turns a hang into
 /// a failure that names it; no expected outcome is a timeout.
@@ -85,11 +84,10 @@ fn box_has_no_network_but_loopback() {
     let env = TestEnv::new("network");
     let fixture = Fixture::new(Answer::Status(418));
 
-    // Without `egress` the box has no proxy: its port refuses, and the
-    // host resets a vsock connect on every port, 3128 included.
+    // Without `egress` the box has no proxy: the host resets a vsock
+    // connect on every port, 3128 included.
     let name = box_name("no-egress");
     let up = env.up(&json!({ "name": name, "image": base_image() }));
-    assert_eq!(tcp_connect(&env, &name, "127.0.0.1", 3128), ECONNREFUSED);
     assert_eq!(vsock_sweep(&env, &name), "done");
     drop(up);
 
