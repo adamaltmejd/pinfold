@@ -1330,9 +1330,11 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
 The agent stage installs the agents on a selected recipe's image, as a
 build of its own: its own job, deadline and publication. It is the last
 build of every managed build, so an agent update rebuilds only its image.
-Its recipe is the built-in one, from `agents/Containerfile`, or the user's
-`~/.config/pinfold/agents/Containerfile`, which replaces the built-in
-whole. The built-in profile recipes install no agents.
+Its recipe is the selected profile's `agents/Containerfile` when that
+profile has a Containerfile, otherwise `default`'s (Profiles). It
+replaces the built-in recipe, the repository's `agents/Containerfile`,
+whole; without one the built-in applies. The built-in profile recipes install no
+agents.
 
 The agent build gets an empty context, the recipe alone, and two build
 arguments: `PINFOLD_BASE`, the unique ref of the image beneath, which the
@@ -1525,26 +1527,29 @@ its first block device.
   Containerfile   optional image recipe
   home/           seeds for $HOME
   share/          built into its image at /opt/pinfold/profile
+  agents/         optional agent recipe, agents/Containerfile (Agent stage)
 ```
 
 - `default` and `adam` are built into the binary from `profile/`; `adam`
   has `default`'s `home/` files and `operating-context.ts` extension as
   its own. A user profile with the same name replaces the whole
   built-in; a user `default` is also what every other profile builds on.
-- A profile is complete: its `pinfold.toml`, `home/` and `share/` are its
-  own, and nothing of `default`'s or another profile's applies with them.
+- A profile is complete: its `pinfold.toml`, `home/`, `share/` and
+  `agents/` are its own, and nothing of `default`'s or another profile's
+  applies with them.
 - Every profile but `default` builds on `default`. Its Containerfile
   `FROM`s `default`'s stable ref; pinfold does not read the `FROM`, and
   builds `default` beneath it and records it as its base whatever the
   `FROM` names. A profile without a Containerfile uses `default`'s image,
-  its `/opt/pinfold/profile` included. A
+  its `/opt/pinfold/profile` included, and `default`'s agent recipe. A
   profile with a Containerfile when `default` has none refuses as `profile`.
 - A profile's `share/` files, bytes and executable bit, are the last step
   of its image's build: they replace whatever `/opt/pinfold/profile` held
   in the image it builds on, so a built profile without `share/` has it
   empty. A profile with `share/` files and no
-  Containerfile refuses as `profile`. A spec's own `image` carries no
-  profile share.
+  Containerfile refuses as `profile`, and so does one with
+  `agents/Containerfile` and no Containerfile. A spec's own `image`
+  carries no profile share.
 - `pinfold profile new` writes a copy of `default`, or of the profile named
   by `--from`.
 - `pinfold profile` (or `profile list`) lists every profile and, in a
@@ -2213,8 +2218,7 @@ box or disk is created.
 Protected paths are pinfold's configuration, state or cache root, the
 project's configuration directory, file or Containerfile, the directory of
 the selected profile and of `default`, their `pinfold.toml`,
-`Containerfile`, `home` or `share`, the configuration root's `agents/`
-and `agents/Containerfile` (Agent stage), present or not,
+`Containerfile`, `home`, `share`, `agents` or `agents/Containerfile`,
 `artifacts/`, on macOS `artifacts/init` and the supplied init's own
 directory below it, and the lock
 directory. Resolution follows symlinked ancestors
