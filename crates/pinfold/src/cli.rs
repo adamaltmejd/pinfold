@@ -257,12 +257,13 @@ pub fn report(verb: &str, result: io::Result<i32>) -> i32 {
         } else {
             let _ = writeln!(io::stderr(), "pinfold {verb}: {error}");
         }
-        if matches!(verb, "--" | "start" | "stop" | "__project-owner") {
-            125
-        } else {
-            1
-        }
+        if project_verb(verb) { 125 } else { 1 }
     })
+}
+
+/// A verb whose own failures exit 125, so a command's exit codes pass through.
+pub fn project_verb(verb: &str) -> bool {
+    matches!(verb, "--" | "start" | "stop" | "__project-owner")
 }
 
 /// A malformed invocation: `message`, then the verb's syntax from [`syntax`].

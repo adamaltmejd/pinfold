@@ -17,12 +17,13 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os();
     // Git runs the remote helper by this name, a link to pinfold (Git).
     let helper = args.next().is_some_and(|zero| {
-        std::path::Path::new(&zero).file_name() == Some("git-remote-pinfold".as_ref())
+        std::path::Path::new(&zero).file_name() == Some(update::HELPER.as_ref())
     });
     let args: Vec<_> = args.collect();
     let project_command = args
         .first()
-        .is_some_and(|arg| arg == "--" || arg == "start" || arg == "stop");
+        .and_then(|arg| arg.to_str())
+        .is_some_and(cli::project_verb);
     let rest: Vec<String> = match args.into_iter().map(|arg| arg.into_string()).collect() {
         Ok(rest) => rest,
         Err(arg) => {
@@ -81,7 +82,7 @@ fn main() -> ExitCode {
     ) {
         cli::finishes_without_reader();
     }
-    let project = matches!(verb, "--" | "start" | "stop" | "__project-owner");
+    let project = cli::project_verb(verb);
     // `update` takes the executable lock itself, exclusively.
     let _executable = if project || matches!(verb, "init" | "update") {
         None
