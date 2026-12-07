@@ -1210,11 +1210,8 @@ identifies it.
   time (RFC 3339 to the second), the host, the decision and its reason. A
   route request's line also names the method, the request path without its
   query, and the upstream's status (null when no status line arrived). No header value is ever written.
-  A refusal's reason is one of `not allowlisted`, `ip literal`, `route`,
-  `port not allowed`, `sni missing`, `sni mismatch`, `malformed clienthello`,
-  `malformed request`, `ambiguous framing`, `expectation unsupported`,
-  `header timeout`, `connection cap`, `resolve failed`, `login lapsed`, `login credential query`,
-  or a refused address's class: `loopback`, `unspecified`, `private`,
+  A refusal's reason is one in the table below, where a refused
+  address's class is one of `loopback`, `unspecified`, `private`,
   `link-local`, `cgnat`, `benchmark`, `ietf-protocol`, `multicast`,
   `reserved`, `site-local`, `nat64 local-use`.
   Each box's log is capped at 128 MiB. A complete encoded JSON line,
@@ -1228,14 +1225,8 @@ identifies it.
   plain HTTP, CONNECT or a request inside an intercepted connection, at
   any status, names the reason its log line
   records, the same string. It carries `Proxy-Status: pinfold;
-  error=TOKEN; details="REASON"` (RFC 9209), where TOKEN is
-  `http_request_denied` for `not allowlisted`, `route`, `port not
-  allowed`, `login lapsed` and `login credential query`,
-  `http_request_error` for `malformed request`, `ambiguous framing` and
-  `expectation unsupported`, `dns_error` for `resolve failed`,
-  `proxy_internal_response` for `connection cap`, and
-  `destination_ip_prohibited` for `ip literal` and a refused address's
-  class. The header is always sent. A `text/plain` body is sent only
+  error=TOKEN; details="REASON"` (RFC 9209), TOKEN from the table below.
+  The header is always sent. A `text/plain` body is sent only
   when the request parsed (a CONNECT whose target splits at its last `:`
   into a non-empty host and a port, valid or not, or a plain HTTP or
   intercepted head that passed the checks above) and its method is not
@@ -1249,6 +1240,15 @@ identifies it.
   get no response (`header timeout`, the ClientHello checks), the empty
   502 for an upstream that cannot be reached, and responses relayed from
   an upstream are unchanged.
+
+| Refusal reason | `Proxy-Status` error |
+|---|---|
+| `not allowlisted`, `route`, `port not allowed`, `login lapsed`, `login credential query` | `http_request_denied` |
+| `ip literal`, a refused address's class | `destination_ip_prohibited` |
+| `malformed request`, `ambiguous framing`, `expectation unsupported` | `http_request_error` |
+| `resolve failed` | `dns_error` |
+| `connection cap` | `proxy_internal_response` |
+| `header timeout`, `sni missing`, `sni mismatch`, `malformed clienthello` | no response |
 
 ## Images
 
