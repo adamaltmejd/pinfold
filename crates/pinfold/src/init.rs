@@ -36,9 +36,6 @@ mod session;
 #[cfg(target_os = "linux")]
 #[path = "init/session_io.rs"]
 mod session_io;
-#[cfg(target_os = "linux")]
-#[path = "init/unpack.rs"]
-mod unpack;
 
 #[cfg(target_os = "linux")]
 pub use pid1::run;
@@ -65,8 +62,8 @@ pub const HEARTBEAT: u8 = b'H';
 /// The formatter's one request, after BOOT: the device to format,
 /// `mkfs.ext4`'s options (count u32, strings), then input u8. With input
 /// the guest mounts the new filesystem, answers READY, accepts one
-/// connection the owner opens to [`CONTROL_PORT`], unpacks the tar stream
-/// on it (`init/unpack.rs`), and syncs and unmounts the filesystem.
+/// connection the owner opens to [`CONTROL_PORT`], writes the copy stream
+/// on it onto the filesystem, and syncs and unmounts it.
 /// Answered CLEAN once the device is synced, or FAILED (text).
 pub const FORMAT: u8 = b'M';
 
@@ -126,10 +123,12 @@ pub(crate) fn decode_hex(value: &[u8]) -> io::Result<Vec<u8>> {
 /// image's own, with the box CA appended.
 pub const BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 
-/// One entry of a `from` copy stream: a tag byte, the relative path as a
-/// u32 length and bytes, then the payload: nothing for a directory, a u64
-/// length and the bytes for a file, a u32 length and the target for a
-/// symlink. [`STREAM_END`] ends the stream.
+/// One entry of a copy stream: a tag byte, the relative path as a u32
+/// length and bytes, then the payload: a u32 mode for a directory, a u32
+/// mode, a u64 length and the bytes for a file, a u32 length and the
+/// target for a symlink. [`STREAM_END`] ends the stream. A disk export
+/// (`init send`) carries no mode: its files are [`STREAM_FILE`] or
+/// [`STREAM_EXECUTABLE`].
 pub const STREAM_DIR: u8 = b'd';
 pub const STREAM_FILE: u8 = b'f';
 pub const STREAM_EXECUTABLE: u8 = b'x';

@@ -23,13 +23,13 @@ use crate::core::process::diagnostic;
 use crate::core::profile::Seed;
 use crate::core::runtime;
 use crate::dirs;
-use crate::init::{STREAM_DIR, STREAM_END, STREAM_EXECUTABLE, STREAM_FILE, STREAM_SYMLINK};
+use crate::init::{STREAM_DIR, STREAM_END, STREAM_FILE, STREAM_SYMLINK};
 
 /// One entry of a `from` tree, relative to its root.
 #[derive(Clone)]
 pub enum Entry {
-    Dir(PathBuf),
-    File { path: PathBuf, executable: bool },
+    Dir { path: PathBuf, mode: u32 },
+    File(PathBuf),
     Symlink { path: PathBuf, target: PathBuf },
 }
 
@@ -344,7 +344,7 @@ pub fn filled(created: &[Disk]) -> io::Result<()> {
 
 /// `from`'s tree without following symlinks, parents first, and the sum of
 /// its regular files' sizes. Other file types are skipped.
-fn walk(from: &Path, cancel: &AtomicBool) -> io::Result<(Vec<Entry>, u64)> {
+pub(crate) fn walk(from: &Path, cancel: &AtomicBool) -> io::Result<(Vec<Entry>, u64)> {
     let mut entries = Vec::new();
     let mut bytes = 0u64;
     let mut pending = vec![PathBuf::new()];
@@ -358,14 +358,14 @@ fn walk(from: &Path, cancel: &AtomicBool) -> io::Result<(Vec<Entry>, u64)> {
             let metadata = fs::symlink_metadata(child.path())?;
             let kind = metadata.file_type();
             if kind.is_dir() {
-                entries.push(Entry::Dir(path.clone()));
+                entries.push(Entry::Dir {
+                    path: path.clone(),
+                    mode: metadata.permissions().mode() & 0o7777,
+                });
                 pending.push(path);
             } else if kind.is_file() {
                 bytes = bytes.saturating_add(metadata.len());
-                entries.push(Entry::File {
-                    path,
-                    executable: metadata.permissions().mode() & 0o111 != 0,
-                });
+                entries.push(Entry::File(path));
             } else if kind.is_symlink() {
                 entries.push(Entry::Symlink {
                     target: fs::read_link(child.path())?,
@@ -385,31 +385,32 @@ fn header(out: &mut impl Write, tag: u8, path: &Path) -> io::Result<()> {
     out.write_all(bytes)
 }
 
-/// Write `fill`'s tree as the copy stream the guest's `receive_into` reads.
-pub fn send(fill: &Fill, out: &mut dyn Write) -> io::Result<()> {
+/// Write `entries`, [`walk`]ed from `from`, as the copy stream the guest's
+/// `receive_into` reads.
+pub(crate) fn send(from: &Path, entries: &[Entry], out: &mut dyn Write) -> io::Result<()> {
     let mut out = io::BufWriter::new(out);
-    for entry in &fill.entries {
+    for entry in entries {
         match entry {
-            Entry::Dir(path) => header(&mut out, STREAM_DIR, path)?,
-            Entry::File { path, executable } => {
+            Entry::Dir { path, mode } => {
+                header(&mut out, STREAM_DIR, path)?;
+                out.write_all(&mode.to_be_bytes())?;
+            }
+            Entry::File(path) => {
                 // Opened without following a symlink swapped in since the walk.
                 let mut file = fs::OpenOptions::new()
                     .read(true)
                     .custom_flags(nix::libc::O_NOFOLLOW)
-                    .open(fill.from.join(path))?;
-                let size = file.metadata()?.len();
-                let tag = if *executable {
-                    STREAM_EXECUTABLE
-                } else {
-                    STREAM_FILE
-                };
-                header(&mut out, tag, path)?;
+                    .open(from.join(path))?;
+                let metadata = file.metadata()?;
+                let size = metadata.len();
+                header(&mut out, STREAM_FILE, path)?;
+                out.write_all(&(metadata.permissions().mode() & 0o7777).to_be_bytes())?;
                 out.write_all(&size.to_be_bytes())?;
                 let copied = io::copy(&mut io::Read::take(&mut file, size), &mut out)?;
                 if copied != size {
                     return Err(io::Error::other(format!(
                         "{} shrank during the copy",
-                        fill.from.join(path).display()
+                        from.join(path).display()
                     )));
                 }
             }
@@ -442,9 +443,11 @@ pub fn send_seeds(home: &Path, seeds: &[Seed], out: &mut dyn Write) -> io::Resul
         for dir in parents {
             if dirs.insert(dir.to_path_buf()) {
                 header(&mut out, STREAM_DIR, dir)?;
+                out.write_all(&0o755u32.to_be_bytes())?;
             }
         }
         header(&mut out, STREAM_FILE, &path)?;
+        out.write_all(&0o644u32.to_be_bytes())?;
         out.write_all(&(seed.contents.len() as u64).to_be_bytes())?;
         out.write_all(&seed.contents)?;
     }

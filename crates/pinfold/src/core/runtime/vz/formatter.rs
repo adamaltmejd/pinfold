@@ -1,12 +1,12 @@
 //! The formatter (Image preparation): a VM that makes an ext4 image with
 //! the builder root's `mkfs.ext4`, and for an image preparation input
-//! unpacks a host tree onto it from a tar stream. Its attachments are
+//! copies a host tree onto it from the copy stream. Its attachments are
 //! exactly the builder root, read-only, and the one empty image it
 //! formats. It has no network device, proxy or workload.
 
 use std::ffi::CString;
 use std::fs;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ use nix::fcntl::FlockArg;
 use super::{Config, Event, Vm};
 use crate::core::runtime::exec_transport::put;
 use crate::core::runtime::{MKFS_BASE, boot};
-use crate::core::{artifacts, ownership, pipe};
+use crate::core::{artifacts, disk, ownership, pipe};
 use crate::init::exec_wire::{FAILED, FrameReader, write_frame};
 use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY};
 
@@ -34,7 +34,7 @@ const POLL: Duration = Duration::from_millis(50);
 const CONSOLE_TAIL: u64 = 64 * 1024;
 
 /// Format `image`, an empty file, as ext4 with `mkfs.ext4`, [`MKFS_BASE`]
-/// and `options`, then unpack `input`, a tree pinfold made, onto it.
+/// and `options`, then copy `input`, a tree pinfold made, onto it.
 pub(crate) fn format(
     image: &Path,
     options: &[impl AsRef<str>],
@@ -175,7 +175,7 @@ fn run(
     boot.set_read_timeout(Some(POLL))?;
     let mut reader = FrameReader::default();
     let mut input = input;
-    // Held open until the answer: the guest reads it to the archive's end.
+    // Held open until the answer: the guest reads it to the stream's end.
     let mut _connection = None;
     loop {
         if let Some((kind, payload)) = reader.read(&mut boot)? {
@@ -191,24 +191,20 @@ fn run(
                 connection.set_nonblocking(true)?;
                 // Each write waits for room until the deadline, so a slow
                 // guest cannot hold a large file's transfer past it.
-                let mut writer = io::BufWriter::new(pipe::Bounded {
+                let mut writer = pipe::Bounded {
                     stream: connection,
                     deadline: Some(deadline),
                     cancel,
                     operation: "build-input",
-                });
-                if let Err(error) =
-                    super::tar::write(&mut writer, tree).and_then(|()| writer.flush())
+                };
+                let never = AtomicBool::new(false);
+                if let Err(error) = disk::walk(tree, cancel.unwrap_or(&never))
+                    .and_then(|(entries, _)| disk::send(tree, &entries, &mut writer))
                 {
                     check(deadline, cancel)?;
                     return Err(error);
                 }
-                _connection = Some(
-                    writer
-                        .into_inner()
-                        .map_err(|error| error.into_error())?
-                        .stream,
-                );
+                _connection = Some(writer.stream);
                 continue;
             }
             return match kind {

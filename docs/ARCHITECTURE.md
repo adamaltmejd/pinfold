@@ -607,8 +607,8 @@ The box spec `up` reads from stdin:
   size). A disk is created on first use, empty or filled from `from`.
 - `from` is a host directory, checked like a mount host, read only when
   pinfold creates the disk and ignored afterward. Its tree is copied
-  without following symlinks: directories, regular files (644 or 755, the
-  exec bit kept) and symlinks as links. Other file types are skipped. A
+  without following symlinks: directories and regular files with their
+  permission bits, and symlinks as links. Other file types are skipped. A
   tree whose file sizes sum past the disk's `size` is refused as `limit`
   before anything is copied. `from` with `readonly` is refused as `spec`.
 - A mount or disk guest path at or below `/proc`, `/sys` or `/dev`, after
@@ -1378,10 +1378,11 @@ empty disk, its only writable attachment, which it formats; that disk
 may be an agent disk. Its entropy device is a device, not an
 attachment. A host tree reaches it only as an image
 preparation input (the builder's context and selected bases, the
-converter's OCI layout), and only as a tar stream over a vsock
-connection the owner opens; no host bind or virtio-fs input attaches.
-Init formats the disk, mounts it, removes the empty `lost+found`, unpacks
-such an input's stream onto it, then syncs and unmounts it before its terminal frame. On both platforms only the host
+converter's OCI layout), and only as the copy stream that fills a disk
+from `from`, over a vsock connection the owner opens;
+no host bind or virtio-fs input attaches. Init formats the disk, mounts
+it, removes the empty `lost+found`, writes such an input's stream onto
+it, refusing an entry below a symlink the stream made, then syncs and unmounts it before its terminal frame. On both platforms only the host
 writes the builder's selected-bases backing; on macOS it copies the formatter's
 image into it as opaque bytes.
 

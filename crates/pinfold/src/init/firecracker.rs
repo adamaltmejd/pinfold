@@ -182,7 +182,7 @@ fn leave_initramfs() -> io::Result<bool> {
 
 /// Run as PID 1 of the macOS formatter: mount the builder root as a box
 /// root, run its `mkfs.ext4` on the one device FORMAT names, remove its
-/// `lost+found`, unpack the owner's input onto it if FORMAT asks, sync,
+/// `lost+found`, copy the owner's input onto it if FORMAT asks, sync,
 /// answer, then wait for the
 /// host to stop the VM. PID 1 never exits after BOOT: its exit would
 /// restart the guest.
@@ -235,7 +235,7 @@ pub fn format() -> ! {
 }
 
 /// Mount the formatted `device`, remove mkfs's empty `lost+found`, unpack
-/// the owner's tar stream onto it if asked, then sync and unmount it.
+/// the owner's copy stream onto it if asked, then sync and unmount it.
 fn finish_image(
     host: &mut UnixStream,
     control: &OwnedFd,
@@ -258,8 +258,8 @@ fn finish_image(
                 break input;
             }
         };
-        super::unpack::unpack(&mut BufReader::new(&mut input), target)
-            .map_err(|error| io::Error::other(format!("unpack the input: {error}")))?;
+        super::pid1::receive_into(target, &mut BufReader::new(&mut input), false)
+            .map_err(|error| io::Error::other(format!("copy in the input: {error}")))?;
     }
     nix::unistd::sync();
     nix::mount::umount(target)?;
