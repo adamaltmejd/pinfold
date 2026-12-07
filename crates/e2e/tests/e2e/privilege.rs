@@ -142,7 +142,7 @@ fn nothing_can_gain_privileges() {
 
     // A second box boots another kernel: a different boot_id, and on Linux
     // neither is the host's.
-    // Sabotage: in core/runtime/mod.rs's `Runtime::exec`, open the first
+    // Sabotage: in core/runtime/mod.rs's `runtime::exec`, open the first
     // box's sockets whatever the name. Every check above still passes;
     // the two boot_ids then match.
     let other = box_name("privilege-other");

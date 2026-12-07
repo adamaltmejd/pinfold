@@ -1,4 +1,4 @@
-//! Box runtimes: one per OS, behind a trait. Both are pinfold's own VMs:
+//! Box runtimes: one per OS, chosen at build time. Both are pinfold's own VMs:
 //! a box is its ownership claim, and its VM runs while the images the
 //! claim records are locked (Transport).
 
@@ -26,22 +26,17 @@ use nix::fcntl::FlockArg;
 
 use crate::core::ownership;
 
-/// The box runtime for this OS: VZ on macOS, Firecracker on Linux, the
-/// only targets pinfold builds for.
-pub fn runtime() -> &'static dyn Runtime {
-    #[cfg(target_os = "linux")]
-    return &firecracker::Firecracker;
-    #[cfg(target_os = "macos")]
-    return &vz::boxes::Vz;
-}
-
 /// What `box up` holds for its box: the VM it runs itself on Linux, the
 /// VM it drives through VZ on macOS. Each has `up`, `ready`, `wait` and
 /// `down`.
 #[cfg(target_os = "linux")]
-pub use firecracker::{Prepared, Proxy, Vm as Child, prepare, proxy};
+pub use firecracker::{
+    Prepared, Proxy, Vm as Child, describe, down, preflight, prepare, proxy, version,
+};
 #[cfg(target_os = "macos")]
-pub use vz::boxes::{Box as Child, Prepared, Proxy, prepare, proxy};
+pub use vz::boxes::{
+    Box as Child, Prepared, Proxy, describe, down, preflight, prepare, proxy, version,
+};
 
 /// How a requested stop left the VM (Transport).
 pub enum Stopped {
@@ -214,172 +209,148 @@ pub(crate) fn tmp_image(state_dir: &Path) -> PathBuf {
     state_dir.join("tmp.ext4")
 }
 
-/// One OS's box runtime. Its inventory is pinfold's own claims, which no
-/// runtime is asked about, so nothing can stall it. Command lines and VM
-/// configurations are built as data.
-pub trait Runtime: Sync {
-    /// Refuse a host the runtime cannot serve, before `up` or a build
-    /// creates any state.
-    fn preflight(&self) -> io::Result<()>;
-
-    /// Refuse while a VM of the claim `name` holds its images, after the
-    /// wait a dead owner's VM gets (Lifecycle): its claim is then not
-    /// retired.
-    fn down(&self, name: &str) -> io::Result<()>;
-
-    /// Create an empty disk of `bytes`: a new sparse image, mode 0600,
-    /// formatted with its root the user's. The image is closed before it
-    /// is formatted, and removed if that fails: a formatter VM that still
-    /// holds it keeps writing an unlinked file.
-    fn create_disk(&self, name: &str, bytes: u64) -> io::Result<()> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let path = disk_path(name)?;
-        std::fs::create_dir_all(path.parent().expect("a disk path has a directory"))?;
-        let made = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)?
-            .set_len(bytes)
-            .and_then(|()| {
-                #[cfg(target_os = "linux")]
-                return firecracker::vm::format(&path, &disk_mkfs_options(), None, None, None);
-                #[cfg(target_os = "macos")]
-                return vz::formatter::format(&path, &disk_mkfs_options(), None, None);
-            });
-        if made.is_err() {
-            let _ = std::fs::remove_file(&path);
-        }
-        made
+// Inventory is pinfold's own claims, which no runtime is asked about, so
+// nothing can stall it.
+/// Create an empty disk of `bytes`: a new sparse image, mode 0600,
+/// formatted with its root the user's. The image is closed before it
+/// is formatted, and removed if that fails: a formatter VM that still
+/// holds it keeps writing an unlinked file.
+pub fn create_disk(name: &str, bytes: u64) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = disk_path(name)?;
+    std::fs::create_dir_all(path.parent().expect("a disk path has a directory"))?;
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?
+        .set_len(bytes)
+        .and_then(|()| {
+            #[cfg(target_os = "linux")]
+            return firecracker::vm::format(&path, &disk_mkfs_options(), None, None, None);
+            #[cfg(target_os = "macos")]
+            return vz::formatter::format(&path, &disk_mkfs_options(), None, None);
+        });
+    if made.is_err() {
+        let _ = std::fs::remove_file(&path);
     }
-
-    /// The runtime's name and the isolation it gives each box, for `doctor`.
-    fn describe(&self) -> &'static str;
-
-    /// The box runtime's version.
-    fn version(&self) -> io::Result<String>;
-
-    /// The box as inventory observes it after init's ready protocol. The
-    /// caller publishes ready only after this succeeds.
-    fn finish_start(&self, name: &str) -> io::Result<BoxInfo> {
-        // The owner holds this name. Other boxes cannot decide its readiness.
-        known_info(record(name)?)?
-            .filter(|box_| box_.running)
-            .ok_or_else(|| {
-                io::Error::other(format!(
-                    "the runtime does not list box {name:?} running after ready"
-                ))
-            })
-    }
-
-    /// Run `argv` in a running box with inherited or given stdio, through
-    /// the box's exec service: it raises the command's `oom_score_adj` to
-    /// 1000, so the kernel's OOM killer takes a box process before init.
-    /// The process runs as the run's user, so box-created files stay the
-    /// host user's. TTY exec preserves the host's terminal identity.
-    fn exec(
-        &self,
-        name: &str,
-        context: &ExecContext<'_>,
-        argv: &[String],
-    ) -> io::Result<ExitStatus> {
-        let sockets = sockets::Sockets::open(&record(name)?.generation)?;
-        vsock::exec(&sockets, context, argv).map(exit_status)
-    }
-
-    /// `box exec` of this executable, for a caller that pipes its stdio.
-    fn exec_command(&self, name: &str, argv: &[String]) -> io::Result<std::process::Command> {
-        #[cfg(target_os = "linux")]
-        let program = PathBuf::from("/proc/self/exe");
-        #[cfg(target_os = "macos")]
-        let program = std::env::current_exe()?;
-        let mut command = std::process::Command::new(program);
-        command
-            .process_group(0)
-            .args(["box", "exec", name, "--"])
-            .args(argv);
-        Ok(command)
-    }
-
-    /// One box's OOM kills, memory and pids facts. `name` is the box
-    /// `list` names. Fields init cannot answer are `None`.
-    fn stat(&self, name: &str) -> io::Result<BoxStat> {
-        let record = record(name)?;
-        let sockets = sockets::Sockets::open(&record.generation)?;
-        let memory = record.described.and_then(|described| described.memory);
-        let [current, peak, pids, pids_max, oom_kills] = vsock::stat(&sockets)?;
-        Ok(BoxStat {
-            name: name.to_string(),
-            oom_kills,
-            memory: MemoryStat {
-                current,
-                peak,
-                limit: Some(boot::memory_mib(memory.as_deref()) << 20),
-            },
-            pids: PidsStat {
-                current: pids,
-                limit: pids_max,
-            },
-        })
-    }
-
-    /// pinfold's own described claims, running while their VM lives.
-    /// Advisory: mutation must recheck the relevant claims.
-    fn list(&self) -> io::Result<Vec<BoxInfo>> {
-        let mut boxes = Vec::new();
-        for record in ownership::readable_records("box inventory")? {
-            if record.described.is_none() {
-                continue;
-            }
-            let running = match running(&record) {
-                Ok(None) => continue,
-                Ok(Some(running)) => running,
-                Err(error) => {
-                    eprintln!("pinfold: box inventory {:?}: {error}", record.name);
-                    // A VM that cannot be probed may still write its disks.
-                    true
-                }
-            };
-            if let Some(box_) = info(record, running) {
-                boxes.push(box_);
-            }
-        }
-        Ok(boxes)
-    }
-
-    fn inspect(&self, name: &str) -> io::Result<Option<BoxInfo>> {
-        ownership::record(name)?.map_or(Ok(None), known_info)
-    }
-
-    /// Every disk in this state root.
-    fn list_disks(&self) -> io::Result<Vec<DiskInfo>> {
-        use std::os::unix::fs::MetadataExt;
-        let mut disks = Vec::new();
-        for entry in crate::dirs::entries(&disks_dir()?)? {
-            let path = entry.path();
-            let Some(name) = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_suffix(".ext4"))
-            else {
-                continue;
-            };
-            let metadata = entry.metadata()?;
-            disks.push(DiskInfo {
-                name: name.to_string(),
-                size: metadata.len(),
-                allocated: metadata.blocks() * 512,
-            });
-        }
-        Ok(disks)
-    }
-
-    /// Remove a disk no box attaches.
-    fn remove_disk(&self, name: &str) -> io::Result<()> {
-        crate::core::absent_ok(std::fs::remove_file(disk_path(name)?))
-    }
+    made
 }
 
+/// The box as inventory observes it after init's ready protocol. The
+/// caller publishes ready only after this succeeds.
+pub fn finish_start(name: &str) -> io::Result<BoxInfo> {
+    // The owner holds this name. Other boxes cannot decide its readiness.
+    known_info(record(name)?)?
+        .filter(|box_| box_.running)
+        .ok_or_else(|| {
+            io::Error::other(format!(
+                "the runtime does not list box {name:?} running after ready"
+            ))
+        })
+}
+
+/// Run `argv` in a running box with inherited or given stdio, through
+/// the box's exec service: it raises the command's `oom_score_adj` to
+/// 1000, so the kernel's OOM killer takes a box process before init.
+/// The process runs as the run's user, so box-created files stay the
+/// host user's. TTY exec preserves the host's terminal identity.
+pub fn exec(name: &str, context: &ExecContext<'_>, argv: &[String]) -> io::Result<ExitStatus> {
+    let sockets = sockets::Sockets::open(&record(name)?.generation)?;
+    vsock::exec(&sockets, context, argv).map(exit_status)
+}
+
+/// `box exec` of this executable, for a caller that pipes its stdio.
+pub fn exec_command(name: &str, argv: &[String]) -> io::Result<std::process::Command> {
+    #[cfg(target_os = "linux")]
+    let program = PathBuf::from("/proc/self/exe");
+    #[cfg(target_os = "macos")]
+    let program = std::env::current_exe()?;
+    let mut command = std::process::Command::new(program);
+    command
+        .process_group(0)
+        .args(["box", "exec", name, "--"])
+        .args(argv);
+    Ok(command)
+}
+
+/// One box's OOM kills, memory and pids facts. `name` is the box
+/// `list` names. Fields init cannot answer are `None`.
+pub fn stat(name: &str) -> io::Result<BoxStat> {
+    let record = record(name)?;
+    let sockets = sockets::Sockets::open(&record.generation)?;
+    let memory = record.described.and_then(|described| described.memory);
+    let [current, peak, pids, pids_max, oom_kills] = vsock::stat(&sockets)?;
+    Ok(BoxStat {
+        name: name.to_string(),
+        oom_kills,
+        memory: MemoryStat {
+            current,
+            peak,
+            limit: Some(boot::memory_mib(memory.as_deref()) << 20),
+        },
+        pids: PidsStat {
+            current: pids,
+            limit: pids_max,
+        },
+    })
+}
+
+/// pinfold's own described claims, running while their VM lives.
+/// Advisory: mutation must recheck the relevant claims.
+pub fn list() -> io::Result<Vec<BoxInfo>> {
+    let mut boxes = Vec::new();
+    for record in ownership::readable_records("box inventory")? {
+        if record.described.is_none() {
+            continue;
+        }
+        let running = match running(&record) {
+            Ok(None) => continue,
+            Ok(Some(running)) => running,
+            Err(error) => {
+                eprintln!("pinfold: box inventory {:?}: {error}", record.name);
+                // A VM that cannot be probed may still write its disks.
+                true
+            }
+        };
+        if let Some(box_) = info(record, running) {
+            boxes.push(box_);
+        }
+    }
+    Ok(boxes)
+}
+
+pub fn inspect(name: &str) -> io::Result<Option<BoxInfo>> {
+    ownership::record(name)?.map_or(Ok(None), known_info)
+}
+
+/// Every disk in this state root.
+pub fn list_disks() -> io::Result<Vec<DiskInfo>> {
+    use std::os::unix::fs::MetadataExt;
+    let mut disks = Vec::new();
+    for entry in crate::dirs::entries(&disks_dir()?)? {
+        let path = entry.path();
+        let Some(name) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".ext4"))
+        else {
+            continue;
+        };
+        let metadata = entry.metadata()?;
+        disks.push(DiskInfo {
+            name: name.to_string(),
+            size: metadata.len(),
+            allocated: metadata.blocks() * 512,
+        });
+    }
+    Ok(disks)
+}
+
+/// Remove a disk no box attaches.
+pub fn remove_disk(name: &str) -> io::Result<()> {
+    crate::core::absent_ok(std::fs::remove_file(disk_path(name)?))
+}
 /// The `/tmp` scratch image's size (Always applied).
 pub(crate) const TMP_BYTES: u64 = 64 << 30;
 

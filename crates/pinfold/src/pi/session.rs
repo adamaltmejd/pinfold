@@ -23,7 +23,7 @@ use tokio::time::{Instant, timeout_at};
 use crate::cli;
 use crate::config::ProjectMount;
 use crate::core::r#box::{Box, RefusalReason, Shutdown, Signals};
-use crate::core::runtime::{ExecContext, runtime, sockets};
+use crate::core::runtime::{self, ExecContext, sockets};
 use crate::core::{clean, ownership, runs};
 use crate::formatting::terminal_text;
 use crate::pi::context::Context;
@@ -433,7 +433,7 @@ fn discover(root: &Path, resolve: bool) -> io::Result<(Option<Locator>, bool)> {
             continue;
         }
         // Strict targeted removal checks liveness and resumes durable retirement.
-        removed |= clean::remove_orphan(runtime(), &record.name, Some(&record.generation), &lock)?;
+        removed |= clean::remove_orphan(&record.name, Some(&record.generation), &lock)?;
     }
     if live.len() > 1 {
         return Err(unavailable());
@@ -450,9 +450,8 @@ fn discover(root: &Path, resolve: bool) -> io::Result<(Option<Locator>, bool)> {
             {
                 return Err(unavailable());
             }
-            if let Some(actual) = runtime()
-                .inspect(&record.name)
-                .map_err(|_| unavailable_at("inspect"))?
+            if let Some(actual) =
+                runtime::inspect(&record.name).map_err(|_| unavailable_at("inspect"))?
                 && (actual.labels.get(ownership::GENERATION_LABEL) != Some(&record.generation)
                     || actual.labels.get(clean::PROJECT_LABEL) != Some(&state::project_id(root)))
             {
@@ -481,7 +480,6 @@ fn discover(root: &Path, resolve: bool) -> io::Result<(Option<Locator>, bool)> {
                 return Err(unavailable());
             }
             removed |= clean::remove_orphan(
-                runtime(),
                 &locator.name,
                 record.as_ref().map(|r| r.generation.as_str()),
                 &lock,
@@ -1519,7 +1517,7 @@ fn client(args: Option<&[String]>) -> io::Result<i32> {
         let mut exec = tokio::task::spawn_blocking(move || {
             let relative = cwd.strip_prefix(&root)
                 .map_err(|_| io::Error::other("working directory is outside the project"))?;
-            runtime().exec(&name, &ExecContext {
+            runtime::exec(&name, &ExecContext {
                 project_directory: Some((&guest, relative)), tty, agent: Some(&argv[0]), cancel: Some(&worker_cancel),
                 stdio: None,
             }, &argv)
@@ -2270,12 +2268,7 @@ async fn remove_orphan_box(
 ) -> io::Result<bool> {
     let locator = locator.clone();
     control_work(signals, Some(deadline), move || {
-        let removed = clean::remove_orphan(
-            runtime(),
-            &locator.name,
-            locator.generation.as_deref(),
-            &lock,
-        )?;
+        let removed = clean::remove_orphan(&locator.name, locator.generation.as_deref(), &lock)?;
         if let Some(current) = read_locator(&locator.root)?
             && current.name == locator.name
             && current.generation == locator.generation
@@ -2356,8 +2349,7 @@ fn stop_observed(
     let mut removed = false;
     match ownership::record(&observed.name)? {
         Some(record) if record.generation == observed.generation => {
-            removed =
-                clean::remove_orphan(runtime(), &record.name, Some(&record.generation), &lock)?;
+            removed = clean::remove_orphan(&record.name, Some(&record.generation), &lock)?;
             if ownership::record(&record.name)?.is_some() {
                 return Err(unavailable());
             }

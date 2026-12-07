@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use crate::core::r#box::RefusalReason;
 use crate::core::plan::valid_name;
-use crate::core::runtime::{ExecContext, Runtime};
+use crate::core::runtime::{self, ExecContext};
 use crate::dirs;
 use crate::formatting::terminal_text;
 
@@ -146,7 +146,6 @@ pub type Refs = BTreeMap<String, String>;
 /// Cancellation reaps each host helper before return.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn push_cancellable(
-    runtime: &'static dyn Runtime,
     name: &str,
     repo: &Path,
     guest_repo: &str,
@@ -185,7 +184,6 @@ pub(crate) fn push_cancellable(
     // The box's output is its own text; a push reports only its outcome.
     let null = || File::options().write(true).open("/dev/null");
     let mut child = BoxChild::spawn(
-        runtime,
         name,
         guest_repo,
         script(
@@ -218,7 +216,6 @@ pub(crate) fn push_cancellable(
 /// objects and never feeds a fetch; a lying box can only make a push skip
 /// or attempt a ref.
 pub(crate) fn pushed_cancellable(
-    runtime: &'static dyn Runtime,
     name: &str,
     repo: &Path,
     guest_repo: &str,
@@ -227,7 +224,6 @@ pub(crate) fn pushed_cancellable(
     check_guest_repo(guest_repo)?;
     let width = object_width(repo, cancel)?;
     let child = BoxChild::spawn(
-        runtime,
         name,
         guest_repo,
         script(PUSHED_SCRIPT, [guest_repo]),
@@ -298,7 +294,6 @@ pub(crate) struct Fetched {
 /// Have the box bundle GUEST_REPO's branches, less what REPO's
 /// `refs/remotes/REMOTE/*` hold, and check every byte the box sends.
 pub(crate) fn fetch_cancellable(
-    runtime: &'static dyn Runtime,
     name: &str,
     guest_repo: &str,
     repo: &Path,
@@ -323,7 +318,6 @@ pub(crate) fn fetch_cancellable(
     )
     .into_owned();
     let child = BoxChild::spawn(
-        runtime,
         name,
         guest_repo,
         script(FETCH_SCRIPT, [guest_repo]),
@@ -754,7 +748,6 @@ struct BoxChild {
 impl BoxChild {
     /// Each `None` in `stdio` is a pipe to this process.
     fn spawn(
-        runtime: &'static dyn Runtime,
         name: &str,
         guest_repo: &str,
         argv: Vec<String>,
@@ -799,7 +792,7 @@ impl BoxChild {
         let (name, guest) = (name.to_string(), PathBuf::from(guest_repo));
         let stop = child.stop.clone();
         child.worker = Some(std::thread::Builder::new().spawn(move || {
-            runtime.exec(
+            runtime::exec(
                 &name,
                 &ExecContext {
                     project_directory: Some((&guest, Path::new(""))),

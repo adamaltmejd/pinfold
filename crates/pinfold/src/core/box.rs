@@ -13,7 +13,7 @@ use crate::core::disk::Seeding;
 use crate::core::plan::{Disk, Env, Login, Mount, MountKind, Plan, Route, Values, valid_name};
 use crate::core::profile::{Profile, Seed};
 use crate::core::runs::{self, Terminal};
-use crate::core::runtime::{self, BoxInfo, Child, Prepared, Stopped, runtime};
+use crate::core::runtime::{self, BoxInfo, Child, Prepared, Stopped};
 use crate::core::{ca, disk, login, ownership, proxy};
 use crate::dirs;
 
@@ -256,7 +256,6 @@ impl Box {
             None => None,
         };
 
-        let runtime = runtime();
         let state_dir = dirs::box_state_dir(&plan.name)?;
         // Project inputs were checked before bootstrap. Publish control before
         // helpers can wait, but never replace an existing name's evidence.
@@ -271,7 +270,7 @@ impl Box {
             &mut cancel_start,
             early_claim.as_mut(),
             move || {
-                runtime.preflight().map_err(|error| {
+                runtime::preflight().map_err(|error| {
                     refused(&preflight_plan, RefusalReason::Runtime, error.to_string())
                 })
             },
@@ -370,13 +369,7 @@ impl Box {
         let disk_plan = plan.clone();
         let mut preparing_disks = tokio::task::spawn_blocking(move || {
             let result = crate::core::process::with_cancellation(worker_cancel.clone(), || {
-                disk::claim(
-                    runtime,
-                    &mut claim,
-                    &disk_plan,
-                    existing_only,
-                    &worker_cancel,
-                )
+                disk::claim(&mut claim, &disk_plan, existing_only, &worker_cancel)
             });
             (claim, result)
         });
@@ -646,7 +639,6 @@ pub fn down(name: &str) -> io::Result<()> {
     let observed = ownership::record(name)?;
     let remove_orphan = |lock| {
         clean::remove_orphan(
-            runtime(),
             name,
             observed.as_ref().map(|record| record.generation.as_str()),
             &lock,
@@ -832,7 +824,6 @@ async fn start(
     // The proxy comes up before the box, so it is listening when the
     // runtime forwards to it.
     let mut egress_log = None;
-    let runtime = runtime();
     if let Some(egress) = &plan.egress {
         let log = runs::egress_log(&plan.labels[ownership::GENERATION_LABEL])?;
         let (incoming, endpoint) = runtime::proxy(&progress.sockets)?;
@@ -886,7 +877,7 @@ async fn start(
     // even if a later step fails.
     disk::filled(&progress.claimed.created).map_err(Stop::Failed)?;
     progress.claimed.created.clear();
-    let actual = runtime.finish_start(&plan.name)?;
+    let actual = runtime::finish_start(&plan.name)?;
     Ok((actual, egress_log))
 }
 
@@ -894,7 +885,6 @@ async fn start(
 /// Built field by field: the plan holds env values and header sources, which
 /// the record never does.
 fn launch_record(plan: &Plan, observed: &BoxInfo, image_ref: &str) -> serde_json::Value {
-    let runtime = runtime();
     let egress = plan.egress.as_ref().map(|egress| {
         let mut routes = serde_json::Map::new();
         // Two routes serving one host send the same thing there (validate),
@@ -943,7 +933,7 @@ fn launch_record(plan: &Plan, observed: &BoxInfo, image_ref: &str) -> serde_json
         "pinfold": env!("CARGO_PKG_VERSION"),
         "runtime": {
             "name": if cfg!(target_os = "macos") { "vz" } else { "firecracker" },
-            "version": runtime.version().ok(),
+            "version": runtime::version().ok(),
         },
         "image": { "id": &observed.image_id, "ref": image_ref },
         "profile": &plan.profile,

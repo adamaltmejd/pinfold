@@ -17,7 +17,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 use crate::core::r#box::Signals;
 use crate::core::ownership;
 use crate::core::process::{AsyncCommandGuard, Listener};
-use crate::core::runtime::runtime;
+use crate::core::runtime;
 use crate::core::runtime::sockets::HostSocket;
 use crate::pi::session::forward_diagnostics;
 use crate::pi::session_wire as wire;
@@ -200,7 +200,7 @@ impl State {
     /// unless the caller pipes it.
     fn command(&self, argv: &[&str]) -> io::Result<Command> {
         let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
-        let mut command = Command::from(runtime().exec_command(&self.name, &argv)?);
+        let mut command = Command::from(runtime::exec_command(&self.name, &argv)?);
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())

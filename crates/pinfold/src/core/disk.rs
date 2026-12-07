@@ -21,7 +21,7 @@ use crate::core::pipe::check_cancel;
 use crate::core::plan::{Disk, Plan};
 use crate::core::process::diagnostic;
 use crate::core::profile::Seed;
-use crate::core::runtime::{self, Runtime};
+use crate::core::runtime;
 use crate::dirs;
 use crate::init::{STREAM_DIR, STREAM_END, STREAM_EXECUTABLE, STREAM_FILE, STREAM_SYMLINK};
 
@@ -89,7 +89,6 @@ fn startup_locks(names: &BTreeSet<&str>, cancel: &AtomicBool) -> io::Result<Vec<
 /// Lifecycle step 2: claim `disks` for the box `claim` holds, creating any
 /// that are new. Every refusal comes before anything is created.
 pub fn claim(
-    runtime: &dyn Runtime,
     claim: &mut Claim,
     plan: &Plan,
     existing_only: bool,
@@ -102,8 +101,7 @@ pub fn claim(
     let names: BTreeSet<&str> = disks.iter().map(|disk| disk.name.as_str()).collect();
     let _locks = startup_locks(&names, cancel).map_err(Err)?;
     check_cancel(cancel).map_err(Err)?;
-    let existing: BTreeSet<String> = runtime
-        .list_disks()
+    let existing: BTreeSet<String> = runtime::list_disks()
         .map_err(Err)?
         .into_iter()
         .map(|disk| disk.name)
@@ -212,9 +210,9 @@ pub fn claim(
             // Marked first, so a crash anywhere in the fill leaves the mark.
             mark(&disk.name, UNFILLED)?;
             if existing.contains(&disk.name) {
-                runtime.remove_disk(&disk.name)?;
+                runtime::remove_disk(&disk.name)?;
             }
-            runtime.create_disk(&disk.name, disk.bytes())?;
+            runtime::create_disk(&disk.name, disk.bytes())?;
             // A new disk carries no earlier start's mark.
             unmark(&disk.name, UNCLEAN)?;
         }
@@ -461,7 +459,7 @@ pub enum Removal {
 }
 
 /// Remove a disk no box attaches.
-pub fn remove(runtime: &dyn Runtime, name: &str) -> io::Result<Removal> {
+pub fn remove(name: &str) -> io::Result<Removal> {
     let _lock = ownership::disk_lock(name)?;
     if let Some((holder, _)) = complete_attachments(None)?
         .remove(name)
@@ -469,9 +467,9 @@ pub fn remove(runtime: &dyn Runtime, name: &str) -> io::Result<Removal> {
     {
         return Ok(Removal::InUse(holder));
     }
-    let existed = runtime.list_disks()?.iter().any(|disk| disk.name == name);
+    let existed = runtime::list_disks()?.iter().any(|disk| disk.name == name);
     if existed {
-        runtime.remove_disk(name)?;
+        runtime::remove_disk(name)?;
     }
     unmark(name, UNCLEAN)?;
     unmark(name, UNFILLED)?;

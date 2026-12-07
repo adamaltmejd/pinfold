@@ -218,7 +218,7 @@ fn job_images(state: &Path) -> Vec<PathBuf> {
 }
 
 pub fn build(request: BuildRequest) -> io::Result<Result<(), String>> {
-    crate::core::runtime::runtime().preflight()?;
+    crate::core::runtime::preflight()?;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
