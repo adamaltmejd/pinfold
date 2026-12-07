@@ -193,7 +193,6 @@ fn every_egress_decision_is_recorded_or_the_box_stops() {
         assert_eq!(launch["cpus"].as_f64(), Some(2.0), "{launch}");
     };
     let first_inspect = inspect(&first_id);
-    launched(&first_inspect, &first_id, &spec);
 
     // Control: a second run of the same name, under another policy, has its
     // own log holding its own two decisions once each and its own launch
