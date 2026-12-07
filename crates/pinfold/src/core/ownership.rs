@@ -715,7 +715,9 @@ pub fn readable_records(context: &str) -> io::Result<Vec<Record>> {
         .into_iter()
         .filter_map(|result| {
             result
-                .inspect_err(|error| eprintln!("pinfold: {context}: {error}"))
+                .inspect_err(|error| {
+                    crate::core::process::diagnostic(format_args!("{context}: {error}"))
+                })
                 .ok()
         })
         .collect())

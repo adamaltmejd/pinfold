@@ -77,10 +77,7 @@ fn startup_locks(names: &BTreeSet<&str>, cancel: &AtomicBool) -> io::Result<Vec<
                 held.push(lock);
                 break;
             }
-            match nix::poll::poll(&mut [], 20u16) {
-                Ok(_) | Err(nix::errno::Errno::EINTR) => {}
-                Err(error) => return Err(error.into()),
-            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
     Ok(held)
@@ -243,16 +240,7 @@ pub fn detached(disks: &[Disk]) -> io::Result<()> {
 /// Unreadable claims are reported. Existing attachment and deletion need all records.
 /// `except` is the caller's own box.
 pub fn attachments(except: Option<&str>) -> io::Result<BTreeMap<String, Vec<(String, bool)>>> {
-    let mut records = Vec::new();
-    for result in ownership::record_results()? {
-        match result {
-            Ok(record) => records.push(record),
-            Err(error) => {
-                diagnostic(format_args!("disk attachments: {error}"));
-            }
-        }
-    }
-    record_attachments(records, except)
+    record_attachments(ownership::readable_records("disk attachments")?, except)
 }
 
 // A wholly unreadable claim may name any existing disk. New disks and
