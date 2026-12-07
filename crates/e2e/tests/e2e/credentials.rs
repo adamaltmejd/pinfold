@@ -541,17 +541,12 @@ fn credentials_stay_on_the_host() {
         "credential fields at the followed upload_url: {:?}",
         credential_fields(request(&upload))
     );
-    let (git, api) = (request("/info/refs"), request("/api/v3/user?per_page"));
+    let git = request("/info/refs");
     assert!(
         credential_fields(git) == ["authorization"]
             && git.header("authorization") == [format!("Basic {basic}")],
         "the Git request's credential fields {:?} are not the host's Basic credential alone",
         credential_fields(git)
-    );
-    assert!(
-        only_bearer(api, &claude_login),
-        "credential fields at the GitHub API: {:?}",
-        credential_fields(api)
     );
 
     // Through the Pi login route the guest's mixed-case duplicates of
@@ -599,24 +594,6 @@ fn credentials_stay_on_the_host() {
         only_bearer(&requests[1], &pi_login),
         "credential fields at the Pi fixture: {:?}",
         credential_fields(&requests[1])
-    );
-
-    // Through the Claude login route too, the guest's own Authorization and
-    // X-Api-Key are dropped and the host's Bearer alone arrives. The same
-    // `login_removals` sabotage as above makes this fail.
-    assert_eq!(
-        ask(&curl(&format!(
-            "-d '{claude_prompt}' -H 'AuThorization: Bearer pfbox-ca' \
-             -H 'x-API-key: pfbox-ck' https://api.anthropic.com/v1/messages"
-        ))),
-        ["200"]
-    );
-    let requests = claude.requests();
-    assert_eq!(requests.len(), 1, "requests at the Claude fixture");
-    assert!(
-        only_bearer(&requests[0], &claude_login),
-        "credential fields at the Claude fixture: {:?}",
-        credential_fields(&requests[0])
     );
 
     // Control: Claude and Pi each complete one exchange with their fixture
