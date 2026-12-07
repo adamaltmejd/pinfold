@@ -1,5 +1,5 @@
 //! The host's half of the guest protocol (`init/firecracker.rs`): requests
-//! over a box's vsock, and the exec client.
+//! over a box's vsock.
 
 use std::ffi::OsString;
 use std::io::{self, Read};
@@ -31,7 +31,7 @@ const CLOCK_DEADLINE: Duration = Duration::from_secs(5);
 
 /// Box work runs as the exec service's user and can stop it from
 /// answering, so every exec-service handshake and request has a deadline.
-const EXEC_DEADLINE: Duration = Duration::from_secs(10);
+pub(crate) const EXEC_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Host-initiated connections to a box's guest listeners.
 pub(crate) trait Dial {
@@ -206,15 +206,4 @@ impl Dial for Sockets {
         }
         Ok(connection)
     }
-}
-
-/// Run a command over a new exec connection.
-pub fn exec(
-    guest: &impl Dial,
-    context: &crate::core::runtime::ExecContext<'_>,
-    argv: &[String],
-) -> io::Result<i32> {
-    let deadline = Instant::now() + EXEC_DEADLINE;
-    let connection = guest.dial(EXEC_PORT, deadline, context.cancel, "exec handshake")?;
-    super::exec_transport::exec(&connection, context, argv)
 }
