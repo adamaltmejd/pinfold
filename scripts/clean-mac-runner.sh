@@ -1,8 +1,7 @@
 #!/bin/sh
-# For the dedicated CI runtime only. Run while no build or suite is active.
+# For the dedicated Mac CI runner only. Run while no build or suite is active.
 set -eu
 
-root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 temp=${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR)}
 cache="$temp/pinfold-e2e-cache"
 # The binary recreates its embedded init cheaply. The host helper stays cached.
@@ -14,5 +13,3 @@ if [ -d "$cache" ]; then
     rm -rf "$cache"
   fi
 fi
-
-df -h "$root"
