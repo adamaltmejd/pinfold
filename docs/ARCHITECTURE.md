@@ -1331,10 +1331,12 @@ The agent stage installs the agents on a selected recipe's image, as a
 build of its own: its own job, deadline and publication. It is the last
 build of every managed build, so an agent update rebuilds only its image.
 Its recipe is the selected profile's `agents/Containerfile` when that
-profile has a Containerfile, otherwise `default`'s (Profiles). It
-replaces the built-in recipe, the repository's `agents/Containerfile`,
-whole; without one the built-in applies. The built-in profile recipes install no
-agents.
+profile has a Containerfile, otherwise `default`'s (Profiles). There is
+no fallback: without that file there is no agent stage, the selected
+recipe's image launches as it is, without agents, and wherever this
+spec names the agent image it names that image. The built-in profiles
+`default` and `adam` each ship `agents/Containerfile`, pinfold's pinned
+agent recipe, and `pinfold profile new` copies it with the profile.
 
 The agent build gets an empty context, the recipe alone, and two build
 arguments: `PINFOLD_BASE`, the unique ref of the image beneath, which the
@@ -1344,7 +1346,7 @@ beneath as the base whatever it names. A stage that declares
 `PINFOLD_AGENT_RESOLVE` reruns on every build; the others use the layer
 cache.
 
-The built-in recipe resolves pi, Claude and Codex's stable releases in an
+pinfold's agent recipe resolves pi, Claude and Codex's stable releases in an
 isolated resolver stage that writes only versions and their integrity
 metadata. Installation uses that file and reruns when its resolved
 versions change; a missing required asset fails it. Both stages build on
