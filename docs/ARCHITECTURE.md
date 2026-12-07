@@ -451,7 +451,8 @@ directory is `/private/tmp/pinfold-<uid>` on macOS and
 
 `list` prints one JSON line per pinfold box whose labels match every `--label`.
 A box is a claim that has claimed its disks (Lifecycle step 2); `list`
-reads pinfold's own claims and whether each VM still runs.
+reads pinfold's own claims and whether each VM still runs, and asks no
+runtime.
 `--label KEY=VALUE` matches that value; `--label KEY` matches any value of
 `KEY`; every box carries `dev.pinfold.owner`, so `--label dev.pinfold.owner`
 lists them all. Each line carries the box's labels and its
@@ -714,8 +715,9 @@ or its owner died without one), `not-applicable` (no egress), or
 `unavailable` (unreadable, malformed, or over 64 KiB). Neither query
 reports liveness; `list` does. Run records never enter a box.
 
-Both queries take no lifetime lock and read only the run's directory, so
-they answer while a VM stalls. A RUN that is not 64 lowercase hex characters, a
+Both queries take no lifetime lock, start no runtime client
+and read only the run's directory, so they answer with no runtime and while
+the runtime stalls. A RUN that is not 64 lowercase hex characters, a
 `--limit` out of range, or a cursor from another run exits 1 before any
 path is built. A run with no records exits 3 with `pinfold box inspect: no
 run ...` (or `events`); it may never have existed or have been removed
@@ -764,8 +766,7 @@ run ...` (or `events`); it may never have existed or have been removed
   agent boxes disable nested user namespaces; workloads requiring them are
   unsupported.
 - PID 1 never powers the VM off. On macOS, after init answers the
-  unmount, the owner stops the VM through VZ; an unexpected PID 1 exit ends
-  the box as `exited`, `restarted` (Transport).
+  unmount, the owner stops the VM through VZ.
 - pinfold puts no secret value in a kernel command line, a VM
   configuration, an image layer, a disk or a persisted request; what a
   guest process writes is its own. Explicit disk export may copy those
@@ -832,10 +833,8 @@ before it execs Firecracker:
   control sockets and the generation marker stay outside the VMM's allowed
   socket directory;
 - a capability bounding set of zero, `no_new_privs`, and the user's
-  supplementary groups, which reach nothing in the jail (dropping them
-  needs privilege);
-- a Landlock ruleset requiring ABI 5 or later; older ABIs refuse before
-  ruleset creation. It handles every known access right through the running
+  supplementary groups, which reach nothing in the jail;
+- a Landlock ruleset requiring ABI 5 or later. It handles every known access right through the running
   ABI, TCP and `/dev/kvm`'s ioctls included. Newer ABIs run normally; new rights
   stay unhandled. It allows only: read and execute on the binary; read on
   the kernel, the root and init disks, the mounts' images, the box's
@@ -1071,7 +1070,7 @@ identifies it.
   refuses the start. An `https`
   target is resolved and checked like an allowlisted host; an `http` target
   is a host service. The value never reaches argv, the box, the spec or
-  the log. The box cannot read it unless `to` echoes request headers back. Header names that frame the request (`Host`,
+  the log. Header names that frame the request (`Host`,
   `Content-Length`, `Expect`, hop-by-hop) are refused.
 - **Login routes:** a route whose value is `{ "login": AGENT }` carries
   a login for that agent; pinfold owns the origin, its routed hosts and
@@ -1083,7 +1082,7 @@ identifies it.
   for the whole box. Agent precedence remains in force: Claude's managed env
   overrides user settings and inherited env; Codex's user config, supported
   project settings and explicit options override its system layer. Project-local
-  `model_provider` is ignored. Configuration is convenience, not credential isolation.
+  `model_provider` is ignored.
 
   Every login route applies these rules. Validation precedes credential
   refresh, DNS resolution and an upstream connection:
@@ -1312,6 +1311,7 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   either tag.
   It carries the
   caller's `--label`s, none of which may start with `dev.pinfold.`.
+- A build never touches project homes.
 - Profile and project images record their recipe's SHA-256 as
   `dev.pinfold.containerfile-sha256`: that of the Containerfile the build
   runs, the recipe's with the steps pinfold appends, or for a profile
