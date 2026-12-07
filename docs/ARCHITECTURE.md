@@ -2213,8 +2213,8 @@ box or disk is created.
 Protected paths are pinfold's configuration, state or cache root, the
 project's configuration directory, file or Containerfile, the directory of
 the selected profile and of `default`, their `pinfold.toml`,
-`Containerfile`, `home` or `share`, the agent recipe's directory and
-`Containerfile` (Agent stage),
+`Containerfile`, `home` or `share`, the configuration root's `agents/`
+and `agents/Containerfile` (Agent stage), present or not,
 `artifacts/`, on macOS `artifacts/init` and the supplied init's own
 directory below it, and the lock
 directory. Resolution follows symlinked ancestors
