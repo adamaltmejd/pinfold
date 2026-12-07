@@ -10,9 +10,10 @@ use nix::libc;
 
 use super::jail;
 
-/// One `token: detail` line per missing requirement, each checked
-/// independently of the others.
-pub fn host_requirements() -> Vec<String> {
+/// Refuse a host the runtime cannot serve, before `up` or a build
+/// creates any state: one `token: detail` per missing requirement, each
+/// checked independently of the others.
+pub fn preflight() -> io::Result<()> {
     let mut missing = Vec::new();
     if nix::unistd::getuid().is_root() {
         missing.push("root: pinfold runs as uid 0; Firecracker runs only as the user".to_string());
@@ -54,7 +55,10 @@ pub fn host_requirements() -> Vec<String> {
             "landlock: Landlock is unavailable: {error}; the VMM jail needs ABI 5 or later (Linux 6.10+)"
         )),
     }
-    missing
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(io::Error::other(missing.join("; ")))
 }
 
 /// Whether an ELF64 little-endian executable has a `PT_INTERP` program

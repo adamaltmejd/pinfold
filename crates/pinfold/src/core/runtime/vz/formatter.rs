@@ -10,7 +10,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::RecvTimeoutError;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -94,7 +94,7 @@ pub(crate) fn tmp_image(image: &Path, cancel: Option<&AtomicBool>) -> io::Result
         match ownership::try_flock(lock, FlockArg::LockExclusiveNonblock)? {
             Some(lock) => break lock,
             None => {
-                cancelled(cancel)?;
+                pipe::remaining(None, cancel, "formatter")?;
                 thread::sleep(POLL);
             }
         }
@@ -233,19 +233,11 @@ fn run(
 }
 
 fn check(deadline: Instant, cancel: Option<&AtomicBool>) -> io::Result<()> {
-    cancelled(cancel)?;
-    in_time(deadline)
+    pipe::remaining(deadline, cancel, "formatter").map(drop)
 }
 
-fn cancelled(cancel: Option<&AtomicBool>) -> io::Result<()> {
-    if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire))
-        || crate::core::process::is_cancelled()
-    {
-        return Err(io::ErrorKind::Interrupted.into());
-    }
-    Ok(())
-}
-
+/// After the VM stops, only the deadline: a cancel then would discard a
+/// finished format.
 fn in_time(deadline: Instant) -> io::Result<()> {
     if Instant::now() >= deadline {
         return Err(io::Error::new(

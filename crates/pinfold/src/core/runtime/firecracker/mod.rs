@@ -7,20 +7,11 @@ pub(crate) mod vm;
 
 use std::io;
 
+pub use preflight::preflight;
 pub use vm::{Prepared, Proxy, Vm, prepare, proxy};
 
 use crate::core::ownership;
 use crate::core::runtime::running;
-
-/// Refuse a host the runtime cannot serve, before `up` or a build
-/// creates any state.
-pub fn preflight() -> io::Result<()> {
-    let missing = preflight::host_requirements();
-    if !missing.is_empty() {
-        return Err(io::Error::other(missing.join("; ")));
-    }
-    Ok(())
-}
 
 /// Refuse while a VM of the claim `name` holds its images, after the
 /// wait a dead owner's VM gets (Lifecycle): its claim is then not
