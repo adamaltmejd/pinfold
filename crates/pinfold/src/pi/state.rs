@@ -46,6 +46,108 @@ pub fn record_run(root: &Path) -> io::Result<()> {
     fs::write(dir.join("state.json"), json)
 }
 
+/// The home step's record: the scripts' hash and the identity of the home
+/// disk it ran on, so a disk created later has no record.
+#[derive(Serialize, Deserialize, PartialEq)]
+struct HomeRecord {
+    hash: String,
+    disk: (u64, u64, i128),
+}
+
+fn home_record_path(id: &str) -> io::Result<PathBuf> {
+    Ok(dirs::state_dir()?
+        .join("projects")
+        .join(id)
+        .join("home.json"))
+}
+
+/// The home disk's file identity: device, inode and birth time in
+/// nanoseconds. `None` when the disk is missing or its birth time unknown.
+fn home_disk_identity(id: &str) -> io::Result<Option<(u64, u64, i128)>> {
+    let [home, _] = disk_names(id);
+    let path = crate::core::runtime::disk_path(&home)?;
+    birth(&path)
+}
+
+#[cfg(target_os = "macos")]
+fn birth(path: &Path) -> io::Result<Option<(u64, u64, i128)>> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = match fs::metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        metadata => metadata?,
+    };
+    let born = metadata.created()?.duration_since(std::time::UNIX_EPOCH);
+    Ok(born
+        .ok()
+        .map(|born| (metadata.dev(), metadata.ino(), born.as_nanos() as i128)))
+}
+
+// std reads birth time through statx only on glibc.
+#[cfg(target_os = "linux")]
+fn birth(path: &Path) -> io::Result<Option<(u64, u64, i128)>> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let mut stat = std::mem::MaybeUninit::<nix::libc::statx>::uninit();
+    // SAFETY: `path` is NUL-terminated and `stat` is written on success.
+    let result = unsafe {
+        nix::libc::statx(
+            nix::libc::AT_FDCWD,
+            path.as_ptr(),
+            0,
+            nix::libc::STATX_INO | nix::libc::STATX_BTIME,
+            stat.as_mut_ptr(),
+        )
+    };
+    if result != 0 {
+        let error = io::Error::last_os_error();
+        return match error.kind() {
+            io::ErrorKind::NotFound => Ok(None),
+            _ => Err(error),
+        };
+    }
+    // SAFETY: statx succeeded.
+    let stat = unsafe { stat.assume_init() };
+    if stat.stx_mask & nix::libc::STATX_BTIME == 0 {
+        return Ok(None);
+    }
+    let dev = nix::libc::makedev(stat.stx_dev_major, stat.stx_dev_minor);
+    let born =
+        i128::from(stat.stx_btime.tv_sec) * 1_000_000_000 + i128::from(stat.stx_btime.tv_nsec);
+    Ok(Some((dev, stat.stx_ino, born)))
+}
+
+/// Whether the last successful home step on the current home disk ran
+/// scripts of `hash`.
+pub(crate) fn home_recorded(id: &str, hash: &str) -> io::Result<bool> {
+    let bytes = match fs::read(home_record_path(id)?) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let Ok(record) = serde_json::from_slice::<HomeRecord>(&bytes) else {
+        return Ok(false);
+    };
+    Ok(record.hash == hash && Some(record.disk) == home_disk_identity(id)?)
+}
+
+pub(crate) fn remove_home_record(id: &str) -> io::Result<()> {
+    crate::core::absent_ok(fs::remove_file(home_record_path(id)?))
+}
+
+/// Record a successful home step of `hash` on the current home disk. A
+/// disk without a known identity gets no record, so the step reruns.
+pub(crate) fn record_home(id: &str, hash: &str) -> io::Result<()> {
+    let Some(disk) = home_disk_identity(id)? else {
+        return Ok(());
+    };
+    let record = HomeRecord {
+        hash: hash.to_string(),
+        disk,
+    };
+    let json = serde_json::to_vec(&record).map_err(io::Error::other)?;
+    crate::core::write_atomic(&home_record_path(id)?, &json)
+}
+
 /// Read only this root's record when damaged Git metadata prevents discovery.
 pub(crate) fn recorded(root: &Path) -> io::Result<bool> {
     let path = dirs::state_dir()?

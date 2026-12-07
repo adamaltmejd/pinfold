@@ -79,6 +79,7 @@ pub(crate) fn protected_paths(
                 "share",
                 "agents",
                 "agents/Containerfile",
+                "home.sh",
             ] {
                 paths.push(dir.join(file));
             }

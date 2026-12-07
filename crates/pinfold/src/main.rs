@@ -54,6 +54,7 @@ fn main() -> ExitCode {
         "init" => |args| init::run(args),
         "box" => cli::run,
         "build" => cli::build,
+        "__build-images" => cli::build_images,
         "image" => cli::image,
         "clean" => cli::clean,
         "disk" => cli::disk,
@@ -78,7 +79,7 @@ fn main() -> ExitCode {
     }
     if matches!(
         verb,
-        "box" | "disk" | "image" | "clean" | "build" | "update"
+        "box" | "disk" | "image" | "clean" | "build" | "__build-images" | "update"
     ) {
         cli::finishes_without_reader();
     }

@@ -123,6 +123,8 @@ pub struct Profile {
     pub share: Vec<ShareFile>,
     /// Its `agents/Containerfile`, the agent stage's recipe.
     pub agents: Option<Vec<u8>>,
+    /// Its `home.sh`, which `pinfold build`'s home step runs.
+    pub home_script: Option<Vec<u8>>,
     /// `base`, which every other profile builds on.
     pub base: Option<Box<Profile>>,
 }
@@ -215,6 +217,7 @@ impl Profile {
                 .map(|(path, contents)| (path.to_string(), contents.to_vec(), false))
                 .collect(),
             agents: agents.map(<[u8]>::to_vec),
+            home_script: None,
             base: None,
         })
     }
@@ -304,6 +307,7 @@ fn load_dir(name: &str, root: &Path) -> io::Result<Profile> {
         home,
         share: read_share(&root.join("share"))?,
         agents: read("agents/Containerfile")?,
+        home_script: read("home.sh")?,
         base: None,
     })
 }
@@ -360,6 +364,9 @@ pub fn write_profile(source: &Profile, target: &Path) -> io::Result<()> {
     write_share(&source.share, &target.join("share"))?;
     if let Some(bytes) = &source.agents {
         write_files([("Containerfile", bytes)], &target.join("agents"))?;
+    }
+    if let Some(bytes) = &source.home_script {
+        fs::write(target.join("home.sh"), bytes)?;
     }
     Ok(())
 }

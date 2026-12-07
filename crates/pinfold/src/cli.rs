@@ -221,7 +221,7 @@ pinfold init
 pinfold -- CMD [args…]
 pinfold start
 pinfold stop [NAME]
-pinfold build [--profile NAME] [--no-cache]
+pinfold build [--profile NAME] [--no-cache] [--home]
 pinfold image build NAME --containerfile PATH --context DIR [--label KEY=VALUE]… [--no-cache] [--json]
 pinfold image rm NAME [--json]
 pinfold profile
@@ -246,6 +246,11 @@ pinfold box inspect RUN
 pinfold box events RUN [--limit N] [--after CURSOR]";
 
 pub fn report(verb: &str, result: io::Result<i32>) -> i32 {
+    // A launch's build reports as the build it is.
+    let verb = match verb {
+        "__build-images" => "build",
+        verb => verb,
+    };
     result.unwrap_or_else(|error| {
         if verb == "__project-owner" {
             // The client forwards the owner's stderr by line, so an error's
@@ -1975,12 +1980,24 @@ pub(crate) fn exit_code(status: ExitStatus) -> i32 {
 /// A build's context is its Containerfile alone. Other files in a profile
 /// or project configuration directory are not build inputs.
 pub fn build(args: &[String]) -> io::Result<i32> {
+    build_with(args, true)
+}
+
+/// The build a launch offers: the images alone, since starts never run
+/// the home step.
+pub fn build_images(args: &[String]) -> io::Result<i32> {
+    build_with(args, false)
+}
+
+fn build_with(args: &[String], home_step: bool) -> io::Result<i32> {
     let mut cache = true;
     let mut profile_name = None;
+    let mut forced = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--no-cache" => cache = false,
+            "--home" if home_step => forced = true,
             "--profile" if profile_name.is_none() => {
                 profile_name = Some(
                     args.next()
@@ -1992,8 +2009,11 @@ pub fn build(args: &[String]) -> io::Result<i32> {
             }
         }
     }
-    let (profile, project) = match profile_name {
-        Some(name) => (Profile::load(name)?, None),
+    if forced && profile_name.is_some() {
+        return Err(usage("build", "--home builds a project, not --profile"));
+    }
+    let (loaded, configured) = match profile_name {
+        Some(name) => (Some(Profile::load(name)?), None),
         None => {
             let (root, config) = project_config(&std::env::current_dir()?)?;
             config.check_host_paths(&root)?;
@@ -2003,11 +2023,18 @@ pub fn build(args: &[String]) -> io::Result<i32> {
                     "image-no-recipe: an explicit image is selected; there is nothing to build",
                 ));
             }
-            let project = config
-                .containerfile
-                .map(|(_, bytes)| (crate::pi::state::project_id(&root), bytes));
-            (config.profile, project)
+            (None, Some((root, config)))
         }
+    };
+    let (profile, project) = match &configured {
+        None => (loaded.as_ref().expect("--profile loaded its profile"), None),
+        Some((root, config)) => (
+            &config.profile,
+            config
+                .containerfile
+                .as_ref()
+                .map(|(_, bytes)| (crate::pi::state::project_id(root), bytes.clone())),
+        ),
     };
     let project_selected = project.is_some();
     if project.is_none() && profile.recipe().is_none() {
@@ -2098,8 +2125,14 @@ pub fn build(args: &[String]) -> io::Result<i32> {
         })?;
         below = Some(built);
     }
-    println!("{}", below.expect("a build has a recipe").latest);
-    Ok(0)
+    let built = below.expect("a build has a recipe");
+    println!("{}", built.latest);
+    match configured {
+        Some((root, config)) if home_step => {
+            crate::pi::home::run(&root, &config, &built.reference, forced)
+        }
+        _ => Ok(0),
+    }
 }
 
 /// One step of a managed build, in [`build`]'s order.

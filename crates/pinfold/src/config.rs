@@ -511,6 +511,7 @@ fn check_paths_outside(
         [
             project.join("pinfold.toml"),
             project.join("Containerfile"),
+            project.join("home.sh"),
             project,
         ],
     )?;
@@ -519,7 +520,7 @@ fn check_paths_outside(
 
 /// A file's bytes, `None` when it is absent. A dangling symlink or an
 /// unreadable file is an error, never an absence.
-fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => match fs::symlink_metadata(path) {

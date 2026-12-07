@@ -1314,7 +1314,7 @@ async fn run_setup_build(cwd: &Path, signals: &mut Signals) -> io::Result<()> {
     use nix::unistd::Pid;
     let mut command = tokio::process::Command::new(std::env::current_exe()?);
     command
-        .arg("build")
+        .arg("__build-images")
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -2434,6 +2434,18 @@ impl CrossingLease {
     pub(crate) fn release_launch(&mut self) {
         self.launch.take();
     }
+}
+/// The home step's ownership: the shared maintenance lock and launch
+/// ownership, or `None` when a project box runs.
+pub(crate) async fn home_ownership(
+    root: &Path,
+    signals: &mut Signals,
+) -> io::Result<Option<(File, File)>> {
+    check_linux_mount(root)?;
+    crate::config::check_roots_outside(root)?;
+    let maintenance = maintenance(root, signals).await?;
+    let (launch, _, discovered) = locked_discovery(root, signals, &mut false).await?;
+    Ok(discovered.is_none().then_some((maintenance, launch)))
 }
 pub(crate) async fn borrow(root: &Path, signals: &mut Signals) -> io::Result<CrossingLease> {
     check_linux_mount(root)?;

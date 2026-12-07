@@ -2,6 +2,7 @@
 //! remote of a disk project.
 
 pub mod context;
+pub(crate) mod home;
 pub mod launch;
 pub mod remote;
 pub(crate) mod rex;
