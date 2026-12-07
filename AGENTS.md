@@ -105,7 +105,7 @@ runner. Row 43 is tested on Linux only.
   retries: a flaky test is a bug to fix or delete. Fixtures run on the host
   (an HTTP service behind a route, a fake OpenAI-compatible model). The only
   public endpoints are `api.github.com` (allowed) and `example.com`
-  (denied by default, and allowed only as guarantee 44's control).
+  (denied to boxes, and reachable from builds as guarantee 44's control).
 - **Budget:** the suite runs in under 5 minutes in CI.
 - **Linux TMPDIR:** the Linux suite runs with `TMPDIR` under the home and
   outside any Git checkout; row 43 needs it.

@@ -221,8 +221,8 @@ pinfold init
 pinfold -- CMD [args…]
 pinfold start
 pinfold stop [NAME]
-pinfold build [--profile NAME] [--no-cache] [--allow HOST]…
-pinfold image build NAME --containerfile PATH --context DIR [--label KEY=VALUE]… [--no-cache] [--allow HOST]… [--json]
+pinfold build [--profile NAME] [--no-cache]
+pinfold image build NAME --containerfile PATH --context DIR [--label KEY=VALUE]… [--no-cache] [--json]
 pinfold image rm NAME [--json]
 pinfold profile
 pinfold profile list
@@ -1888,7 +1888,6 @@ fn config_report(
         "image_error": image_error,
         "containerfile": if config.image.is_some() { None } else { Some(match &config.containerfile { Some((path, _)) => utf8(path, "project Containerfile")?, None => "profile" }) },
         "egress": { "allow": &config.allow, "routes": &config.routes },
-        "build_allow": &config.build_allow,
         "cpus": config.cpus,
         "memory": &config.memory,
         "home_disk_size": config.home_disk_size.as_deref().unwrap_or(crate::core::plan::DEFAULT_DISK_SIZE),
@@ -1979,7 +1978,6 @@ pub(crate) fn exit_code(status: ExitStatus) -> i32 {
 pub fn build(args: &[String]) -> io::Result<i32> {
     let mut cache = true;
     let mut profile_name = None;
-    let mut allow = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1990,23 +1988,13 @@ pub fn build(args: &[String]) -> io::Result<i32> {
                         .ok_or_else(|| usage("build", "--profile needs a name"))?,
                 );
             }
-            "--allow" => allow.push(
-                args.next()
-                    .ok_or_else(|| usage("build", "--allow needs a host"))?
-                    .clone(),
-            ),
             option => {
                 return Err(usage("build", &format!("unknown build option {option:?}")));
             }
         }
     }
-    image::check_build_allow("build --allow", &allow).map_err(|error| usage("build", &error))?;
-    let (profile, project, configured) = match profile_name {
-        Some(name) => {
-            let profile = Profile::load(name)?;
-            let configured = crate::config::profile_build_allow(&profile)?;
-            (profile, None, configured)
-        }
+    let (profile, project) = match profile_name {
+        Some(name) => (Profile::load(name)?, None),
         None => {
             let (root, config) = project_config(&std::env::current_dir()?)?;
             config.check_host_paths(&root)?;
@@ -2019,11 +2007,9 @@ pub fn build(args: &[String]) -> io::Result<i32> {
             let project = config
                 .containerfile
                 .map(|(_, bytes)| (crate::pi::state::project_id(&root), bytes));
-            (config.profile, project, config.build_allow)
+            (config.profile, project)
         }
     };
-    // Both add to the initial build hosts.
-    let allow: Vec<String> = configured.into_iter().chain(allow).collect();
     if project.is_none() && profile.recipe().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -2043,7 +2029,6 @@ pub fn build(args: &[String]) -> io::Result<i32> {
                 .map(|digest| (clean::BASE_LABEL.to_string(), digest))
                 .into_iter()
                 .collect(),
-            allow: allow.clone(),
         })?
         .map_err(|output| {
             eprint!("{output}");
@@ -2235,7 +2220,6 @@ fn parse_image_build(name: Option<&str>, args: &[String]) -> (bool, Result<Image
     let mut context = None;
     let mut labels = BTreeMap::new();
     let mut cache = true;
-    let mut allow = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut option = || -> Result<(), String> {
@@ -2259,7 +2243,6 @@ fn parse_image_build(name: Option<&str>, args: &[String]) -> (bool, Result<Image
                     labels.insert(key.to_string(), value.to_string());
                 }
                 "--no-cache" => cache = false,
-                "--allow" => allow.push(args.next().ok_or("--allow needs a host")?.clone()),
                 "--json" if !json => json = true,
                 option => return Err(format!("unknown image build option {option:?}")),
             }
@@ -2280,7 +2263,6 @@ fn parse_image_build(name: Option<&str>, args: &[String]) -> (bool, Result<Image
             context: context.ok_or("image build needs --context DIR")?,
             labels,
             cache,
-            allow,
         })
     })();
     (json, request)
