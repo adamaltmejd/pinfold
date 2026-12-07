@@ -27,7 +27,6 @@ use crate::dirs;
 pub use catalog::{list as list_images, remove as remove_image, resolve as resolve_image};
 pub use job::build;
 
-pub(crate) use crate::init::{OCI_BYTES, ROOT_BYTES};
 pub(crate) const LOCAL_BASE_BYTES: u64 = 4 << 30;
 
 /// The builder cache's claim name and directory, from one resolution of

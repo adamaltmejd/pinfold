@@ -42,8 +42,7 @@ impl Boot {
     }
 }
 
-/// The build phase's proxy endpoint is a box's.
-pub(super) use crate::core::runtime::{Proxy, proxy};
+use crate::core::runtime::Proxy;
 
 /// A running job VMM.
 pub(super) struct Vm {
