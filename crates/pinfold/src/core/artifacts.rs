@@ -389,7 +389,7 @@ const INIT: &[u8] = include_bytes!(env!("PINFOLD_INIT"));
 pub(crate) fn initramfs_dir() -> io::Result<PathBuf> {
     Ok(dirs::artifacts_dir()?
         .join("init")
-        .join(super::hex(digest::digest(&digest::SHA256, INIT).as_ref()))
+        .join(super::sha256_hex(INIT))
         .join("initramfs"))
 }
 
@@ -432,15 +432,12 @@ struct PinAsset {
 
 /// The host helper and infrastructure cache state. Never downloads.
 pub fn pins() -> io::Result<Vec<Pin>> {
-    let pin = |artifact: &'static Artifact,
-               os_arch: &str,
-               path: fn(PathBuf) -> PathBuf|
-     -> io::Result<Pin> {
+    let pin = |artifact: &'static Artifact, os_arch: &str| -> io::Result<Pin> {
         let dir = artifact.dir(os_arch)?;
         Ok(Pin {
             name: &artifact.name,
             version: &artifact.version,
-            path: path(dir.clone()),
+            path: dir.clone(),
             cached: dirs::installed(&dir)?,
             assets: artifact
                 .assets(os_arch)
@@ -454,10 +451,9 @@ pub fn pins() -> io::Result<Vec<Pin>> {
             recipe_sha256: None,
         })
     };
-    let mut pins = vec![pin(&CODEX_HELPER, HOST_OS_ARCH, |dir| {
-        dir.join("codex-app-server")
-    })?];
-    pins.push(pin(&VMM, OS_ARCH, |dir| dir)?);
+    let mut helper = pin(&CODEX_HELPER, HOST_OS_ARCH)?;
+    helper.path.push("codex-app-server");
+    let mut pins = vec![helper, pin(&VMM, OS_ARCH)?];
     let path = builder_dir()?.join(OS_ARCH);
     pins.push(Pin {
         name: "builder",
