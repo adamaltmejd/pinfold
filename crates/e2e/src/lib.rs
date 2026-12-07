@@ -773,6 +773,10 @@ pub fn dir_names(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The box's PATH: a home directory the box writes first, then the image's.
+pub const BOX_PATH: &str =
+    "/home/pinfold/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
 /// Each line of `text` as JSON.
 pub fn json_lines(text: &str) -> Vec<Value> {
     text.lines()

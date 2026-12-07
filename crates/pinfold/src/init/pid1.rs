@@ -504,18 +504,19 @@ pub(super) fn receive_into(
 
 /// Relay each client `listener` accepts to a new `connect()` stream, each
 /// on its own thread.
-pub(super) fn serve_relay(
-    listener: TcpListener,
-    connect: impl Fn() -> io::Result<UnixStream> + Clone + Send + 'static,
-) -> io::Result<()> {
+pub(super) fn serve_relay(listener: TcpListener) -> io::Result<()> {
     thread::Builder::new().spawn(move || {
         loop {
             let Ok((client, _)) = listener.accept() else {
                 back_off();
                 continue;
             };
-            let connect = connect.clone();
-            let _ = thread::Builder::new().spawn(move || relay(client, connect()?));
+            let _ = thread::Builder::new().spawn(move || {
+                relay(
+                    client,
+                    super::firecracker::vsock_connect(super::PROXY_PORT)?,
+                )
+            });
         }
     })?;
     Ok(())

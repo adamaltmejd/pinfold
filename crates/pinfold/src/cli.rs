@@ -190,7 +190,7 @@ pub fn print_help() {
 Project
   -- CMD          Run a command in the project box
   config          Show or edit this project's settings
-  build           Build or rebuild the selected image
+  build           Build the selected image; run changed home.sh scripts
   start           Keep the box running between commands
   stop            Shut down the project box, or another project's by NAME
 
@@ -1498,7 +1498,7 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
                 Err(error) => Err(io::Error::other(error.to_string())),
             };
             match found {
-                Ok(found) => findings.extend(found.warnings()),
+                Ok(found) => findings.extend(found),
                 Err(error) => findings.push(format!("Image: {error}")),
             }
             if json {

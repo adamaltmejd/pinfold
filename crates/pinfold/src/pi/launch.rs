@@ -230,39 +230,18 @@ impl std::fmt::Display for MissingManagedImage {
 
 impl std::error::Error for MissingManagedImage {}
 
-/// The outdated images beneath and including the launched one, `base`
-/// first, each with its reason, and the one build that refreshes them all.
-#[derive(Default)]
-pub(crate) struct Outdated {
-    images: Vec<(String, String)>,
-    build: String,
-}
-
-impl Outdated {
-    /// One `image-outdated` warning per image.
-    pub(crate) fn warnings(&self) -> Vec<String> {
-        self.images
-            .iter()
-            .map(|(image, reason)| {
-                format!(
-                    "pinfold: image-outdated: image {image} {reason}; run `{}`",
-                    self.build
-                )
-            })
-            .collect()
-    }
-}
-
-/// [`Outdated`] for `image` from an already resolved lookup.
+/// One `image-outdated` warning per outdated image beneath and including
+/// the launched one, `base` first, each naming the one build that
+/// refreshes them all. `resolved` is `image`'s lookup.
 pub(crate) fn outdated_images(
     config: &Config,
     project: &str,
     image: &str,
     resolved: Option<&ImageInfo>,
-) -> io::Result<Outdated> {
+) -> io::Result<Vec<String>> {
     if config.image.is_some() {
         return match resolved {
-            Some(_) => Ok(Outdated::default()),
+            Some(_) => Ok(Vec::new()),
             None => Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!(
@@ -319,7 +298,7 @@ pub(crate) fn outdated_images(
         .collect();
     // `base` first: an image is outdated when its recipe changed or its
     // recorded base is not the current image beneath it.
-    let mut images = Vec::new();
+    let mut warnings = Vec::new();
     for index in (0..images_beneath.len()).rev() {
         let Some(info) = &images_beneath[index].0 else {
             continue;
@@ -346,10 +325,13 @@ pub(crate) fn outdated_images(
             recorded.map(|recorded| format!("was built from image {recorded}; it now has no base"))
         };
         if let Some(reason) = reason {
-            images.push((info.reference.clone(), reason));
+            warnings.push(format!(
+                "pinfold: image-outdated: image {} {reason}; run `{build}`",
+                info.reference
+            ));
         }
     }
-    Ok(Outdated { images, build })
+    Ok(warnings)
 }
 
 pub(crate) fn build_plan(config: &Config, id: &str, root: &Path, image: &str) -> io::Result<Plan> {

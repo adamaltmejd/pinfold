@@ -58,7 +58,7 @@ Deleting it there reseeds it at the next start.
 |---|---|---|
 | core | runtimes, box lifecycle, transport, proxy, images, profiles, pinned artifacts, maintenance | programmatic callers, pi layer |
 | pi | project commands, per-project state, disks and config, herdr | the `pinfold` CLI |
-| profiles | box defaults, optional image and agent recipes, the agents' home seeds, an optional home script | applied as data; the script runs in a box |
+| profiles | box defaults, optional image and agent recipes, the agents' home seeds, an optional home script | applied as data |
 
 Core knows nothing of pi. It owns branch crossing (Disks).
 Core reads nothing from a profile's `pinfold.toml`; the pi layer reads
@@ -241,9 +241,8 @@ sysctl rather than the failing call.
    disk's `from` is size-checked here. Record writable disks unclean and their
    attachments before any preparation write. Remove only an empty
    formatter-created `lost+found` on a fresh disk before population or guest
-   work; reused disks retain their contents. A fresh disk is populated from
-   its initial source first, as the box user. Each fresh disk is populated
-   immediately after its own
+   work; reused disks retain their contents. Each fresh disk is populated from
+   its initial source, as the box user, immediately after its own
    mount, before deeper attachments. Then create missing generated-mount
    parents as the box user, without changing existing ownership, and only
    then attach generated configuration. A failed start rolls no disk
@@ -1211,11 +1210,8 @@ identifies it.
   time (RFC 3339 to the second), the host, the decision and its reason. A
   route request's line also names the method, the request path without its
   query, and the upstream's status (null when no status line arrived). No header value is ever written.
-  A refusal's reason is one of `not allowlisted`, `ip literal`, `route`,
-  `port not allowed`, `sni missing`, `sni mismatch`, `malformed clienthello`,
-  `malformed request`, `ambiguous framing`, `expectation unsupported`,
-  `header timeout`, `connection cap`, `resolve failed`, `login lapsed`, `login credential query`,
-  or a refused address's class: `loopback`, `unspecified`, `private`,
+  A refusal's reason is one in the table below, where a refused
+  address's class is one of `loopback`, `unspecified`, `private`,
   `link-local`, `cgnat`, `benchmark`, `ietf-protocol`, `multicast`,
   `reserved`, `site-local`, `nat64 local-use`.
   Each box's log is capped at 128 MiB. A complete encoded JSON line,
@@ -1229,14 +1225,8 @@ identifies it.
   plain HTTP, CONNECT or a request inside an intercepted connection, at
   any status, names the reason its log line
   records, the same string. It carries `Proxy-Status: pinfold;
-  error=TOKEN; details="REASON"` (RFC 9209), where TOKEN is
-  `http_request_denied` for `not allowlisted`, `route`, `port not
-  allowed`, `login lapsed` and `login credential query`,
-  `http_request_error` for `malformed request`, `ambiguous framing` and
-  `expectation unsupported`, `dns_error` for `resolve failed`,
-  `proxy_internal_response` for `connection cap`, and
-  `destination_ip_prohibited` for `ip literal` and a refused address's
-  class. The header is always sent. A `text/plain` body is sent only
+  error=TOKEN; details="REASON"` (RFC 9209), TOKEN from the table below.
+  The header is always sent. A `text/plain` body is sent only
   when the request parsed (a CONNECT whose target splits at its last `:`
   into a non-empty host and a port, valid or not, or a plain HTTP or
   intercepted head that passed the checks above) and its method is not
@@ -1250,6 +1240,15 @@ identifies it.
   get no response (`header timeout`, the ClientHello checks), the empty
   502 for an upstream that cannot be reached, and responses relayed from
   an upstream are unchanged.
+
+| Refusal reason | `Proxy-Status` error |
+|---|---|
+| `not allowlisted`, `route`, `port not allowed`, `login lapsed`, `login credential query` | `http_request_denied` |
+| `ip literal`, a refused address's class | `destination_ip_prohibited` |
+| `malformed request`, `ambiguous framing`, `expectation unsupported` | `http_request_error` |
+| `resolve failed` | `dns_error` |
+| `connection cap` | `proxy_internal_response` |
+| `header timeout`, `sni missing`, `sni mismatch`, `malformed clienthello` | no response |
 
 ## Images
 
@@ -1312,8 +1311,6 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   either tag.
   It carries the
   caller's `--label`s, none of which may start with `dev.pinfold.`.
-- An image build never touches project homes; `pinfold build`'s home
-  step does (pi layer).
 - Profile, project and agent images record their recipe's SHA-256 as
   `dev.pinfold.containerfile-sha256`: that of the Containerfile the build
   runs, the recipe's with the steps pinfold appends, or for a profile
@@ -2380,7 +2377,7 @@ with its memory limit.
 `doctor --json` prints the diagnostic report as structured data. Its
 `config` has the `config --json` report's shape, or is null when doctor
 has no project report. Its `boxes` lists those boxes as `{box,
-memory_limit}`, limit in bytes or null. Its `config.egress.routes` holds each route as
+memory_limit}`, limit in bytes. Its `config.egress.routes` holds each route as
 configured, a login route with its `login`.
 
 `pinfold --version` (`-V`) and `pinfold --help` (`-h`) answer without

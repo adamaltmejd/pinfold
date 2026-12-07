@@ -175,19 +175,17 @@ impl Sockets {
         let vsock = directory_at(&directory, OsStr::new("v")).map_err(failure)?;
         check(&vsock, true)?;
         // A shortened-generation collision is never reused or replaced.
-        let renamed = rename_at(&host, OsStr::new(&staging), OsStr::new(&leaf));
-        let mut sockets = Self {
+        if let Err(error) = rename_at(&host, OsStr::new(&staging), OsStr::new(&leaf)) {
+            let _ = remove_directory(&host, OsStr::new(&staging), generation);
+            return Err(error);
+        }
+        let sockets = Self {
             host: Arc::new(host),
             directory: Arc::new(directory),
             vsock: Arc::new(vsock),
-            path: base.join(&staging),
+            path: base.join(leaf),
             generation: generation.to_owned(),
         };
-        if let Err(error) = renamed {
-            let _ = remove_directory(&sockets.host, OsStr::new(&staging), generation);
-            return Err(error);
-        }
-        sockets.path = base.join(leaf);
         sockets.validate()?;
         sockets.check_lengths()?;
         Ok(sockets)

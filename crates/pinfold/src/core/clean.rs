@@ -369,8 +369,7 @@ fn in_use_images() -> io::Result<BTreeSet<String>> {
 /// The caller image name a reference tags, `localhost/pinfold/image-<NAME>:<tag>`.
 /// `None` for any other reference.
 fn caller_source(reference: &str) -> Option<&str> {
-    let (repository, _) = reference.rsplit_once(':')?;
-    repository.strip_prefix("localhost/pinfold/image-")
+    repository(reference)?.strip_prefix("localhost/pinfold/image-")
 }
 
 /// The entries in `images` for a source, one per reference. `label` is

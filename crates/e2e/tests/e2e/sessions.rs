@@ -8,8 +8,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use e2e::{
-    COMMAND, Client, Project, READER, TestEnv, base_image, first_on_path, json_lines, op_calls,
-    run, spawn, stand_in_op,
+    BOX_PATH, COMMAND, Client, Project, READER, TestEnv, base_image, first_on_path, json_lines,
+    op_calls, run, spawn, stand_in_op,
 };
 use serde_json::Value;
 
@@ -19,9 +19,6 @@ const SOURCE: &str = "E2E_SESSION_SOURCE";
 /// value the stand-in `op` gives it.
 const REFERENCE: &str = "op://e2e/sessions/one";
 const OP_VALUE: &str = "e2esessionop";
-/// The box's PATH: a home directory the box writes first, then the image's.
-const BOX_PATH: &str =
-    "/home/pinfold/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 #[test]
 fn a_projects_sessions_share_one_box() {
