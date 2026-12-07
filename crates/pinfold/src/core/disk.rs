@@ -77,10 +77,7 @@ fn startup_locks(names: &BTreeSet<&str>, cancel: &AtomicBool) -> io::Result<Vec<
                 held.push(lock);
                 break;
             }
-            match nix::poll::poll(&mut [], 20u16) {
-                Ok(_) | Err(nix::errno::Errno::EINTR) => {}
-                Err(error) => return Err(error.into()),
-            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
     Ok(held)
