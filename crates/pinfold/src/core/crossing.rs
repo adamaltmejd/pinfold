@@ -222,7 +222,7 @@ pub(crate) fn pushed_cancellable(
         [Some(File::open("/dev/null")?), None, None],
     )?;
     // No bundle: a byte after the listing fails it, and nothing is written.
-    let listed = receive(
+    let mut listed = receive(
         child,
         b"",
         None,
@@ -236,7 +236,6 @@ pub(crate) fn pushed_cancellable(
             return Err(malformed_listing());
         }
     }
-    let mut refs = listed;
     // Keep only ids a host branch or tag points at, so pinfold looks up no
     // box-chosen id and host Git has nothing to fetch for any it sees.
     let tips = succeeded(git(
@@ -251,8 +250,8 @@ pub(crate) fn pushed_cancellable(
     )?)?;
     let tips = String::from_utf8_lossy(&tips.stdout);
     let tips: HashSet<&str> = tips.lines().collect();
-    refs.retain(|_, oid| tips.contains(oid.as_str()));
-    Ok(refs)
+    listed.retain(|_, oid| tips.contains(oid.as_str()));
+    Ok(listed)
 }
 /// REPO's object id length in hex, which every id the box sends has.
 fn object_width(repo: &Path, cancel: &AtomicBool) -> Result<usize, CrossingError> {
