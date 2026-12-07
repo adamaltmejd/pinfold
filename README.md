@@ -126,7 +126,7 @@ Linux) and commented examples of the other keys. A project recipe is a
 Box work runs as your host uid. The project home, `/home/pinfold`, is a disk that persists.
 A disk project also retains its project disk. Both are created at 64G
 unless `home_disk_size = "128G"` or `project_disk_size = "…"` is set in
-the project's configuration before the first start (a whole number and `G`,
+the project's configuration before the first start or home step (a whole number and `G`,
 at least 1G; a share has no project disk); a disk never grows.
 `pinfold disk list` shows sizes and originating folders. `disk rm --all`
 removes unattached disks in the current state root.
@@ -304,7 +304,8 @@ To install user-level tools into the project home, put a `home.sh` in
 the profile, or beside the project's Containerfile, or both. `pinfold
 build` runs them after the image build, the profile's first, in a short
 box on the new image with the project's allowlist and no routes. It runs
-them again only when a script changes, or with `pinfold build --home`. A
+them again only when a script changes, the home disk is new, a run
+failed, or with `pinfold build --home`. A
 running project box skips the step: stop it and build again. Write the
 scripts to be safe to rerun. Starts never run them.
 

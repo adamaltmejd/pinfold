@@ -170,7 +170,7 @@ Not protected:
   browser, outside the box proxy; and Rex's own enforcement, which can
   change with a Rex build or a setting changed after the host is added.
 - Image recipes are caller-trusted software. Builds use the separate
-  image-preparation role below. A build holds no credential, so its proxy
+  image-preparation role below. An image build holds no credential, so its proxy
   lets any name out; only the address refusals bound it.
 - pinfold trusts the first `op` on the launching user's `PATH`, run with
   that user's environment, as it trusts that environment for `from`. A
@@ -1389,7 +1389,7 @@ Daemon and RUN reach the network only through the build's own proxy, the
 Egress proxy's code with no allowlist, routes or log: it lets out any name,
 under every other rule there (ports, SNI, framing, and the refused
 addresses with their stable reasons). Only a build starts it; no box spec
-or configuration selects it. A build writes no run record. No credential
+or configuration selects it. An image build writes no run record. No credential
 value enters argv or a file.
 
 On macOS a third role, the formatter, makes the ext4 images Disks
@@ -1906,24 +1906,27 @@ ownership until it exits.
   (Configuration) install into the home disk. Only `pinfold build` of a
   project runs them, after its images, whose ref it has printed; starts
   never do. With neither script, nothing runs and no box starts.
-  Otherwise the step runs when `--home` is given or the SHA-256 over
-  both scripts, in order, an absent one distinct from an empty one,
+  Otherwise the step runs when `--home` is given or the scripts' hash
   differs from the one recorded in the project's state after the last
-  successful step on this home disk. A home disk pinfold creates later
-  has no record. A changed image alone does not run it. The step holds
-  launch ownership, as crossing's transient box does, so no project box
-  starts during it. If the project box is running, the step is skipped:
-  stderr gets one `home-skipped` line naming `pinfold stop` and a new
-  build, and `build` exits 0, or 1 under `--home`. Otherwise a transient
-  box starts on the new agent image: the project box less its project
-  mount, folders, routes and configured `env`, so its egress is the
-  project's allowlist alone. It copies missing seeds as a start does. In
-  it each script, the profile's first, runs under `/bin/sh` as the box
-  user in `$HOME`, stdin empty, its output on `build`'s stderr. A script
-  that exits non-zero ends the step: stderr gets one `home-failed` line
-  naming the script and its status, `build` exits 1, and nothing is
-  recorded. pinfold does not know what the scripts do; they must be safe
-  to rerun.
+  successful step on this home disk. The hash is a SHA-256 over each
+  script's presence, length and bytes, the profile's first. A home disk
+  pinfold creates after a record has none. A changed image alone does not
+  run it. The step holds launch ownership, so no project box starts
+  during it. If the project box is running, the step is skipped: stderr
+  gets one `home-skipped` line naming `pinfold stop` and a new build,
+  and `build` exits 0, or 1 under `--home`. Otherwise it records the
+  project in its state as a start does and removes the hash record. A
+  transient box then starts on the agent image's unique tag: the project
+  box less its project mount, folders, routes, configured `env` and
+  `PINFOLD_ENV_*`, so its egress is the project's allowlist alone. It
+  copies missing seeds as a start does. In it each script, the
+  profile's first, runs under `/bin/sh` as the box user in `$HOME`,
+  stdin empty, its output on `build`'s stderr. A script that exits
+  non-zero, or the box's end, ends the step: stderr gets one
+  `home-failed` line naming the script and its status or the box's
+  reason, and `build` exits 1. The hash is recorded only once every
+  script succeeded and the box stopped cleanly (Disks). pinfold does not
+  know what the scripts do; they must be safe to rerun.
 - **Project mount:** a share appears at the canonical host project path,
   exposes host files directly and creates no project disk or `/work`. A project
   disk is created empty and is reused across owners. Other repositories in
