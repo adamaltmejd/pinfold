@@ -1253,9 +1253,11 @@ identifies it.
 
 ## Images
 
-An image is a toolchain and may package agents. A project selects an explicit
+An image is a toolchain. A project selects an explicit
 `image`, otherwise the project's Containerfile, otherwise the profile's
-Containerfile, otherwise `default`'s (Profiles). An explicit image and project Containerfile together refuse
+Containerfile, otherwise `default`'s (Profiles). A selected recipe's image
+launches as its agent image (Agent stage); an explicit image launches as
+it is. An explicit image and project Containerfile together refuse
 as `image-source-conflict` after layering. An explicit image overrides the
 profile recipe. No source refuses as `image-source-missing`; an empty image
 refuses as `image-invalid`, before state is created.
@@ -1270,21 +1272,19 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   argv. Declining exits 125. A failed build exits without running CMD. A missing explicit image names
   the image and requires local preparation. Without interactive I/O a missing
   managed image refuses and names the build command.
-  `pinfold build` builds the selected recipe. An explicit image refuses as
+  `pinfold build` builds the selected recipe and its agent image, and
+  prints the agent image's ref. An explicit image refuses as
   `image-no-recipe`.
   `pinfold build --profile NAME` explicitly builds that profile's image
-  (Profiles), or refuses as `image-no-recipe` when neither it nor
+  (Profiles) and its agent image, or refuses as `image-no-recipe` when neither it nor
   `default` has a Containerfile.
 - A profile or project build gets an empty context: the Containerfile
   alone. Files come in by `ADD --checksum` or from the profile image.
-  Every managed build re-resolves built-in agent versions through its profile
-  recipe. An isolated resolver stage
-  writes only versions and their integrity metadata; installation uses that
-  file and reruns when its resolved versions change.
-  Other recipe steps use the layer cache. Managed `build --no-cache` forces
-  the full recipe to run. Launch never installs agents. A managed build
+  Recipe steps use the layer cache. Managed `build --no-cache` forces
+  every recipe in it to run in full. Launch never installs agents. A managed build
   first rebuilds each image beneath it that has a recipe, in order:
-  `default`, then the selected profile, then the project.
+  `default`, then the selected profile, then the project, and last the
+  agent stage on the selected one.
   Each image's publication is a separate operation: a failed build may leave
   successfully rebuilt images beneath it published. Stderr names each
   image as its build starts; those named before the failed one are the
@@ -1300,6 +1300,7 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   |---|---|---|---|---|
   | profile | `localhost/pinfold/profile-<name>` | `<name>` | | `default`'s image id; empty for `default` itself |
   | project | `localhost/pinfold/project-<id>`, the project's state id | | `<id>` | the selected profile's image id, or `default`'s when the profile has no recipe; empty when neither has one |
+  | agent | `localhost/pinfold/agents-<stem>`, `<stem>` the image beneath's repo after `localhost/pinfold/` | that image's | that image's | that image's id |
   | caller | `localhost/pinfold/image-<NAME>` | | | |
 
 - A profile build's stable ref is what a project Containerfile `FROM`s
@@ -1312,17 +1313,42 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   It carries the
   caller's `--label`s, none of which may start with `dev.pinfold.`.
 - A build never touches project homes.
-- Profile and project images record their recipe's SHA-256 as
+- Profile, project and agent images record their recipe's SHA-256 as
   `dev.pinfold.containerfile-sha256`: that of the Containerfile the build
   runs, the recipe's with the steps pinfold appends, or for a profile
   with `share/` files, that of it and those files together. Before a project-command launch, and in doctor,
   changed or unrecorded recipe inputs produce an `image-outdated`
   hint with the rebuild command. A launch checks each image beneath the
-  selected one the same way, even before it is rebuilt. An image whose
+  agent image the same way, even before it is rebuilt. An image whose
   recorded base is not the id of the image it now builds on, or that
   records a base when there is none, also names `image-outdated`. Explicit
   images get no recipe freshness hints. Hints never refuse the launch.
   Home settings are not image inputs.
+
+### Agent stage
+
+The agent stage installs the agents on a selected recipe's image, as a
+build of its own: its own job, deadline and publication. It is the last
+build of every managed build, so an agent update rebuilds only its image.
+Its recipe is the built-in one, from `agents/Containerfile`, or the user's
+`~/.config/pinfold/agents/Containerfile`, which replaces the built-in
+whole. No profile or project recipe installs agents.
+
+The agent build gets an empty context, the recipe alone, and two build
+arguments: `PINFOLD_BASE`, the unique ref of the image beneath, which the
+recipe's last stage builds `FROM`; and `PINFOLD_AGENT_RESOLVE`, new on
+every build. pinfold does not read the `FROM`, and records the image
+beneath as the base whatever it names. A stage that declares
+`PINFOLD_AGENT_RESOLVE` reruns on every build; the others use the layer
+cache.
+
+The built-in recipe resolves pi, Claude and Codex's stable releases in an
+isolated resolver stage that writes only versions and their integrity
+metadata. Installation uses that file and reruns when its resolved
+versions change; a missing required asset fails it. Both stages build on
+a public base image of the recipe's own, so their cache is shared by
+every image beneath. The last stage copies the installed agents onto the
+image beneath and puts them on PATH, with no RUN step.
 
 ### Image preparation
 
@@ -1438,10 +1464,6 @@ immutable manifests and records labels, config environment, resolved image
 inputs and completed root derivation. There is no registry or resident
 daemon.
 
-A recipe not built
-on `default` controls its own agent installation and must retain the resolver
-stage (Images). A missing required asset fails installation.
-
 ## Pinned artifacts
 
 Image agents report their own versions (Images). The host Codex
@@ -1532,7 +1554,7 @@ its first block device.
   Without either, core refuses as `profile`, with `image-source-missing`.
 - `home/` needs `$HOME` on a writable disk, with no mount between them and
   no share where a seed (Terms) would land, or the start is refused.
-- Built-ins package pi, Claude and Codex on PATH and seed missing-only home
+- Built-ins seed missing-only home
   defaults and instructions (`.pi/agent/APPEND_SYSTEM.md`,
   `.claude/CLAUDE.md`, `.codex/AGENTS.md`); instructions are guidance and
   enforce nothing. Each also seeds `~/.claude.json` with Claude's
@@ -1767,8 +1789,8 @@ and its state lives under its own dirs. Each project's state records its
 checkout path and last run.
 
 Automatic, never prompting:
-- After a build: keep only the newest build per source (a profile, a
-  project or a caller image name), ordered by
+- After a build: keep only the newest build per repository (a profile's,
+  a project's, an agent image's or a caller image name's), ordered by
   their tags. Remove older builds' tags; an image goes with its last tag,
   and its dangling layers with it. An image a box still uses keeps its
   last tag, and pins only itself; which boxes use an image is read from
@@ -1778,7 +1800,7 @@ Automatic, never prompting:
 - At most once a day, at the start of a working command (except the deferred
   cases below, and not `--version`, `--help`, `doctor`, `config`, `profile`, `profile list`, `update`, `apparmor-profile`, `box list`, `box down`, `box inspect`, `box events`, `box prune`, `clean`, `stop`, the private owner entrypoint or `init`): prune leftover sockets no claim names,
   artifact `<name>/<version>` directories no pin names (`init/` aside),
-  builds older than each source's newest (the after-build rule, applied
+  builds older than each repository's newest (the after-build rule, applied
   even when no build follows), and inactive runs' records (below).
   `box up` runs this pass after admission, before startup preparation; an
   admission refusal runs no pass. Project commands defer it until their
@@ -1803,7 +1825,8 @@ of NAME, whatever its age, and no other name's.
 - the unused build cache (remove only an exclusively claimed idle owned
   builder cache), and each image directory in pinfold's `images/` store
   that the catalog does not name and no image lease holds
-- every tag of a profile or project image whose source is gone, as
+- every tag of a profile, project or agent image whose source is gone
+  (an agent image's is the image beneath's), as
   `image rm` removes a caller name's, the in-use rule included: a
   profile with no directory under the configuration root and no built-in
   of its name; a project with no directory under the state root's
@@ -2284,7 +2307,7 @@ directory, or null for a built-in. `image_built` reports local presence, not
 managed provenance or recipe freshness: true or false when
 the local catalog is readable, and null when it cannot be observed;
 `image_error` names that failure. It reads only the local catalog, so it
-needs no VM access (KVM on Linux), and an absent catalog reports false. `image` is the selected reference; `image_source` is `explicit`,
+needs no VM access (KVM on Linux), and an absent catalog reports false. `image` is the selected reference, for a recipe its agent image's; `image_source` is `explicit`,
 `project` or `profile`. `containerfile` is null for an explicit image,
 the project recipe's path, or `profile` for a profile recipe.
 
