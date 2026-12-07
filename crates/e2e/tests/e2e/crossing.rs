@@ -6,7 +6,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use e2e::{Project, TestEnv, base_image, dir_names, tree};
+use e2e::{BOX_PATH, Project, TestEnv, base_image, dir_names, tree};
 
 /// Git's client-side hook names (githooks(5)).
 const HOOKS: [&str; 18] = [
@@ -29,10 +29,6 @@ const HOOKS: [&str; 18] = [
     "post-index-change",
     "reference-transaction",
 ];
-
-/// The box's PATH: a home directory the box writes first, then the image's.
-const BOX_PATH: &str =
-    "/home/pinfold/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /// The box's `git` on that PATH. The fetch runs whatever `git` the box
 /// runs; while `/home/pinfold/.hostile` holds an object id, this one adds a
