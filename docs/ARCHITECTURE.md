@@ -547,7 +547,7 @@ The box spec `up` reads from stdin:
   it: the namespace is pinfold's. So is a disk `name` starting with
   `pin-`: only a project creates such a disk (pi layer).
 - `profile` applies the profile's `home/` (see Profiles), and its agent image
-  (or `default`'s, when it has no recipe) if `image` is absent; egress, env and resources come only
+  (or `default`'s, when it has no Containerfile) if `image` is absent; egress, env and resources come only
   from the spec.
 - `PINFOLD_ALLOW` defaults to every host the box can reach by name,
   comma-separated: the allowlist the proxy applies (`egress.allow` and a
@@ -1536,7 +1536,8 @@ its first block device.
   built-in; a user `default` is also what every other profile builds on.
 - A profile is complete: its `pinfold.toml`, `home/`, `share/` and
   `agents/` are its own, and nothing of `default`'s or another profile's
-  applies with them.
+  applies with them, except `default`'s image and agent recipe for a
+  profile without a Containerfile (below).
 - Every profile but `default` builds on `default`. Its Containerfile
   `FROM`s `default`'s stable ref; pinfold does not read the `FROM`, and
   builds `default` beneath it and records it as its base whatever the
