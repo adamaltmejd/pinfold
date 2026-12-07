@@ -547,7 +547,7 @@ The box spec `up` reads from stdin:
   it: the namespace is pinfold's. So is a disk `name` starting with
   `pin-`: only a project creates such a disk (pi layer).
 - `profile` applies the profile's `home/` (see Profiles), and its agent image
-  (or `default`'s, when it has no Containerfile) if `image` is absent; egress, env and resources come only
+  (or `base`'s, when it has no Containerfile) if `image` is absent; egress, env and resources come only
   from the spec.
 - `PINFOLD_ALLOW` defaults to every host the box can reach by name,
   comma-separated: the allowlist the proxy applies (`egress.allow` and a
@@ -1255,7 +1255,7 @@ identifies it.
 
 An image is a toolchain. A project selects an explicit
 `image`, otherwise the project's Containerfile, otherwise the profile's
-Containerfile, otherwise `default`'s (Profiles). A selected recipe's image
+Containerfile, otherwise `base`'s (Profiles). A selected recipe's image
 launches as its agent image (Agent stage); an explicit image launches as
 it is. An explicit image and project Containerfile together refuse
 as `image-source-conflict` after layering. An explicit image overrides the
@@ -1277,13 +1277,13 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   `image-no-recipe`.
   `pinfold build --profile NAME` explicitly builds that profile's image
   (Profiles) and its agent image, or refuses as `image-no-recipe` when neither it nor
-  `default` has a Containerfile.
+  `base` has a Containerfile.
 - A profile or project build gets an empty context: the Containerfile
   alone. Files come in by `ADD --checksum` or from the profile image.
   Recipe steps use the layer cache. Managed `build --no-cache` forces
   every recipe in it to run in full. Launch never installs agents. A managed build
   first rebuilds each image beneath it that has a recipe, in order:
-  `default`, then the selected profile, then the project, and last the
+  `base`, then the selected profile, then the project, and last the
   agent stage on the selected one.
   Each image's publication is a separate operation: a failed build may leave
   successfully rebuilt images beneath it published. Stderr names each
@@ -1298,8 +1298,8 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
 
   | Build | Repo | `profile` | `project` | `base` |
   |---|---|---|---|---|
-  | profile | `localhost/pinfold/profile-<name>` | `<name>` | | `default`'s image id; empty for `default` itself |
-  | project | `localhost/pinfold/project-<id>`, the project's state id | | `<id>` | the selected profile's image id, or `default`'s when the profile has no recipe; empty when neither has one |
+  | profile | `localhost/pinfold/profile-<name>` | `<name>` | | `base`'s image id; empty for `base` itself |
+  | project | `localhost/pinfold/project-<id>`, the project's state id | | `<id>` | the selected profile's image id, or `base`'s when the profile has no recipe; empty when neither has one |
   | agent | `localhost/pinfold/agents-<stem>`, `<stem>` the image beneath's repo after `localhost/pinfold/` | that image's | that image's | that image's id |
   | caller | `localhost/pinfold/image-<NAME>` | | | |
 
@@ -1330,13 +1330,13 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
 The agent stage installs the agents on a selected recipe's image, as a
 build of its own: its own job, deadline and publication. It is the last
 build of every managed build, so an agent update rebuilds only its image.
-Its recipe is the selected profile's `agents/Containerfile` when that
-profile has a Containerfile, otherwise `default`'s (Profiles). There is
-no fallback: without that file there is no agent stage, the selected
-recipe's image launches as it is, without agents, and wherever this
-spec names the agent image it names that image. The built-in profiles
-`default` and `adam` each ship `agents/Containerfile`, pinfold's pinned
-agent recipe, and `pinfold profile new` copies it with the profile.
+Its recipe is the selected profile's own `agents/Containerfile`
+(Profiles). There is no fallback: without that file there is no agent
+stage, the selected recipe's image launches as it is, without agents,
+and wherever this spec names the agent image it names that image. The
+built-in `default` ships `agents/Containerfile`, pinfold's agent recipe;
+`base` ships none. A profile installs fewer or other agents by editing
+its own recipe.
 
 The agent build gets an empty context, the recipe alone, and two build
 arguments: `PINFOLD_BASE`, the unique ref of the image beneath, which the
@@ -1532,20 +1532,24 @@ its first block device.
   agents/         optional agent recipe, agents/Containerfile (Agent stage)
 ```
 
-- `default` and `adam` are built into the binary from `profile/`; `adam`
-  has `default`'s `home/` files and `operating-context.ts` extension as
-  its own. A user profile with the same name replaces the whole
-  built-in; a user `default` is also what every other profile builds on.
+- `base` and `default` are built into the binary from `profile/`.
+  `base` is the toolchain beneath every profile: Debian, the box user
+  and shell setup, with no agents, agent seeds or allowlist. `default`
+  builds on it and adds the agents' home seeds, its `share/` (Pi's
+  `operating-context.ts` extension), the agents' API allowlist and
+  `agents/Containerfile`. A project that names no profile gets
+  `default`. A user profile with the same name replaces the whole
+  built-in; a user `base` is also what every other profile builds on.
 - A profile is complete: its `pinfold.toml`, `home/`, `share/` and
-  `agents/` are its own, and nothing of `default`'s or another profile's
-  applies with them, except `default`'s image and agent recipe for a
-  profile without a Containerfile (below).
-- Every profile but `default` builds on `default`. Its Containerfile
-  `FROM`s `default`'s stable ref; pinfold does not read the `FROM`, and
-  builds `default` beneath it and records it as its base whatever the
-  `FROM` names. A profile without a Containerfile uses `default`'s image,
-  its `/opt/pinfold/profile` included, and `default`'s agent recipe. A
-  profile with a Containerfile when `default` has none refuses as `profile`.
+  `agents/` are its own, and nothing of `base`'s or another profile's
+  applies with them, except `base`'s image for a profile without a
+  Containerfile (below).
+- Every profile but `base` builds on `base`. Its Containerfile
+  `FROM`s `base`'s stable ref; pinfold does not read the `FROM`, and
+  builds `base` beneath it and records it as its base whatever the
+  `FROM` names. A profile without a Containerfile uses `base`'s image,
+  its `/opt/pinfold/profile` included, and has no agent stage. A
+  profile with a Containerfile when `base` has none refuses as `profile`.
 - A profile's `share/` files, bytes and executable bit, are the last step
   of its image's build: they replace whatever `/opt/pinfold/profile` held
   in the image it builds on, so a built profile without `share/` has it
@@ -1553,19 +1557,19 @@ its first block device.
   Containerfile refuses as `profile`, and so does one with
   `agents/Containerfile` and no Containerfile. A spec's own `image`
   carries no profile share.
-- `pinfold profile new` writes a copy of `default`, or of the profile named
-  by `--from`.
+- `pinfold profile new` writes a copy of `default`, its
+  `agents/Containerfile` included, or of the profile named by `--from`.
 - `pinfold profile` (or `profile list`) lists every profile and, in a
   configured project, marks the selected one.
-- A profile with no recipe, when `default` has none either, needs an
+- A profile with no recipe, when `base` has none either, needs an
   explicit image or, for project commands, a project recipe.
   Without either, core refuses as `profile`, with `image-source-missing`.
 - `home/` needs `$HOME` on a writable disk, with no mount between them and
   no share where a seed (Terms) would land, or the start is refused.
-- Built-ins seed missing-only home
+- `default` seeds missing-only home
   defaults and instructions (`.pi/agent/APPEND_SYSTEM.md`,
   `.claude/CLAUDE.md`, `.codex/AGENTS.md`); instructions are guidance and
-  enforce nothing. Each also seeds `~/.claude.json` with Claude's
+  enforce nothing. It also seeds `~/.claude.json` with Claude's
   onboarding and auto-mode nudge done and `/work` trusted. Route-generated system files contain
   authentication configuration only.
 
@@ -1733,7 +1737,7 @@ With `--json`, removal prints:
 a new host directory. The user explicitly requests these untrusted bytes;
 this is the exception to the no-secret-file rule for exported file contents,
 not for argv, diagnostics or forwarded credentials. It uses only IMAGE
-(default `localhost/pinfold/profile-default:latest`), no profile,
+(default `localhost/pinfold/profile-base:latest`), no profile,
 egress, host environment or host destination mount. A missing image is not
 built or pulled automatically. The supplied init sends files from a read-only
 attachment. Existing, filled, clean and unattached are checked under the
@@ -2220,7 +2224,7 @@ box or disk is created.
 
 Protected paths are pinfold's configuration, state or cache root, the
 project's configuration directory, file or Containerfile, the directory of
-the selected profile and of `default`, their `pinfold.toml`,
+the selected profile and of `base`, their `pinfold.toml`,
 `Containerfile`, `home`, `share`, `agents` or `agents/Containerfile`,
 `artifacts/`, on macOS `artifacts/init` and the supplied init's own
 directory below it, and the lock
@@ -2401,7 +2405,7 @@ cut rows.
 |---|---|---|
 | 1 | **No network but loopback.** The box has no interface but loopback. Its only way out is its own proxy; without `egress` it has none. | In a box with a route, only `lo` exists and the documentation address `192.0.2.1` is unreachable. A box without `egress` connects to the proxy's port and is refused. Vsock connections to CID 2 on every port from 1 to 4096 are reset at once, not timed out: all of them in the box without `egress`, all but 3128 in the box with a route. Control: the same image with a route reaches the host fixture through the proxy; in that box, CID 2 port 3128 reaches the proxy. |
 | 2 | **Only allowlisted hosts get through.** The proxy lets out only allowlisted names, never an IP literal or a name resolving to a refused address (Egress proxy). A route reaches exactly its one host service, and its log line names the method, the path without its query and the upstream status. The proxy answers `Expect: 100-continue` itself and refuses any other expectation. A refusal's response names the reason its log line records. An `egress.allow` entry ending in `.` is refused `spec`, as is a suffix entry with an `xn--` label. | A spec allowing `.com.`, and one allowing `.foo.XN--p1ai`, is each refused `spec`, naming the entry; control: the same spec without it comes ready. `localhost` and the host's own address are put on the allowlist and requested; each gets a 403, logged `loopback` and `ip literal`. A CONNECT to an allowlisted name whose ClientHello SNI names another host is accepted, then refused and logged `sni mismatch`. `example.com` gets a 403 logged `not allowlisted`, over CONNECT and plain HTTP. For each of these 403s, the `Proxy-Status` `details` curl shows in the box equals the logged reason. Control: in the same box, `api.github.com` answers, and a route reaches the host fixture with the Host header rewritten; its log line names the method, the path without its query and the upstream status. A POST to the route with `Expect: 100-continue`, from a curl that waits longer for `100 Continue` than its own bound, reaches a second host fixture that answers 200 only to the body the box sent, and that fixture receives no `Expect`; one with another expectation gets 417 logged `expectation unsupported`, whose `Proxy-Status` `details` equals that reason, and reaches no fixture. |
-| 5 | **Nothing can gain privileges.** Box work runs as the host uid with no capabilities and cannot regain privileges, in a VM with its own kernel. | In a box on the built-in `default` image, a grandchild of an exec'd command (fork then exec) has the host uid, every capability set empty and `NoNewPrivs` 1, and its `unshare -U` fails with `ENOSPC`. The box's root is not writable, and its `/tmp` is. PID 1 keeps only `CAP_SYS_ADMIN` and `CAP_SYS_TIME` and has `NoNewPrivs` 1 in `/proc/1/status`, read through `box exec`, and the exec service is the host uid with every capability set empty. Control: a plain child runs in the same box, and the grandchild's `unshare(0)` succeeds. Two boxes report different `/proc/sys/kernel/random/boot_id` values, and on Linux each differs from the host's, so each box boots its own kernel. |
+| 5 | **Nothing can gain privileges.** Box work runs as the host uid with no capabilities and cannot regain privileges, in a VM with its own kernel. | In a box on the built-in `base` image, a grandchild of an exec'd command (fork then exec) has the host uid, every capability set empty and `NoNewPrivs` 1, and its `unshare -U` fails with `ENOSPC`. The box's root is not writable, and its `/tmp` is. PID 1 keeps only `CAP_SYS_ADMIN` and `CAP_SYS_TIME` and has `NoNewPrivs` 1 in `/proc/1/status`, read through `box exec`, and the exec service is the host uid with every capability set empty. Control: a plain child runs in the same box, and the grandchild's `unshare(0)` succeeds. Two boxes report different `/proc/sys/kernel/random/boot_id` values, and on Linux each differs from the host's, so each box boots its own kernel. |
 | 8 | **Losing the owner fails closed.** If the owner dies, the box loses its way out, and on Linux its VM ends with it. Its claim stays unclean, refusing its name, until a prune retires it once the VM is gone. | A request through the box's route reaches a host fixture that holds it open. SIGKILL of `box up` closes that connection; another state root sees the owner dead and the box `unclean`, a restart of the name is refused `name-in-use`, `box prune` retires the claim, and the name is reusable. SIGKILL of a detached project owner while a session runs makes the client exit 125; on Linux no host process is left below the owner, the VMM included. Control: before the kill, another state root lists the owner alive. |
 | 10 | **Disk-project branches and tags cross only through the Git remote.** A fetch writes box branches only under `refs/remotes/box/*` and adds only new tags; it never moves or deletes the host's own branches or tags, except as the threat model lists. A push lands only in the box's `refs/remotes/host/*` and its tags. Crossing carries no hook or configuration. | (a) A box that writes its own listing names a branch at a host-only commit. `git fetch box` fails naming that branch, no ref under `refs/remotes/box/` changes, and `.git/objects` is unchanged. So does a bundle whose pack also carries an unreachable tag of a tag of a missing commit, failing naming that commit; and, with the host a partial clone of a local promisor, a listing that names the branch at a commit only the promisor holds and a bundle naming it as a prerequisite. (b) Separately, a valid listing carries a tag named like a host tag at another object. After `git fetch --force --tags --prune --prune-tags box`, every host tag and branch is where it was. The box then commits hooks under every client-side name, `core.hooksPath`, `.husky/` and `.githooks/`; the host fetches, merges and checks out twice, and nothing planted runs. With `push.followTags`, `git push box main` lands main only in the box's `refs/remotes/host/main` and its annotated tags as box tags, and changes no box working-tree file; after it and after a repeat, the host's `refs/remotes/box/main` is the box's own main. A fresh start leaves the guest project root `/work/<name>` empty and the host's `.git/config` byte-identical; the first push creates the box repository. Control: a host hook runs, and a legitimate branch and new tag land under `refs/remotes/box/*` and `refs/tags/*`. |
 | 11 | **Disks persist and attach exclusively.** A disk outlives its box. One box at a time writes it, and a disk left unclean is not read until a writable run recovers it. Free extents of at least 1 MiB inside a disk are returned to the host by the next stop. | Two writable `up`s race for one new disk: exactly one runs, and the other is refused `disk-in-use`. After the writer's owner is SIGKILLed, a read-only attachment is refused `disk-in-use` while the dead box's claim stands; once `box prune` retires it, the same attachment is refused `disk-unclean` until a writable run ends. `disk rm` of an attached disk is refused `disk-in-use`; after the last box, it removes the image file. The writable run that recovers the disk writes a 256 MiB file, deletes it and makes the disk's root mode 0700; after the stop, the image's allocated bytes on the host are at least 240 MiB below where they stood after the delete. Control: a file one box writes is read by the next box that attaches the disk and, after that trim, by the read-only box; the image grew by at least 240 MiB when the file was written. |
