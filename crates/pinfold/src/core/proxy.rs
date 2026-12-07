@@ -79,8 +79,6 @@ pub struct Server {
     pub failure: oneshot::Receiver<()>,
     control: Arc<Control>,
     worker: Option<thread::JoinHandle<io::Result<()>>>,
-    log: Arc<AuditLog>,
-    refused: Refusals,
 }
 
 /// The times of a [`Handoff`]'s refusals the proxy has not logged yet.
@@ -91,17 +89,6 @@ type Refusals = Arc<Mutex<Vec<u64>>>;
 const MAX_PENDING_REFUSALS: usize = 4096;
 
 impl Server {
-    /// Log a [`Handoff`]'s pending refusals now, then fail if the audit log
-    /// has failed or the worker has exited: a caller's check that every
-    /// refusal so far is recorded and later decisions still can be.
-    pub fn audited(&self) -> io::Result<()> {
-        log_refused(&self.refused, &self.log);
-        if self.log.failed() {
-            return Err(io::Error::other("audit-log: builder audit failed"));
-        }
-        Ok(())
-    }
-
     /// Stop admission and interrupt every registered stream before joining.
     pub fn stop(&mut self) -> io::Result<()> {
         self.control.stop();
@@ -232,6 +219,13 @@ impl Handoff {
 /// Log the refusals a [`Handoff`] made since the last call. A concurrent
 /// call waits until the refusals another has taken are recorded.
 fn log_refused(refused: &Mutex<Vec<u64>>, log: &AuditLog) {
+    if log.path.is_none() {
+        refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        return;
+    }
     let _draining = log.draining.lock().unwrap_or_else(PoisonError::into_inner);
     let pending = std::mem::take(&mut *refused.lock().unwrap_or_else(PoisonError::into_inner));
     let overflowed = pending.len() > MAX_PENDING_REFUSALS;
@@ -277,7 +271,7 @@ impl Incoming {
     }
 }
 
-/// Serve the guest's connections and create its log. All request workers,
+/// Serve a box's connections and create its log. All request workers,
 /// including a synchronous token refresh, are joined by `Server::stop`.
 /// `issued` is the leaf routed hosts are served with.
 pub fn start(
@@ -288,8 +282,25 @@ pub fn start(
     issued: Option<ca::Issued>,
     log: PathBuf,
 ) -> io::Result<Server> {
-    let rules = Arc::new(Rules::new(egress, values, codex, issued)?);
+    let rules = Rules::new(egress, values, codex, issued)?;
     runs::open_log(&log)?;
+    serve_with(listener, rules, Some(log))
+}
+
+/// Serve a build's RUN steps: any name, with no routes and no log, under
+/// every other check a box's proxy makes (Image preparation).
+pub fn start_build(listener: Incoming) -> io::Result<Server> {
+    let rules = Rules {
+        allow: Allow::Any,
+        routes: BTreeMap::new(),
+        routed: BTreeMap::new(),
+        server: None,
+    };
+    serve_with(listener, rules, None)
+}
+
+fn serve_with(listener: Incoming, rules: Rules, log: Option<PathBuf>) -> io::Result<Server> {
+    let rules = Arc::new(rules);
     let refused = match &listener {
         #[cfg(target_os = "linux")]
         Incoming::Listener(listener) => {
@@ -307,22 +318,17 @@ pub fn start(
     });
     let control = Arc::new(Control::default());
     let worker_control = control.clone();
-    let (worker_log, worker_refused) = (log.clone(), refused.clone());
     let worker = thread::Builder::new()
-        .spawn(move || serve(listener, worker_refused, rules, worker_log, worker_control))?;
+        .spawn(move || serve(listener, refused, rules, log, worker_control))?;
     Ok(Server {
         failure: failed,
         control,
         worker: Some(worker),
-        log,
-        refused,
     })
 }
 
 struct Rules {
-    /// Lowercased allowlist entries: a name, or `.name` for the name and
-    /// its subdomains.
-    allow: Vec<String>,
+    allow: Allow,
     /// Lowercased names of plain routes, served over plain HTTP, mapped to
     /// where they lead.
     routes: BTreeMap<String, Upstream>,
@@ -330,6 +336,15 @@ struct Rules {
     routed: BTreeMap<String, Upstream>,
     /// The box-side TLS server for routed hosts; `None` without one.
     server: Option<Arc<ServerConfig>>,
+}
+
+/// The names the proxy lets out, before its address checks.
+enum Allow {
+    /// A box's allowlist, lowercased: a name, or `.name` for the name and
+    /// its subdomains.
+    Listed(Vec<String>),
+    /// Any name. Only [`start_build`] serves it, so no box spec reaches it.
+    Any,
 }
 
 /// A route's upstream. No `Debug`: an injected header holds a credential.
@@ -436,11 +451,13 @@ impl Rules {
             None => None,
         };
         Ok(Rules {
-            allow: egress
-                .allowed()
-                .iter()
-                .map(|entry| entry.to_ascii_lowercase())
-                .collect(),
+            allow: Allow::Listed(
+                egress
+                    .allowed()
+                    .iter()
+                    .map(|entry| entry.to_ascii_lowercase())
+                    .collect(),
+            ),
             routes,
             routed,
             server,
@@ -448,13 +465,14 @@ impl Rules {
     }
 
     fn allows(&self, host: &str) -> bool {
+        let Allow::Listed(allow) = &self.allow else {
+            return true;
+        };
         let host = host.to_ascii_lowercase();
-        self.allow
-            .iter()
-            .any(|entry| match entry.strip_prefix('.') {
-                Some(name) if !name.is_empty() => host == name || host.ends_with(entry.as_str()),
-                _ => host == *entry,
-            })
+        allow.iter().any(|entry| match entry.strip_prefix('.') {
+            Some(name) if !name.is_empty() => host == name || host.ends_with(entry.as_str()),
+            _ => host == *entry,
+        })
     }
 }
 
@@ -1823,6 +1841,9 @@ fn record_at(
     reason: &str,
     route: Option<serde_json::Value>,
 ) -> io::Result<()> {
+    let Some(path) = &log.path else {
+        return Ok(());
+    };
     let mut entry = serde_json::json!({
         "time": rfc3339(time as i64),
         "host": host,
@@ -1838,7 +1859,7 @@ fn record_at(
     if failure.is_none() {
         return Err(io::Error::other("egress audit log failed"));
     }
-    let written = runs::open_log(&log.path).and_then(|mut file| {
+    let written = runs::open_log(path).and_then(|mut file| {
         let bytes = file
             .metadata()?
             .len()
@@ -1861,7 +1882,8 @@ fn record_at(
 /// The append lock also latches the first failure and notifies the owner.
 /// The worker's exit drops the notification, which ends recording too.
 struct AuditLog {
-    path: PathBuf,
+    /// `None` for a build, which keeps no log.
+    path: Option<PathBuf>,
     failure: Mutex<Option<oneshot::Sender<()>>>,
     draining: Mutex<()>,
 }

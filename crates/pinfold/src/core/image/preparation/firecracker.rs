@@ -65,8 +65,8 @@ impl Vm {
         sockets.remove_vsock("v.sock")?;
         sockets.remove_vsock("v.sock_1000")?;
         if proxy.is_none() {
-            // The converter has no egress. The proxy keeps its listener for
-            // the build's audit, so its name goes: nothing can reach a
+            // The converter has no egress. The proxy's listener outlives
+            // the build phase, so its name goes: nothing can reach a
             // socket without one.
             sockets.remove_vsock("v.sock_3128")?;
         }

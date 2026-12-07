@@ -24,9 +24,8 @@ use super::{LOCAL_BASE_BYTES, OCI_BYTES};
 use crate::core::image::BuildRequest;
 use crate::core::ownership::{self, Claim};
 use crate::core::pipe::check_cancel;
-use crate::core::plan::Egress;
 use crate::core::runtime::boot;
-use crate::core::{artifacts, clean, pipe, proxy, runs, sha256_hex};
+use crate::core::{clean, pipe, proxy, sha256_hex};
 use crate::formatting::terminal_text;
 use crate::init::exec_wire::{FAILED, write_frame};
 use crate::init::{BOOT, READY};
@@ -52,19 +51,6 @@ const SELECTED_BYTES: u64 = {
 };
 const JSON_BYTES: usize = 1 << 20;
 const LOG_BYTES: usize = 64 << 10;
-const BUILD_HOSTS: &[&str] = &[
-    "registry-1.docker.io",
-    "auth.docker.io",
-    "production.cloudfront.docker.com",
-    "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com",
-    "deb.debian.org",
-    "github.com",
-    "api.github.com",
-    "release-assets.githubusercontent.com",
-    "downloads.claude.ai",
-    "registry.npmjs.org",
-    "cli.github.com",
-];
 
 #[derive(Clone, Serialize)]
 struct Base {
@@ -318,49 +304,12 @@ async fn run_transaction(
             Ok::<_, io::Error>((request, prepared))
         })
     };
-    let prepared = watch_worker(preparing, &cancel, claim, None).await?;
+    let prepared = watch_worker(preparing, &cancel, claim).await?;
     let (request, prepared) = prepared;
     check_cancel(&cancel)?;
-    let generation = claim.generation().to_string();
-    runs::create(&generation)?;
-    let mut hosts: Vec<String> = BUILD_HOSTS.iter().map(|host| (*host).to_string()).collect();
-    hosts.extend_from_slice(&request.allow);
-    runs::write_launch(
-        &generation,
-        serde_json::json!({
-            "kind": "build",
-            "pinfold": env!("CARGO_PKG_VERSION"),
-            "tags": request.tags,
-            "builder": artifacts::builder_identity(),
-            "egress": { "allow": hosts, "routes": {} },
-            "resources": {
-                "policy": "candidate",
-                "vcpus": 2, "memory_mib": 2560,
-                "cache_bytes": CACHE_BYTES, "converter_work_bytes": WORK_BYTES,
-                "input_bytes": INPUT_BYTES,
-                "job_deadline_seconds": JOB_TIME.as_secs(),
-            },
-        }),
-    )?;
-    let egress_log = runs::egress_log(&generation)?;
     let (incoming, port) = vmm::proxy(claim.sockets())?;
-    let server = proxy::start(
-        incoming,
-        &Egress {
-            allow: hosts,
-            routes: BTreeMap::new(),
-        },
-        &Default::default(),
-        None,
-        None,
-        egress_log.clone(),
-    )?;
-    let (audit, port) = proxy.insert((server, port));
-    let port = &*port;
-    eprintln!(
-        "pinfold: build run {generation}; egress log {}",
-        egress_log.display()
-    );
+    let server = proxy::start_build(incoming)?;
+    let port = &proxy.insert((server, port)).1;
     let built = run_job(
         &state.join("build"),
         &prepared,
@@ -371,7 +320,6 @@ async fn run_transaction(
         &state.join("oci"),
         &cancel,
         claim,
-        audit,
         port,
     )
     .await?;
@@ -413,7 +361,7 @@ async fn run_transaction(
             Ok::<_, io::Error>((verified, cached))
         })
     };
-    let conversion = watch_worker(converting, &cancel, claim, Some(&mut audit.failure)).await?;
+    let conversion = watch_worker(converting, &cancel, claim).await?;
     let (verified, cached) = conversion;
     let converted = if let Some(cached) = cached {
         cached
@@ -429,7 +377,6 @@ async fn run_transaction(
             &root_file,
             &cancel,
             claim,
-            audit,
             port,
         )
         .await?
@@ -440,10 +387,6 @@ async fn run_transaction(
         }
     };
     check_cancel(&cancel)?;
-    // VZ's handoff refuses past the connection cap before the proxy logs it.
-    // A refusal that exhausts the log, or a proxy worker that has exited,
-    // fails the build before the commit.
-    audit.audited()?;
     let worker_cancel = cancel.clone();
     let publishing = tokio::task::spawn_blocking(move || {
         check_cancel(&worker_cancel)?;
@@ -457,7 +400,7 @@ async fn run_transaction(
             &worker_cancel,
         )
     });
-    watch_publication(publishing, &cancel, claim, &mut audit.failure).await
+    watch_publication(publishing, &cancel, claim).await
 }
 
 fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Result<Prepared> {
@@ -827,7 +770,6 @@ async fn run_job(
     output_path: &Path,
     cancel: &Arc<AtomicBool>,
     claim: &mut Claim,
-    audit: &mut proxy::Server,
     port: &vmm::Proxy,
 ) -> io::Result<Received> {
     check_cancel(cancel)?;
@@ -850,7 +792,7 @@ async fn run_job(
             }
         })
     };
-    let handoff = watch_worker(formatting, cancel, claim, Some(&mut audit.failure)).await?;
+    let handoff = watch_worker(formatting, cancel, claim).await?;
     check_cancel(cancel)?;
     let mut drives = vec![(work.to_path_buf(), true), (disk, false)];
     if handoff.is_some() {
@@ -872,7 +814,6 @@ async fn run_job(
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => Err(io::Error::other("resource: builder job deadline")),
             _ = cancelled(cancel) => Err(io::ErrorKind::Interrupted.into()),
             _ = claim.stop_requested() => { cancel.store(true, Ordering::Release); Err(io::ErrorKind::Interrupted.into()) },
-            _ = &mut audit.failure => { cancel.store(true, Ordering::Release); Err(io::Error::other("audit-log: builder audit failed")) },
         }?;
         stream.set_nonblocking(true)?;
         let end = vm.ender();
@@ -976,11 +917,6 @@ async fn run_job(
                 let _ = reader.await;
                 Err(io::ErrorKind::Interrupted.into())
             },
-            _ = &mut audit.failure => {
-                cancel.store(true, Ordering::Release);
-                let _ = reader.await;
-                Err(io::Error::other("audit-log: builder audit failed"))
-            },
         }
     }.await;
     // The job's own error says more than the VM's; the VM's still fails an
@@ -988,7 +924,7 @@ async fn run_job(
     let stopped = vm.stop().await;
     let received = received.and_then(|received| stopped.map(|()| received))?;
     if phase.egress() && matches!(&received, Received::Oci(_) | Received::Failed(_)) {
-        clean_cache(prepared, cancel, claim, audit).await?;
+        clean_cache(prepared, cancel, claim).await?;
     }
     Ok(received)
 }
@@ -1004,7 +940,6 @@ async fn clean_cache(
     prepared: &Prepared,
     cancel: &Arc<AtomicBool>,
     claim: &mut Claim,
-    audit: &mut proxy::Server,
 ) -> io::Result<()> {
     let cache_disk = prepared.cache_disk.clone();
     let dirty = prepared.dirty.clone();
@@ -1018,7 +953,7 @@ async fn clean_cache(
     });
     // The marker goes only after the VM's stop and the cache's sync, so a
     // failure here leaves a clean cache or its marker; neither needs undoing.
-    watch_worker(cleaning, cancel, claim, Some(&mut audit.failure))
+    watch_worker(cleaning, cancel, claim)
         .await
         .and_then(|()| check_cancel(cancel))
 }
@@ -1033,26 +968,13 @@ async fn watch_worker<T>(
     mut worker: tokio::task::JoinHandle<io::Result<T>>,
     cancel: &AtomicBool,
     claim: &mut Claim,
-    audit: Option<&mut tokio::sync::oneshot::Receiver<()>>,
 ) -> io::Result<T> {
-    let audit_failed = async {
-        if let Some(audit) = audit {
-            let _ = audit.await;
-        } else {
-            std::future::pending::<()>().await;
-        }
-    };
     tokio::select! {
         result = &mut worker => result.map_err(io::Error::other)?,
         _ = claim.stop_requested() => {
             cancel.store(true, Ordering::Release);
             let _ = worker.await;
             Err(io::ErrorKind::Interrupted.into())
-        },
-        _ = audit_failed => {
-            cancel.store(true, Ordering::Release);
-            let _ = worker.await;
-            Err(io::Error::other("audit-log: builder audit failed"))
         },
     }
 }
@@ -1061,12 +983,10 @@ async fn watch_publication(
     mut worker: tokio::task::JoinHandle<io::Result<Option<String>>>,
     cancel: &AtomicBool,
     claim: &mut Claim,
-    audit: &mut tokio::sync::oneshot::Receiver<()>,
 ) -> io::Result<Option<String>> {
     let stopped = tokio::select! {
         result = &mut worker => return result.map_err(io::Error::other)?,
         _ = claim.stop_requested() => io::Error::from(io::ErrorKind::Interrupted),
-        _ = audit => io::Error::other("audit-log: builder audit failed"),
     };
     cancel.store(true, Ordering::Release);
     // A request before the rename prevents publication. If the worker already

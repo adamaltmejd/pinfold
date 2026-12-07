@@ -791,8 +791,8 @@ pub fn complete_root(id: &str, recipe: &str) -> io::Result<Option<(PathBuf, Stri
     }
 }
 
-/// Once the catalog rename succeeds, the build is visible. Later cancellation,
-/// audit failure or directory-sync failure cannot report an unchanged failure.
+/// Once the catalog rename succeeds, the build is visible. Later cancellation
+/// or directory-sync failure cannot report an unchanged failure.
 /// The result holds the directory-sync error, if any.
 fn commit(catalog: &Catalog, cancel: Option<&AtomicBool>) -> io::Result<Option<String>> {
     let directory = store()?;

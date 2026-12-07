@@ -169,7 +169,8 @@ Not protected:
   browser, outside the box proxy; and Rex's own enforcement, which can
   change with a Rex build or a setting changed after the host is added.
 - Image recipes are caller-trusted software. Builds use the separate
-  image-preparation role below.
+  image-preparation role below. A build holds no credential, so its proxy
+  lets any name out; only the address refusals bound it.
 - pinfold trusts the first `op` on the launching user's `PATH`, run with
   that user's environment, as it trusts that environment for `from`. A
   profile or project file can name any 1Password item the user's `op`
@@ -315,7 +316,7 @@ pinfold box events RUN [--limit N] [--after CURSOR]   # one JSON object: a page 
 pinfold disk list [--json]        # managed disks and their recorded origins
 pinfold disk rm NAME|--all [--json] # unattached disks in this state root
 pinfold disk export NAME DEST [--image IMAGE] [--json] # untrusted files into a new directory
-pinfold image build NAME --containerfile PATH --context DIR [--label KEY=VALUE]… [--no-cache] [--allow HOST]… [--json]
+pinfold image build NAME --containerfile PATH --context DIR [--label KEY=VALUE]… [--no-cache] [--json]
 pinfold image rm NAME [--json]
 ```
 
@@ -1388,20 +1389,12 @@ than exiting. Unclean work discards the derivable cache, and
 completed images survive its removal. A failed recipe keeps the cache only
 after clean teardown, sync and VMM reaping.
 
-Daemon and RUN use the production proxy and audit. The initial build hosts are
-`registry-1.docker.io`, `auth.docker.io`, `production.cloudfront.docker.com`,
-`docker-images-prod.s3.dualstack.us-east-1.amazonaws.com`,
-`deb.debian.org`, `github.com`, `api.github.com`,
-`release-assets.githubusercontent.com`, `downloads.claude.ai`,
-`registry.npmjs.org` and `cli.github.com`. `build` and `image build`
-accept repeatable `--allow HOST` exact DNS additions, independently of agent
-policy; a host ending in `.` is refused. `build` also adds the configured `build_allow` hosts (Configuration),
-validated the same way; `image build` reads no configuration. A Containerfile
-grants no network authority; only the caller's flags and configuration do.
-Denials keep the proxy's stable
-reasons. Build records name their audit log on stderr and use normal retained
-run records. Each build's egress log has the same cap; exhausting it is
-an audit failure. No credential value enters argv or a file.
+Daemon and RUN reach the network only through the build's own proxy, the
+Egress proxy's code with no allowlist, routes or log: it lets out any name,
+under every other rule there (ports, SNI, framing, and the refused
+addresses with their stable reasons). Only a build starts it; no box spec
+or configuration selects it. A build writes no run record. No credential
+value enters argv or a file.
 
 On macOS a third role, the formatter, makes the ext4 images Disks
 lists. It runs only pinfold's init and the builder root's `mkfs.ext4`,
@@ -1464,7 +1457,7 @@ one hash of the builder bootstrap and VMM pins and the converter's code.
 Immutable OCI objects and the completed root are published before one atomic
 catalog generation that carries the unique ref and `latest` together. The
 catalog rename commits the build. Before it, failure, truncation, deadline or
-interruption changes neither ref. After it, late stop, audit, durability or
+interruption changes neither ref. After it, late stop, durability or
 cleanup errors do not change the successful outcome; durability and cleanup
 problems are reported. Running-image and build-input leases prevent removal
 through concurrent clean, rm or publication. Starting a prepared image reads
@@ -2260,9 +2253,7 @@ automatic maintenance or notices.
 Layers: environment > the project's file > the selected profile's
 `pinfold.toml` > built-in defaults. Each key takes the highest layer that sets it, lists
 included: a list replaces the ones below it, and `allow = []` allows
-nothing. `pinfold build` builds every image it
-builds, `default`'s included, with the one merged list; `build --profile`
-reads that profile's file only and builds both images with it. An environment variable that is set, even empty, sets its key.
+nothing. An environment variable that is set, even empty, sets its key.
 An override containing non-UTF-8 bytes is refused, naming only its key.
 A `PINFOLD_ENV_` variable whose name is not UTF-8 is refused the same
 way, as `PINFOLD_ENV_*`, naming no part of its name or value; its value
@@ -2297,7 +2288,6 @@ belong in `from`.
 | `profile` | `PINFOLD_PROFILE` | `default` | Profile name |
 | `image` | — | — | Local image reference, independent of the profile; project overrides profile |
 | `allow` | `PINFOLD_ALLOW` | `api.anthropic.com`, `platform.claude.com`, `api.openai.com`, `auth.openai.com`, `chatgpt.com`, `openrouter.ai`, `opencode.ai`, `registry.npmjs.org`, `pi.dev` | Hosts the proxy lets through |
-| `build_allow` | — | `[]` | Exact hosts `pinfold build` adds to its build hosts (Image preparation); not box policy |
 | `routes` | `PINFOLD_ROUTES` | `{}` | Proxy routes: `name = "host:port"` for a host service, an injecting route `name = { to = "https://…", headers = { Authorization = { from = "VAR", prefix = "Bearer " } } }`, or a login route such as `name = { login = "pi", provider = "openrouter", from = "OPENROUTER_API_KEY" }` (`pi`, `claude`, `github` or `codex`; see Egress proxy) |
 | `mounts` | — | — | The project mount, then folders (above); project file only |
 | `cpus` | `PINFOLD_CPUS` | 4 | |
@@ -2334,8 +2324,7 @@ and `mount`, containing `kind`, canonical `host` and `guest`, the guest project 
 `project.folders` lists each folder as `{host, guest, kind}`,
 `host` as configured with `~/` expanded, `kind` `readonly` or `share`.
 `project.disks.home` names the persistent home disk. `project.disks.project`
-names the project disk for a disk project and is null for a share. `build_allow`
-lists the configured build hosts. `home_disk_size`
+names the project disk for a disk project and is null for a share. `home_disk_size`
 and `project_disk_size` give the size a new disk is created at, the default
 when unset; `project_disk_size` is null for a share. `config` is the
 project’s configuration file. `profile_path` is the selected profile's
@@ -2353,7 +2342,7 @@ the project recipe's path, or `profile` for a profile recipe.
 pinfold -- CMD [args…]           start or join a project session
 pinfold start                   keep this project's box
 pinfold stop [NAME]             stop its observed box, or the named project's
-pinfold build [--profile NAME] [--no-cache] [--allow HOST]…   build this project's image, or a profile's; prints the ref
+pinfold build [--profile NAME] [--no-cache]   build this project's image, or a profile's; prints the ref
 pinfold profile [list]           list profiles: editable directory or built in
 pinfold profile new NAME [--from PROFILE]   copy a profile to edit as files
 pinfold disk list|rm|export … [--json]   list, remove or export managed disks (Disks)
@@ -2439,7 +2428,7 @@ cut rows.
 | 26 | **Credentials stay on the host.** pinfold adds a route's credential at the proxy, on every request to a routed host, followed URLs included, and never puts it in the box; an upstream that returns it can still hand it back (threat model). A `from` variable's, 1Password reference's or `PINFOLD_ENV_` value reaches the box's environment, never host argv, the runtime's records or a file pinfold writes. | One box with an injecting route and Claude, GitHub and Pi login routes at host fixtures, plus a `from` variable, a 1Password reference (a stand-in `op`) and a `PINFOLD_ENV_` value. A launch whose reference the stand-in refuses exits 125 with none of `op`'s output. The guest sends its own credential fields, in other letter cases and under a `Connection` nomination, through each route, a followed `upload_url` included: each fixture receives only the host's credential, and a credential query gets 403 `login credential query` with no upstream request. No route credential, plain, hex or as the GitHub Basic value, is in the box's environment, any file it can read, its home disk or the egress log. On the host no secret, plain, hex or as that Basic value, is in any file under the state, config or cache roots or in any process argv; the one exemption is the `from`, reference and `PINFOLD_ENV_` values on the home disk and the box's `/tmp` scratch image, which box work writes. A configuration literal is in its own file and no other. Control: the same request without the query succeeds; the `from`, reference and `PINFOLD_ENV_` values arrive in the box's environment; the box search finds a canary on the home disk and `ps` one in the session's argv; the session differing only in the refused reference starts; Claude and Pi each complete a fixture exchange through their generated configuration. |
 | 38 | **Every egress decision is recorded, or the box stops.** Each run has its own egress log and launch record. The launch record is the policy applied at start. | The live egress log is padded to one byte below its 128 MiB cap. The next route request stops the owner with `audit-log` and exit 1, and the log's length is unchanged. Control: in a second run of the same name under another allowlist and memory, an allowed and a refused request each appear once in that run's log, and the first run's log still holds only its own and its launch record is unchanged. Each run's launch record names the allowlist, routes, cpus and memory it applied, and env names without values. |
 | 43 | **The VMM reaches only its own box.** Linux only: macOS has no pinfold jail. Each VMM runs as the user in its own jail and sees only its own box's files. | Two boxes up, one with a detached owner. Each VMM process is the user's, with `CapBnd` 0, in user, mount, PID, network, IPC and UTS namespaces of its own. Through `/proc/PID/root` it sees its own disk and not the other box's; no directory from the home is mounted in it but its own vsock socket directory; its jail holds no socket but those in its own vsock socket directory, so no project session or shutdown control socket; every descriptor it holds is in its jail, `/dev/null` or an anonymous kernel object. Control: its own disk is visible. |
-| 44 | **Image work stays in its own VM.** A build's RUN steps have no network but the production proxy, which lets out only allowed hosts and audits each decision. | In one build, a RUN step's direct connection to a public address, bypassing the proxy, fails; through the proxy `api.github.com` answers while `example.com` gets a 403, with the denial in the build's egress log. Control: the same build with `--allow example.com` reaches it. |
+| 44 | **Image work stays in its own VM.** A build's RUN steps have no network but the build's proxy, which refuses the Egress proxy's refused addresses. | In one build, a RUN step's direct connection to a public address, bypassing the proxy, fails; through the proxy `localhost` gets a 403 whose `Proxy-Status` `details`, seen by the RUN step, is `loopback`. Control: in the same RUN step, `example.com` answers through the proxy, and the host reaches the address the direct connection tried. |
 | 45 | **Disk export writes only a new destination.** Export copies a stopped disk's files into a new directory, never over an existing one, and follows no box-planted link. | A stopped disk holding a symlink to a host path and an executable file is exported. The link is copied as a link and its target is untouched; the file stays executable. Export to an existing destination, a dangling symlink, is refused `destination-exists` and leaves the link unchanged. Control: export into a new destination succeeds. |
 | 47 | **A project's sessions share one box.** All of a project's sessions use one box under its startup configuration. One session ending does not end another, and a client with different configuration is refused. Only the launch that starts the box runs `op`. | Two simultaneous first launches, each with a stand-in `op` first on PATH that gives the reference's value, share one owner and generation, and that stand-in is asked once; the box has its value. Killing one client ends its command group while the other keeps working, and SIGKILL of a fetch's Git alone ends the box command it hung, even one that ignores TERM. A client whose `from` variable holds another value is refused `config-changed` naming `env.values`, and one whose 1Password reference differs naming `env.names`. Every later client of the project (the same-value join, the two refused ones, and the exit-code and executable-lookup runs) has instead a stand-in `op` that refuses every read first on PATH, and none asks it. After the configuration file's allowlist changes mid-run, the started allowlist still decides. Commands get literal argv, empty arguments and `--help` included; exits 0, 23, 126 and 127 pass through, and a setup failure exits 125. Control: the same `from` value joins. |
 | 48 | **A share reaches only its folder by path, a read-only folder is read-only, and a project holding a protected path is refused.** Through a share the box reaches no host path outside its declared directory; a hard link inside the share to an outside file is not covered (threat model). A project's read-only folder is readable in the box and not writable through it. On macOS no mount or disk lies below a mount's destination. A project holding a protected path, or with a read-only folder overlapping one, is refused. On Linux, which has no shares, the refusal runs for a disk project. | With the project's configuration directory symlinked into the checkout, `-- CMD` and `config edit` are refused `host-path-in-project` and create no state. Separately, with only the selected profile's directory symlinked in, and on macOS with only the supplied init's own directory under `artifacts/init` symlinked into a project with no configuration, the same two commands are refused the same way. A project whose read-only folder is a real directory inside the state root is refused `host-path-in-project` by `-- CMD` at the box start, with the state tree unchanged; with that folder replaced by a host fixture folder at a fresh guest path, the box reads the fixture's unique file there, a write of bytes to it fails `EROFS` and the host file is unchanged. In a running share, the box follows an outward symlink and cannot read an unmounted host fixture. On macOS a `box up` whose read-only mount's destination lies below another read-only mount's is refused `spec`. Control: with each symlink removed the same project runs, and the same `box up` with the two mounts side by side starts. |
