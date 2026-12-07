@@ -515,8 +515,9 @@ The box spec `up` reads from stdin:
   "op://VAULT/ITEM/FIELD" }` reads it from 1Password (below). A `from`
   name, here, in an injecting header or in a login route, that is empty
   or holds `=` or NUL is never read and is refused as `spec`, naming only
-  its key. A `from` value never reaches argv, the VMM's environment, the
-  runtime's records or a file pinfold writes. A literal `HOME` is also
+  its key. pinfold passes no guest environment value to the VMM as
+  environment. A `from` value never reaches argv, the runtime's records or
+  a file pinfold writes. A literal `HOME` is also
   the path that places generated mounts (login routes, below), so it appears in
   their mount arguments and the launch record, and a refusal of such a mount may name it;
   multiline values remain intact. The host tools pinfold runs are found on the
@@ -805,7 +806,8 @@ Builder, converter and formatter VMs carry none.
   (`kern.memorystatus_vm_pressure_level`), from the MemAvailable, balloon
   size and memory PSI that PID 1 streams each second over the box's vsock
   (Transport). It deflates fully once host pressure has stayed normal for
-  30 s, or when the guest's memory PSI shows pressure. The box's footprint
+  30 s, or when the guest's memory PSI shows pressure. Page cache alone
+  triggers no shrink until the first full deflate. The box's footprint
   may stay above the guest's use.
 
 ### Time
@@ -948,7 +950,8 @@ a host kernel bug.
   (Process interface); a later one may instead be `exited` after `ready`.
 - **Both:** an end classified before a successful unmount reply is the
   run's `down` reason and terminal record even during a requested stop;
-  only an audit failure takes precedence, one during teardown included. The host listens for init's
+  only an audit failure takes precedence, in the client's notification too
+  and one during teardown included. The host listens for init's
   boot connection only until the box is ready, and closes that listener then. No other host port has a
   listener once the box is ready, so a guest connection to CID 2 on any
   other port is reset. pinfold's guest
@@ -1447,7 +1450,7 @@ daemon.
 
 `profile/<name>/Containerfile` is each built-in's recipe. A recipe not built
 on `default` controls its own agent installation and must retain the resolver
-stage (Images).
+stage (Images). A missing required asset fails installation.
 
 ## Pinned artifacts
 
@@ -1546,8 +1549,9 @@ with or without a TTY.
 - Built-ins package pi, Claude and Codex on PATH and seed missing-only home
   defaults and instructions (`.pi/agent/APPEND_SYSTEM.md`,
   `.claude/CLAUDE.md`, `.codex/AGENTS.md`); instructions are guidance and
-  enforce nothing. Route-generated system files contain authentication
-  configuration only.
+  enforce nothing. Each also seeds `~/.claude.json` with Claude's
+  onboarding done and `/work` trusted. Route-generated system files contain
+  authentication configuration only.
 
 ## Disks
 
@@ -1590,7 +1594,7 @@ in the generation's state directory.
   measurement continue.
   A preparation error, the macOS formatter's included, is cleaned up as a
   failed `up` is (Process interface). Preparation stderr retains only its
-  latest 64 KiB in memory.
+  latest 64 KiB in memory and is escaped when reported.
 - **Clean:** a writable attachment records the disk unclean. A stop
   pinfold requests of a running box (step 7) records each disk clean once
   init's unmount reply reports success, not failure, and the VM's exit is

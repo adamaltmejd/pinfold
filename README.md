@@ -362,8 +362,8 @@ maintenance now and removes the unused build cache, images of profiles whose
 directory is gone and images of projects with no state. `--dry-run` previews.
 `--idle AGE` (such as `30d`) also removes the current project's state and
 disks if idle with no live box; `--all-projects` widens it to every such
-project. A project whose checkout moved or was deleted keeps its state until
-`--idle AGE --all-projects` or `disk rm`.
+project. A project whose checkout moved or was deleted keeps its state and
+disks; `--idle AGE --all-projects` removes both, `disk rm` the disks.
 
 ## Configuration
 
