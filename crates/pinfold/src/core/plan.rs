@@ -518,7 +518,7 @@ impl Login {
                 vec![host(name, origin, "")]
             }
             _ => match self.to {
-                // A test-fixture convention: one origin serves all three.
+                // A `to` origin serves all three (Egress proxy).
                 Some(_) => vec![
                     host("github.com", origin, ""),
                     host("api.github.com", origin, "/api/v3"),
@@ -708,25 +708,6 @@ impl Values {
             failed: BTreeMap::new(),
             op_read: true,
         }
-    }
-
-    /// The entries of `sources` alone, failed reads included.
-    pub(crate) fn only(&self, sources: impl Iterator<Item = Source>) -> Values {
-        let mut only = Values {
-            op_read: self.op_read,
-            ..Values::default()
-        };
-        for source in sources {
-            if let Source::Op(reference) = &source
-                && let Some(cause) = self.failed.get(reference)
-            {
-                only.failed.insert(reference.clone(), cause.clone());
-            }
-            if let Some(value) = self.values.get(&source) {
-                only.values.insert(source, value.clone());
-            }
-        }
-        only
     }
 
     /// The `op` values, by reference.
@@ -1470,8 +1451,7 @@ pub fn check_reserved_labels(labels: &BTreeMap<String, String>) -> Result<(), St
     }
 }
 
-/// A POSIX environment name: `[A-Za-z_][A-Za-z0-9_]*`. Anything else
-/// would leak or fail unpredictably in a runtime CLI's `--env`.
+/// A POSIX environment name: `[A-Za-z_][A-Za-z0-9_]*`.
 fn valid_env_name(name: &str) -> bool {
     name.bytes()
         .next()
