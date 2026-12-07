@@ -186,12 +186,9 @@ enum Ran {
 /// `/bin/sh` in `$HOME` with stdin empty and its output on stderr. The
 /// box's end or a signal stops it.
 async fn run_script(box_: &mut Box, name: &str, script: &Script, signals: &mut Signals) -> Ran {
-    let (reader, mut writer) = {
-        let _guard = crate::core::process::fork_guard();
-        match io::pipe() {
-            Ok(pipe) => pipe,
-            Err(error) => return Ran::Exited(Err(error)),
-        }
+    let (reader, mut writer) = match crate::core::process::pipe() {
+        Ok(pipe) => pipe,
+        Err(error) => return Ran::Exited(Err(error)),
     };
     let bytes = script.bytes.clone();
     // A command that ends early closes the pipe, which ends this write.
