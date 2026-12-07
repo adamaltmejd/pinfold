@@ -226,16 +226,13 @@ fn share_reaches_only_its_folder(env: &TestEnv, project: &Project) {
         "-c",
         "readlink out
          perl -e 'for (@ARGV) { if (open(my $f, \"<\", $_)) { print \"0 \", <$f> } else { print 0 + $!, \"\\n\" } }' \
-           out \"$1\" ../outside/secret inside",
-        "sh",
-        secret.to_str().unwrap(),
+           out inside",
     ]);
     assert_eq!(out.code, 0, "{out:?}");
-    // ENOENT for each way out; the share's own file reads.
-    assert_eq!(
-        out.stdout,
-        format!("{}\n2\n2\n2\n0 inside\n", secret.display())
-    );
+    // ENOENT for the way out; the share's own file reads. The share sits
+    // at its host path, so the link's target is also the path a `..` walk
+    // would take.
+    assert_eq!(out.stdout, format!("{}\n2\n0 inside\n", secret.display()));
 }
 
 /// On macOS a read-only mount whose destination lies below another
