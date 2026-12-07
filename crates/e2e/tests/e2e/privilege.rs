@@ -131,8 +131,8 @@ fn nothing_can_gain_privileges() {
         assert_eq!(init["NoNewPrivs"], "1", "PID 1: {init:?}");
         let service = probe("getppid()");
         assert_eq!(service["PPid"], "1", "the exec service: {service:?}");
-        // Its uid and other sets pass unchanged to the grandchild above.
-        for set in ["CapPrm", "CapEff"] {
+        assert_eq!(service["Uid"], ids, "the exec service: {service:?}");
+        for set in ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"] {
             assert_eq!(
                 service[set], NO_CAPABILITIES,
                 "the exec service: {service:?}"
