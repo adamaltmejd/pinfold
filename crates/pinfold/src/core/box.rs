@@ -10,7 +10,9 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 
 use crate::core::clean;
 use crate::core::disk::Seeding;
-use crate::core::plan::{Disk, Env, Login, Mount, MountKind, Plan, Route, Values, valid_name};
+use crate::core::plan::{
+    Disk, Env, Login, Mount, MountKind, Plan, Route, Values, guest_path, valid_name,
+};
 use crate::core::profile::{Profile, Seed};
 use crate::core::runs::{self, Terminal};
 use crate::core::runtime::{self, BoxInfo, Child, Prepared, Stopped};
@@ -1014,7 +1016,7 @@ fn validate_generated(plan: &Plan, extra: &[&Path]) -> Result<(), String> {
             .map(|mount| &mount.guest)
             .chain(plan.disks.iter().map(|disk| &disk.guest));
         for guest in guests {
-            let guest = crate::core::plan::guest_path(guest);
+            let guest = guest_path(guest);
             if bundle.starts_with(&guest) {
                 return Err(format!(
                     "guest path {} would hide the box's CA bundle {}",
@@ -1025,9 +1027,9 @@ fn validate_generated(plan: &Plan, extra: &[&Path]) -> Result<(), String> {
         }
     }
     for destination in extra {
-        let destination = crate::core::plan::guest_path(destination);
+        let destination = guest_path(destination);
         for mount in &plan.mounts {
-            let guest = crate::core::plan::guest_path(&mount.guest);
+            let guest = guest_path(&mount.guest);
             if guest.starts_with(&destination) || destination.starts_with(&guest) {
                 return Err(format!(
                     "mount {} conflicts with generated directory {}",
@@ -1037,7 +1039,7 @@ fn validate_generated(plan: &Plan, extra: &[&Path]) -> Result<(), String> {
             }
         }
         for disk in &plan.disks {
-            let guest = crate::core::plan::guest_path(&disk.guest);
+            let guest = guest_path(&disk.guest);
             if guest.starts_with(&destination) {
                 return Err(format!(
                     "disk {} conflicts with generated directory {}",
@@ -1053,7 +1055,7 @@ fn validate_generated(plan: &Plan, extra: &[&Path]) -> Result<(), String> {
             ));
         }
         if extra.iter().any(|other| {
-            let other = crate::core::plan::guest_path(other);
+            let other = guest_path(other);
             other != destination
                 && (other.starts_with(&destination) || destination.starts_with(other))
         }) {
@@ -1068,7 +1070,7 @@ fn generated_directories(plan: &Plan, destinations: &[PathBuf]) -> Vec<disk::Dir
         .iter()
         .filter_map(|destination| {
             disk_under(plan, destination).map(|(disk, relative)| disk::Directory {
-                disk: crate::core::plan::guest_path(&disk.guest),
+                disk: guest_path(&disk.guest),
                 relative,
             })
         })
@@ -1080,14 +1082,10 @@ fn disk_under<'a>(plan: &'a Plan, path: &Path) -> Option<(&'a Disk, PathBuf)> {
     plan.disks
         .iter()
         .filter_map(|disk| {
-            let guest = crate::core::plan::guest_path(&disk.guest);
+            let guest = guest_path(&disk.guest);
             Some((disk, path.strip_prefix(&guest).ok()?.to_path_buf()))
         })
-        .max_by_key(|(disk, _)| {
-            crate::core::plan::guest_path(&disk.guest)
-                .components()
-                .count()
-        })
+        .max_by_key(|(disk, _)| guest_path(&disk.guest).components().count())
 }
 
 /// Render route names and provider metadata, never resolved credentials.
@@ -1239,9 +1237,9 @@ fn home_disk(plan: &Plan, seeds: Vec<Seed>) -> io::Result<Seeding> {
     }
     // A mount between the disk and HOME holds HOME; a seed below a share
     // would land in the host's directory.
-    let disk_guest = crate::core::plan::guest_path(&disk.guest);
+    let disk_guest = guest_path(&disk.guest);
     if let Some(mount) = plan.mounts.iter().find(|mount| {
-        let guest = crate::core::plan::guest_path(&mount.guest);
+        let guest = guest_path(&mount.guest);
         (home.starts_with(&guest) && guest.starts_with(&disk_guest))
             || (mount.kind == MountKind::Share
                 && seeds
@@ -1254,7 +1252,7 @@ fn home_disk(plan: &Plan, seeds: Vec<Seed>) -> io::Result<Seeding> {
         )));
     }
     Ok(Seeding {
-        guest: crate::core::plan::guest_path(&disk.guest),
+        guest: guest_path(&disk.guest),
         relative: relative.to_path_buf(),
         seeds,
     })
