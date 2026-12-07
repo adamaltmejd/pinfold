@@ -34,11 +34,11 @@ identity. Two projects can share one.
 of the canonical root. One project has one id.
 
 **Profile**: data that shapes a box: an optional image recipe, an
-optional agent recipe, seeds, read-only shared files, and config
-defaults.
+optional agent recipe, seeds, read-only shared files, an optional home
+script, and config defaults.
 
 **Project home**: a project's `$HOME`, a disk. It belongs to the project
-from its first start.
+from its first start or home step.
 
 **Disk**: a named ext4 image pinfold keeps for boxes. It outlives the
 boxes that attach it; the host never mounts or reads it.
@@ -58,11 +58,11 @@ Deleting it there reseeds it at the next start.
 |---|---|---|
 | core | runtimes, box lifecycle, transport, proxy, images, profiles, pinned artifacts, maintenance | programmatic callers, pi layer |
 | pi | project commands, per-project state, disks and config, herdr | the `pinfold` CLI |
-| profiles | box defaults, optional image and agent recipes, the agents' home seeds | applied as data |
+| profiles | box defaults, optional image and agent recipes, the agents' home seeds, an optional home script | applied as data; the script runs in a box |
 
 Core knows nothing of pi. It owns branch crossing (Disks).
 Core reads nothing from a profile's `pinfold.toml`; the pi layer reads
-it when it writes a box spec. Profiles hold no code except pi packages.
+it when it writes a box spec. Profiles hold no code except pi packages and `home.sh`.
 
 ## Threat model
 
@@ -1268,8 +1268,8 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
 - When starting a new box with interactive I/O (Configuration),
   `pinfold -- CMD`, and `pinfold start` right after its first-run setup,
   offer to build a missing managed image. Confirmation
-  runs the selected recipe once and retries admission with the original
-  argv. Declining exits 125. A failed build exits without running CMD. A missing explicit image names
+  runs the selected recipe once, with no home step (pi layer), and
+  retries admission with the original argv. Declining exits 125. A failed build exits without running CMD. A missing explicit image names
   the image and requires local preparation. Without interactive I/O a missing
   managed image refuses and names the build command.
   `pinfold build` builds the selected recipe and its agent image, and
@@ -1277,7 +1277,7 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   `image-no-recipe`.
   `pinfold build --profile NAME` explicitly builds that profile's image
   (Profiles) and its agent image, or refuses as `image-no-recipe` when neither it nor
-  `base` has a Containerfile.
+  `base` has a Containerfile. It runs no home step and refuses `--home`.
 - A profile or project build gets an empty context: the Containerfile
   alone. Files come in by `ADD --checksum` or from the profile image.
   Recipe steps use the layer cache. Managed `build --no-cache` forces
@@ -1312,7 +1312,8 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   either tag.
   It carries the
   caller's `--label`s, none of which may start with `dev.pinfold.`.
-- A build never touches project homes.
+- An image build never touches project homes; `pinfold build`'s home
+  step does (pi layer).
 - Profile, project and agent images record their recipe's SHA-256 as
   `dev.pinfold.containerfile-sha256`: that of the Containerfile the build
   runs, the recipe's with the steps pinfold appends, or for a profile
@@ -1524,6 +1525,7 @@ its first block device.
   home/           seeds for $HOME
   share/          built into its image at /opt/pinfold/profile
   agents/         optional agent recipe, agents/Containerfile (Agent stage)
+  home.sh         optional home script (pi layer, Home step)
 ```
 
 - `base` and `default` are built into the binary from `profile/`.
@@ -1537,8 +1539,8 @@ its first block device.
   `pi.dev`. A project that names no profile gets
   `default`. A user profile with the same name replaces the whole
   built-in; a user `base` is also what every other profile builds on.
-- A profile is complete: its `pinfold.toml`, `home/`, `share/` and
-  `agents/` are its own, and nothing of `base`'s or another profile's
+- A profile is complete: its `pinfold.toml`, `home/`, `share/`,
+  `agents/` and `home.sh` are its own, and nothing of `base`'s or another profile's
   applies with them, except `base`'s image for a profile without a
   Containerfile (below).
 - Every profile but `base` builds on `base`. Its Containerfile
@@ -1555,7 +1557,7 @@ its first block device.
   `agents/Containerfile` and no Containerfile. A spec's own `image`
   carries no profile share.
 - `pinfold profile new` writes a copy of `default`, its
-  `agents/Containerfile` included, or of the profile named by `--from`.
+  `agents/Containerfile` and any `home.sh` included, or of the profile named by `--from`.
 - `pinfold profile` (or `profile list`) lists every profile and, in a
   configured project, marks the selected one.
 - A profile with no recipe, when `base` has none either, needs an
@@ -1900,6 +1902,28 @@ ownership until it exits.
   `pin-<id>-home` disk at `/home/pinfold`, `<id>` its project id (Terms).
   A disk project also has its project disk (Terms), `pin-<id>-project`. Agent
   settings, sessions and caches sit at their default paths in the home disk.
+- **Home step:** the selected profile's `home.sh` and the project's
+  (Configuration) install into the home disk. Only `pinfold build` of a
+  project runs them, after its images, whose ref it has printed; starts
+  never do. With neither script, nothing runs and no box starts.
+  Otherwise the step runs when `--home` is given or the SHA-256 over
+  both scripts, in order, an absent one distinct from an empty one,
+  differs from the one recorded in the project's state after the last
+  successful step on this home disk. A home disk pinfold creates later
+  has no record. A changed image alone does not run it. The step holds
+  launch ownership, as crossing's transient box does, so no project box
+  starts during it. If the project box is running, the step is skipped:
+  stderr gets one `home-skipped` line naming `pinfold stop` and a new
+  build, and `build` exits 0, or 1 under `--home`. Otherwise a transient
+  box starts on the new agent image: the project box less its project
+  mount, folders, routes and configured `env`, so its egress is the
+  project's allowlist alone. It copies missing seeds as a start does. In
+  it each script, the profile's first, runs under `/bin/sh` as the box
+  user in `$HOME`, stdin empty, its output on `build`'s stderr. A script
+  that exits non-zero ends the step: stderr gets one `home-failed` line
+  naming the script and its status, `build` exits 1, and nothing is
+  recorded. pinfold does not know what the scripts do; they must be safe
+  to rerun.
 - **Project mount:** a share appears at the canonical host project path,
   exposes host files directly and creates no project disk or `/work`. A project
   disk is created empty and is reused across owners. Other repositories in
@@ -2146,7 +2170,8 @@ BRANCH`.
 A project's configuration is
 `~/.config/pinfold/projects/<id>/pinfold.toml` under the XDG rules, where
 `<id>` is the project's state id (pi layer, State). The project's image
-recipe, when it has one, is `Containerfile` beside it. Nothing in the
+recipe, when it has one, is `Containerfile` beside it, and its home
+script `home.sh` (pi layer, Home step). Nothing in the
 project folder configures pinfold. Setup I/O is interactive when stdin,
 stdout and stderr are terminals and stdin's is already in canonical mode;
 pinfold never changes its mode for a prompt. When the file is missing and
@@ -2206,8 +2231,8 @@ A destination at, inside or containing
 the project's guest root, for a project disk `/work`, `/home/pinfold` or another folder's refuses
 as `spec` at a start. Other mount shapes refuse as `spec`. A change applies at the next
 box start; a different folder list refuses a joining client as
-`config-changed` (`mounts`). `build` and the Git remote attach no
-folders; a malformed `mounts` list still refuses as `spec`.
+`config-changed` (`mounts`). `build`, its home step included, and the
+Git remote attach no folders; a malformed `mounts` list still refuses as `spec`.
 
 A project is refused as `host-path-in-project` when any of the protected
 paths listed below resolves inside it, or when a folder of it
@@ -2218,9 +2243,9 @@ checkout. A folder is checked at each box start, before a
 box or disk is created.
 
 Protected paths are pinfold's configuration, state or cache root, the
-project's configuration directory, file or Containerfile, the directory of
+project's configuration directory, file, Containerfile or `home.sh`, the directory of
 the selected profile and of `base`, their `pinfold.toml`,
-`Containerfile`, `home`, `share`, `agents` or `agents/Containerfile`,
+`Containerfile`, `home`, `share`, `agents`, `agents/Containerfile` or `home.sh`,
 `artifacts/`, on macOS `artifacts/init` and the supplied init's own
 directory below it, and the lock
 directory. Resolution follows symlinked ancestors
@@ -2320,7 +2345,7 @@ the project recipe's path, or `profile` for a profile recipe.
 pinfold -- CMD [args…]           start or join a project session
 pinfold start                   keep this project's box
 pinfold stop [NAME]             stop its observed box, or the named project's
-pinfold build [--profile NAME] [--no-cache]   build this project's image, or a profile's; prints the ref
+pinfold build [--profile NAME] [--no-cache] [--home]   build this project's image and run its home step, or build a profile's image; prints the ref
 pinfold profile [list]           list profiles: editable directory or built in
 pinfold profile new NAME [--from PROFILE]   copy a profile to edit as files
 pinfold disk list|rm|export … [--json]   list, remove or export managed disks (Disks)

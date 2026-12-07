@@ -300,6 +300,14 @@ it; a `base` of your own is what every profile builds on.
 Keep Pi settings, extensions and skills in their native files under
 `home/` and `share/`. Shared files are read-only in the image.
 
+To install user-level tools into the project home, put a `home.sh` in
+the profile, or beside the project's Containerfile, or both. `pinfold
+build` runs them after the image build, the profile's first, in a short
+box on the new image with the project's allowlist and no routes. It runs
+them again only when a script changes, or with `pinfold build --home`. A
+running project box skips the step: stop it and build again. Write the
+scripts to be safe to rerun. Starts never run them.
+
 ## From another agent
 
 A coding agent on the host can delegate to pi in a box:
