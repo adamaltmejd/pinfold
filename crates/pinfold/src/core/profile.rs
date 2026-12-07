@@ -133,20 +133,17 @@ impl Profile {
     pub fn load(name: &str) -> io::Result<Profile> {
         let mut profile = Self::link(name)?;
         // Only an image of its own carries share files or agents.
-        if profile.containerfile.is_none() {
-            let refused = if !profile.share.is_empty() {
-                Some("share/ files")
-            } else if profile.agents.is_some() {
-                Some("agents/Containerfile")
-            } else {
-                None
+        if profile.containerfile.is_none()
+            && (!profile.share.is_empty() || profile.agents.is_some())
+        {
+            let what = match profile.share.is_empty() {
+                true => "agents/Containerfile",
+                false => "share/ files",
             };
-            if let Some(what) = refused {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("profile {name:?} has {what} but no Containerfile"),
-                ));
-            }
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("profile {name:?} has {what} but no Containerfile"),
+            ));
         }
         if name == "base" {
             return Ok(profile);
