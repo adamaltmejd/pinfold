@@ -13,7 +13,7 @@ use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, openat};
 use nix::sys::stat::{Mode, fchmod, fstatat, mkdirat};
 use nix::unistd::symlinkat;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 use super::r#box::{Box, Shutdown, Signals, UpError};
 use super::plan::{Disk, Plan};
@@ -327,21 +327,10 @@ async fn receive(
                     | OFlag::O_CLOEXEC;
                 let file = File::from(openat(&parent, name.as_c_str(), flags, mode)?);
                 fchmod(&file, mode)?;
-                *active_file = Some(tokio::fs::File::from_std(file));
-                let mut remaining = size;
-                let mut buffer = [0; 16384];
-                while remaining > 0 {
-                    let length = remaining.min(buffer.len() as u64) as usize;
-                    input.read_exact(&mut buffer[..length]).await?;
-                    active_file
-                        .as_mut()
-                        .expect("active export file")
-                        .write_all(&buffer[..length])
-                        .await?;
-                    remaining -= length as u64;
+                let file = active_file.insert(tokio::fs::File::from_std(file));
+                if tokio::io::copy(&mut (&mut *input).take(size), file).await? != size {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
                 }
-                let file = active_file.as_mut().expect("active export file");
-                file.flush().await?;
                 file.sync_all().await?;
                 drop(
                     active_file

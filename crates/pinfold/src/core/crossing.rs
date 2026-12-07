@@ -902,12 +902,9 @@ impl Receiver {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<Refs, CrossingError> {
+    fn finish(self) -> Result<Refs, CrossingError> {
         if self.listing {
             return Err(malformed_listing());
-        }
-        if let Some(file) = self.file.as_mut() {
-            file.flush()?;
         }
         Ok(self.listed)
     }
