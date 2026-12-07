@@ -546,7 +546,7 @@ The box spec `up` reads from stdin:
 - A label key starting with `dev.pinfold.` is refused as `spec`, naming
   it: the namespace is pinfold's. So is a disk `name` starting with
   `pin-`: only a project creates such a disk (pi layer).
-- `profile` applies the profile's `home/` (see Profiles), and its image
+- `profile` applies the profile's `home/` (see Profiles), and its agent image
   (or `default`'s, when it has no recipe) if `image` is absent; egress, env and resources come only
   from the spec.
 - `PINFOLD_ALLOW` defaults to every host the box can reach by name,
@@ -1332,7 +1332,7 @@ build of its own: its own job, deadline and publication. It is the last
 build of every managed build, so an agent update rebuilds only its image.
 Its recipe is the built-in one, from `agents/Containerfile`, or the user's
 `~/.config/pinfold/agents/Containerfile`, which replaces the built-in
-whole. No profile or project recipe installs agents.
+whole. The built-in profile recipes install no agents.
 
 The agent build gets an empty context, the recipe alone, and two build
 arguments: `PINFOLD_BASE`, the unique ref of the image beneath, which the
@@ -2213,7 +2213,8 @@ box or disk is created.
 Protected paths are pinfold's configuration, state or cache root, the
 project's configuration directory, file or Containerfile, the directory of
 the selected profile and of `default`, their `pinfold.toml`,
-`Containerfile`, `home` or `share`,
+`Containerfile`, `home` or `share`, the agent recipe's directory and
+`Containerfile` (Agent stage),
 `artifacts/`, on macOS `artifacts/init` and the supplied init's own
 directory below it, and the lock
 directory. Resolution follows symlinked ancestors
