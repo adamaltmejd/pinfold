@@ -700,6 +700,13 @@ pub struct Values {
     op_read: bool,
 }
 
+/// Each distinct source `plan` names that validation admits.
+fn distinct_sources(plan: &Plan) -> BTreeSet<Source> {
+    plan.sources()
+        .filter_map(|(_, _, source)| source.ok())
+        .collect()
+}
+
 impl Values {
     /// A table of values another process read and sent.
     pub(crate) fn received(values: BTreeMap<Source, OsString>) -> Values {
@@ -723,17 +730,12 @@ impl Values {
     /// Each variable `plan` names, from this process's environment. A name
     /// validation refuses is never read; nor is any `op` reference.
     pub fn read(plan: &Plan) -> Values {
-        let variables: BTreeSet<String> = plan
-            .sources()
-            .filter_map(|(_, _, source)| match source {
-                Ok(Source::From(variable)) => Some(variable),
-                _ => None,
-            })
-            .collect();
         let mut values = Values::default();
-        for variable in variables {
-            if let Some(value) = std::env::var_os(&variable) {
-                values.values.insert(Source::From(variable), value);
+        for source in distinct_sources(plan) {
+            if let Source::From(variable) = &source
+                && let Some(value) = std::env::var_os(variable)
+            {
+                values.values.insert(source, value);
             }
         }
         values
@@ -742,15 +744,11 @@ impl Values {
     /// Read each distinct `op` reference `plan` names, once, with the `op`
     /// on PATH. Only the process that starts a box calls this.
     pub fn read_op(&mut self, plan: &Plan) {
-        let references: BTreeSet<String> = plan
-            .sources()
-            .filter_map(|(_, _, source)| match source {
-                Ok(Source::Op(reference)) => Some(reference),
-                _ => None,
-            })
-            .collect();
         self.op_read = true;
-        for reference in references {
+        for source in distinct_sources(plan) {
+            let Source::Op(reference) = source else {
+                continue;
+            };
             match login::op_read(&reference) {
                 Ok(value) => {
                     self.values.insert(Source::Op(reference), value.into());
