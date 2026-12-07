@@ -11,7 +11,7 @@ use std::time::Duration;
 use crate::config::Config;
 use crate::core::artifacts;
 use crate::core::r#box::{Box, Refusal, RefusalReason, Shutdown, Signals, UpError};
-use crate::core::image::{self, Build, Context, ImageError, ImageRequest};
+use crate::core::image::{self, Build, Context, ImageError, ImageRequest, Source};
 use crate::core::plan::{Plan, Route};
 use crate::core::profile::{self, Profile};
 use crate::core::runtime::{self, BoxInfo};
@@ -1482,11 +1482,13 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
     let mut configuration = None;
     match &project {
         Ok((root, config)) => {
-            let reference =
-                crate::pi::launch::resolve_image(config, &crate::pi::state::project_id(root));
+            let project = crate::pi::state::project_id(root);
+            let reference = crate::pi::launch::resolve_image(config, &project);
             let resolved = image::resolve_image(&reference);
             let found = match &resolved {
-                Ok(found) => crate::pi::launch::outdated_images(config, &reference, found.as_ref()),
+                Ok(found) => {
+                    crate::pi::launch::outdated_images(config, &project, &reference, found.as_ref())
+                }
                 Err(error) => Err(io::Error::other(error.to_string())),
             };
             match found {
@@ -2006,15 +2008,80 @@ pub fn build(args: &[String]) -> io::Result<i32> {
             (config.profile, project)
         }
     };
+    let project_selected = project.is_some();
     if project.is_none() && profile.recipe().is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "image-no-recipe: profile has no Containerfile; there is nothing to build",
         ));
     }
-    let build = |label, source: &str, bytes: &[u8], share, base: Option<String>| {
-        image::build(Build {
-            label: Some(label),
+    // `base` first: each image records the identity of the one just built
+    // beneath it, and the build binds its source to it. Each is published
+    // on its own, so a later failure leaves the lower ones published. The
+    // agent stage, when the profile has a recipe for it, is last.
+    let recipes: Vec<_> = profile
+        .links()
+        .into_iter()
+        .filter_map(|link| {
+            Some((
+                Recipe::Profile,
+                link.name.clone(),
+                link.containerfile.clone()?,
+                link.share.as_slice(),
+            ))
+        })
+        .chain(project.map(|(id, bytes)| (Recipe::Project, id, bytes, &[][..])))
+        .chain(
+            profile
+                .agents
+                .clone()
+                .map(|bytes| (Recipe::Agents, String::new(), bytes, &[][..])),
+        )
+        .collect();
+    // The project's source is its opaque id, so progress names it in words.
+    let names: Vec<&str> = recipes
+        .iter()
+        .map(|(recipe, source, ..)| match recipe {
+            Recipe::Profile => source,
+            Recipe::Project => "the project image",
+            Recipe::Agents => "the agents",
+        })
+        .collect();
+    let count = names.len();
+    let selected = match project_selected {
+        true => "this project",
+        false => &profile.name,
+    };
+    if count > 1 {
+        let order = names.join(", ");
+        eprintln!("pinfold: {selected} needs {count} images, built in order: {order}");
+    }
+    let mut below: Option<image::Built> = None;
+    for (index, (recipe, source, bytes, share)) in recipes.iter().enumerate() {
+        let name = names[index];
+        match count {
+            1 if name == selected || *recipe == Recipe::Project => {
+                eprintln!("pinfold: building {name}")
+            }
+            1 => eprintln!("pinfold: building {name} for {selected}"),
+            _ => eprintln!("pinfold: building {name} ({}/{count})", index + 1),
+        }
+        let base = below.as_ref().and_then(|built| built.id.clone());
+        if below.is_some() && base.is_none() {
+            return Err(io::Error::other(
+                "image-base-changed: rebuilt image identity unavailable",
+            ));
+        }
+        // The agent build records the image beneath as its base itself.
+        let (source, base) = match recipe {
+            Recipe::Profile => (Source::Profile(source), base),
+            Recipe::Project => (Source::Project(source), base),
+            Recipe::Agents => (
+                Source::Agents(below.as_ref().expect("the agent stage builds on an image")),
+                None,
+            ),
+        };
+        let built = image::build(Build {
             source,
             context: Context::Alone {
                 containerfile: bytes,
@@ -2029,62 +2096,19 @@ pub fn build(args: &[String]) -> io::Result<i32> {
         .map_err(|output| {
             eprint!("{output}");
             io::Error::other("the image build failed")
-        })
-    };
-    // `default` first: each image records the identity of the one just
-    // built beneath it, and Linux also binds its source to it. Each is published
-    // on its own, so a later failure leaves the lower ones published.
-    let recipes: Vec<_> = profile
-        .links()
-        .into_iter()
-        .filter_map(|link| {
-            Some((
-                clean::PROFILE_LABEL,
-                link.name.clone(),
-                link.containerfile.clone()?,
-                link.share.as_slice(),
-            ))
-        })
-        .chain(project.map(|(id, bytes)| (clean::PROJECT_LABEL, id, bytes, &[][..])))
-        .collect();
-    // The project's source is its opaque id, so progress names it in words.
-    let names: Vec<&str> = recipes
-        .iter()
-        .map(|(label, source, ..)| match *label {
-            clean::PROJECT_LABEL => "the project image",
-            _ => source,
-        })
-        .collect();
-    let count = names.len();
-    // A sequence that ends in the project's image is the project's.
-    let selected = match recipes.last() {
-        Some((clean::PROJECT_LABEL, ..)) => "this project",
-        _ => &profile.name,
-    };
-    if count > 1 {
-        let order = names.join(", ");
-        eprintln!("pinfold: {selected} needs {count} images, built in order: {order}");
-    }
-    let mut below: Option<image::Built> = None;
-    for (index, (label, source, bytes, share)) in recipes.iter().enumerate() {
-        let name = names[index];
-        match count {
-            1 if name == selected || *label == clean::PROJECT_LABEL => {
-                eprintln!("pinfold: building {name}")
-            }
-            1 => eprintln!("pinfold: building {name} for {selected}"),
-            _ => eprintln!("pinfold: building {name} ({}/{count})", index + 1),
-        }
-        let base = below.as_ref().and_then(|built| built.id.clone());
-        if below.is_some() && base.is_none() {
-            return Err(io::Error::other(
-                "image-base-changed: rebuilt profile identity unavailable",
-            ));
-        }
-        below = Some(build(label, source, bytes, share, base)?);
+        })?;
+        below = Some(built);
     }
     println!("{}", below.expect("a build has a recipe").latest);
     Ok(0)
+}
+
+/// One step of a managed build, in [`build`]'s order.
+#[derive(PartialEq)]
+enum Recipe {
+    Profile,
+    Project,
+    Agents,
 }
 
 pub fn image(args: &[String]) -> io::Result<i32> {

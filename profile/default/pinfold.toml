@@ -1,0 +1,11 @@
+allow = [
+  "api.anthropic.com",
+  "platform.claude.com",
+  "api.openai.com",
+  "auth.openai.com",
+  "chatgpt.com",
+  "openrouter.ai",
+  "opencode.ai",
+  "registry.npmjs.org",
+  "pi.dev",
+]

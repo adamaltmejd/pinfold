@@ -1,5 +1,5 @@
 //! Profile lookup: the user's copy under the config dir, else the embedded
-//! profiles. Every profile but `default` builds on `default`.
+//! profiles. Every profile but `base` builds on `base`.
 
 use std::fs;
 use std::io;
@@ -23,10 +23,10 @@ macro_rules! bundled {
 }
 
 // The order of every table below is part of `builtin_hash`.
+const BASE: &[u8] = bundled!("base/Containerfile");
 const DEFAULT: &[u8] = bundled!("default/Containerfile");
-const ADAM: &[u8] = bundled!("adam/Containerfile");
 const CONFIG: &[u8] = bundled!("default/pinfold.toml");
-const ADAM_CONFIG: &[u8] = bundled!("adam/pinfold.toml");
+const AGENTS: &[u8] = bundled!("default/agents/Containerfile");
 // The two other instruction files link to APPEND_SYSTEM.md.
 const HOME: &[(&str, &[u8])] = &[
     bundled!("default/home", ".pi/agent/APPEND_SYSTEM.md"),
@@ -38,15 +38,9 @@ const HOME: &[(&str, &[u8])] = &[
     bundled!("default/home", ".codex/config.toml"),
     bundled!("default/home", ".codex/app-server-daemon/settings.json"),
 ];
-const DEFAULT_SHARE: &[(&str, &[u8])] = &[
+const SHARE: &[(&str, &[u8])] = &[
     bundled!("default/share", "pi/package.json"),
     bundled!("default/share", "pi/extensions/operating-context.ts"),
-];
-// `adam` also has `default`'s home files and this extension as its own.
-const ADAM_SHARE: &[(&str, &[u8])] = &[
-    bundled!("adam/share", "pi/package.json"),
-    bundled!("default/share", "pi/extensions/operating-context.ts"),
-    bundled!("adam/share", "pi/skills/read-documents/SKILL.md"),
 ];
 
 /// One `share/` file: its path under `share/`, its bytes and whether it
@@ -127,40 +121,51 @@ pub struct Profile {
     pub home: Vec<Seed>,
     /// The `share/` files its image holds at [`SHARE_GUEST`].
     pub share: Vec<ShareFile>,
-    /// `default`, which every other profile builds on.
+    /// Its `agents/Containerfile`, the agent stage's recipe.
+    pub agents: Option<Vec<u8>>,
+    /// `base`, which every other profile builds on.
     pub base: Option<Box<Profile>>,
 }
 
 impl Profile {
-    /// The profile named `name`, with `default` beneath it unless it is
-    /// `default`.
+    /// The profile named `name`, with `base` beneath it unless it is
+    /// `base`.
     pub fn load(name: &str) -> io::Result<Profile> {
         let mut profile = Self::link(name)?;
-        // Only an image carries share files.
-        if profile.containerfile.is_none() && !profile.share.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("profile {name:?} has share/ files but no Containerfile"),
-            ));
+        // Only an image of its own carries share files or agents.
+        if profile.containerfile.is_none() {
+            let refused = if !profile.share.is_empty() {
+                Some("share/ files")
+            } else if profile.agents.is_some() {
+                Some("agents/Containerfile")
+            } else {
+                None
+            };
+            if let Some(what) = refused {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("profile {name:?} has {what} but no Containerfile"),
+                ));
+            }
         }
-        if name == "default" {
+        if name == "base" {
             return Ok(profile);
         }
-        let base = Self::load("default")
+        let base = Self::load("base")
             .map_err(|error| io::Error::new(error.kind(), format!("profile {name:?}: {error}")))?;
-        // A recipe FROMs `default`'s own image, which only a `default` with a
+        // A recipe FROMs `base`'s own image, which only a `base` with a
         // recipe has; a stale image under its name would go unrecorded.
         if profile.containerfile.is_some() && base.containerfile.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("profile {name:?} has a Containerfile, so default needs one too"),
+                format!("profile {name:?} has a Containerfile, so base needs one too"),
             ));
         }
         profile.base = Some(Box::new(base));
         Ok(profile)
     }
 
-    /// The profile named `name` alone, without `default`. A user directory
+    /// The profile named `name` alone, without `base`. A user directory
     /// under `~/.config/pinfold/profiles/<name>/` wins whole; only when no
     /// such directory exists does a built-in name fall back to its embedded
     /// copy.
@@ -190,11 +195,12 @@ impl Profile {
 
     /// A named built-in alone, even when a user's profile overrides it.
     fn builtin(name: &str) -> Option<Profile> {
-        let (containerfile, config, home, share): (_, _, &[(&str, &[u8])], _) = match name {
-            "default" => (DEFAULT, CONFIG, HOME, DEFAULT_SHARE),
-            "adam" => (ADAM, ADAM_CONFIG, HOME, ADAM_SHARE),
-            _ => return None,
-        };
+        let (containerfile, config, home, share, agents): (_, &[u8], &[(&str, &[u8])], _, _) =
+            match name {
+                "base" => (BASE, &[], &[], &[][..], None),
+                "default" => (DEFAULT, CONFIG, HOME, SHARE, Some(AGENTS)),
+                _ => return None,
+            };
         Some(Profile {
             name: name.to_string(),
             built_in: true,
@@ -211,17 +217,18 @@ impl Profile {
                 .iter()
                 .map(|(path, contents)| (path.to_string(), contents.to_vec(), false))
                 .collect(),
+            agents: agents.map(<[u8]>::to_vec),
             base: None,
         })
     }
 
-    /// `default`, when this profile builds on it, then this profile.
+    /// `base`, when this profile builds on it, then this profile.
     pub fn links(&self) -> Vec<&Profile> {
         self.base.as_deref().into_iter().chain([self]).collect()
     }
 
     /// The profile whose image this one uses: itself when it has a
-    /// Containerfile, else `default` when that has one.
+    /// Containerfile, else `base` when that has one.
     pub fn recipe(&self) -> Option<&Profile> {
         self.links()
             .into_iter()
@@ -233,10 +240,20 @@ impl Profile {
     pub fn image_ref(&self) -> String {
         format!("localhost/pinfold/profile-{}:latest", self.name)
     }
+
+    /// The stable ref a launch uses over the image `beneath`: its agent
+    /// image when this profile has an agent recipe, else `beneath` itself.
+    /// Only a profile with a Containerfile has one ([`Profile::load`]).
+    pub fn launch_ref(&self, beneath: String) -> String {
+        match self.agents {
+            Some(_) => super::image::agents_ref(&beneath),
+            None => beneath,
+        }
+    }
 }
 
 /// The built-in profiles' names.
-pub const BUILT_IN: [&str; 2] = ["default", "adam"];
+pub const BUILT_IN: [&str; 2] = ["base", "default"];
 
 /// The directory holding the user's profiles.
 pub fn user_dir() -> io::Result<PathBuf> {
@@ -247,13 +264,7 @@ pub fn user_dir() -> io::Result<PathBuf> {
 /// User overrides and extracted files do not enter this fingerprint.
 pub fn builtin_hash() -> io::Result<String> {
     Ok(super::sha256_hex(serde_json::to_vec(&(
-        DEFAULT,
-        ADAM,
-        CONFIG,
-        ADAM_CONFIG,
-        HOME,
-        DEFAULT_SHARE,
-        ADAM_SHARE,
+        BASE, DEFAULT, CONFIG, AGENTS, HOME, SHARE,
     ))?))
 }
 
@@ -295,6 +306,7 @@ fn load_dir(name: &str, root: &Path) -> io::Result<Profile> {
         config,
         home,
         share: read_share(&root.join("share"))?,
+        agents: read("agents/Containerfile")?,
         base: None,
     })
 }
@@ -348,5 +360,9 @@ pub fn write_profile(source: &Profile, target: &Path) -> io::Result<()> {
     fs::write(target.join("pinfold.toml"), &source.config)?;
     let seeds = source.home.iter().map(|seed| (&seed.path, &seed.contents));
     write_files(seeds, &target.join("home"))?;
-    write_share(&source.share, &target.join("share"))
+    write_share(&source.share, &target.join("share"))?;
+    if let Some(bytes) = &source.agents {
+        write_files([("Containerfile", bytes)], &target.join("agents"))?;
+    }
+    Ok(())
 }

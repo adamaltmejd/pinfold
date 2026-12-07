@@ -1,0 +1,113 @@
+# pinfold's agent recipe: Pi, Claude and Codex. pinfold builds it last, on
+# the image beneath, which PINFOLD_BASE names; edit a copy in a profile's
+# agents/ to install fewer or other agents. Resolution and installation
+# build on a base of their own, so their cache is shared by every image
+# beneath; the last stage only copies onto it, with no RUN step.
+ARG PINFOLD_BASE
+
+FROM debian:trixie-slim AS tools
+RUN set -eux; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl jq; \
+    rm -rf /var/lib/apt/lists/*
+
+# Each build passes a new PINFOLD_AGENT_RESOLVE, so the resolver reruns and
+# the install reruns only when a version changed.
+# GitHub releases resolve through github.com's latest-release redirect and
+# each release's SHA256SUMS, not api.github.com, whose unauthenticated rate
+# limit fails builds from shared addresses (#385). github.com sometimes
+# answers with a transient HTTP 618, so those requests retry (#554).
+FROM tools AS agent-resolve
+ARG TARGETARCH
+ARG PINFOLD_AGENT_RESOLVE=default
+RUN set -eu; \
+    : "$PINFOLD_AGENT_RESOLVE"; \
+    case "${TARGETARCH}" in \
+        arm64) arch=arm64; target=aarch64-unknown-linux-musl ;; \
+        amd64) arch=x64; target=x86_64-unknown-linux-musl ;; \
+        *) echo "unsupported architecture ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    github_latest() { \
+        location=$(curl -fsS --retry 3 --retry-all-errors -o /dev/null -w '%{redirect_url}' -H 'Cache-Control: no-cache' "https://github.com/$1/releases/latest"); \
+        printf '%s\n' "${location#"https://github.com/$1/releases/tag/"}" | grep -Ex "$2"; \
+    }; \
+    github_asset() { \
+        curl -fsSL --retry 3 --retry-all-errors "https://github.com/$1/releases/download/$2/$3" -o /tmp/SHA256SUMS; \
+        jq -nRec --arg name "$4" --arg url "https://github.com/$1/releases/download/$2/$4" \
+            '[inputs | capture("^(?<sha256>[a-f0-9]{64})  (?<name>.+)$") | select(.name == $name)] | select(length == 1) | {url: $url, sha256: .[0].sha256}' /tmp/SHA256SUMS; \
+    }; \
+    echo "resolving stable agent releases"; \
+    pi_version=$(github_latest earendil-works/pi 'v[0-9]+\.[0-9]+\.[0-9]+'); \
+    pi_asset=$(github_asset earendil-works/pi "$pi_version" SHA256SUMS "pi-linux-$arch.tar.gz"); \
+    claude_base=https://downloads.claude.ai/claude-code-releases; \
+    claude_version=$(curl -fsSL -H 'Cache-Control: no-cache' "$claude_base/stable"); \
+    printf '%s\n' "$claude_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; \
+    curl -fsSL "$claude_base/$claude_version/manifest.json" -o /tmp/claude-manifest.json; \
+    claude_checksum=$(jq -er --arg platform "linux-$arch" '.platforms[$platform].checksum | strings | select(test("^[a-f0-9]{64}$"))' /tmp/claude-manifest.json); \
+    codex_version=$(github_latest openai/codex 'rust-v[0-9]+\.[0-9]+\.[0-9]+'); \
+    codex_asset=$(github_asset openai/codex "$codex_version" codex-package_SHA256SUMS "codex-package-$target.tar.gz"); \
+    jq -nSc --arg pi "$pi_version" --argjson pi_asset "$pi_asset" \
+        --arg claude "$claude_version" --arg claude_url "$claude_base/$claude_version/linux-$arch/claude" --arg claude_sha256 "$claude_checksum" \
+        --arg codex "$codex_version" --argjson codex_asset "$codex_asset" \
+        '{pi: ($pi_asset + {version: $pi}), claude: {version: $claude, url: $claude_url, sha256: $claude_sha256}, codex: ($codex_asset + {version: $codex})}' > /resolved.json; \
+    rm -f /tmp/SHA256SUMS /tmp/claude-manifest.json
+
+FROM tools AS agents
+ARG TARGETARCH
+COPY --from=agent-resolve /resolved.json /resolved.json
+RUN set -eu; \
+    case "${TARGETARCH}" in \
+        arm64) target=aarch64-unknown-linux-musl ;; \
+        amd64) target=x86_64-unknown-linux-musl ;; \
+        *) echo "unsupported architecture ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /opt/pinfold/agents; \
+    downloads=$(mktemp -d); \
+    receipt=/opt/pinfold/agents/install.txt; \
+    : > "$receipt"; \
+    download() { \
+        agent=$1; file=$2; \
+        url=$(jq -er --arg agent "$agent" '.[$agent].url' /resolved.json); \
+        checksum=$(jq -er --arg agent "$agent" '.[$agent].sha256' /resolved.json); \
+        printf '%s\n' "$checksum" | grep -Eq '^[a-f0-9]{64}$'; \
+        echo "agent download: $url" | tee -a "$receipt"; \
+        curl -fsSL "$url" -o "$file"; \
+        printf '%s  %s\n' "$checksum" "$file" | sha256sum -c -; \
+    }; \
+    pi_version=$(jq -er '.pi.version' /resolved.json); \
+    claude_version=$(jq -er '.claude.version' /resolved.json); \
+    codex_version=$(jq -er '.codex.version' /resolved.json); \
+    pi_archive="$downloads/pi.tar.gz"; \
+    download pi "$pi_archive"; \
+    tar -xzf "$pi_archive" -C /opt/pinfold/agents; \
+    test -x /opt/pinfold/agents/pi/pi; \
+    test -f /opt/pinfold/agents/pi/package.json; \
+    test -f /opt/pinfold/agents/pi/photon_rs_bg.wasm; \
+    for asset in theme assets native export-html docs examples; do test -d "/opt/pinfold/agents/pi/$asset"; done; \
+    claude_binary="$downloads/claude"; \
+    download claude "$claude_binary"; \
+    mkdir -p /opt/pinfold/agents/claude; \
+    install -m 0755 "$claude_binary" /opt/pinfold/agents/claude/claude; \
+    codex_archive="$downloads/codex.tar.gz"; \
+    download codex "$codex_archive"; \
+    mkdir -p /opt/pinfold/agents/codex; \
+    tar -xzf "$codex_archive" -C /opt/pinfold/agents/codex; \
+    rm -rf "$downloads"; \
+    jq -e --arg version "${codex_version#rust-v}" --arg target "$target" '.layoutVersion == 1 and .version == $version and .target == $target and .variant == "codex" and .entrypoint == "bin/codex" and .execServer == "bin/codex-exec-server" and .resourcesDir == "codex-resources" and .pathDir == "codex-path"' /opt/pinfold/agents/codex/codex-package.json; \
+    for binary in codex codex-code-mode-host codex-exec-server; do test -x "/opt/pinfold/agents/codex/bin/$binary"; done; \
+    test -x /opt/pinfold/agents/codex/codex-path/rg; \
+    rm -f /resolved.json; \
+    chmod -R a+rX /opt/pinfold/agents; \
+    printf 'installed agents: pi=%s claude=%s codex=%s\n' "$pi_version" "$claude_version" "$codex_version" | tee -a "$receipt"; \
+    ln -s /opt/pinfold/agents/pi/pi /usr/local/bin/pi; \
+    ln -s /opt/pinfold/agents/claude/claude /usr/local/bin/claude; \
+    ln -s /opt/pinfold/agents/codex/bin/codex /usr/local/bin/codex; \
+    ln -s /opt/pinfold/agents/codex/bin/codex-code-mode-host /usr/local/bin/codex-code-mode-host
+
+FROM ${PINFOLD_BASE}
+COPY --from=agents /opt/pinfold/agents /opt/pinfold/agents
+# A directory copy keeps the links as links.
+COPY --from=agents /usr/local/bin/ /usr/local/bin/
+ENV PI_TELEMETRY=0 PI_SKIP_VERSION_CHECK=1 \
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_UPDATES=1

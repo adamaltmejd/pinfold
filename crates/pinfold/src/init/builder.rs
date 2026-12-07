@@ -39,7 +39,7 @@ const ARCH: &str = if cfg!(target_arch = "aarch64") {
 struct Job {
     phase: Phase,
     cache: bool,
-    build_arg: Option<(String, String)>,
+    build_args: BTreeMap<String, String>,
     labels: BTreeMap<String, String>,
     bases: Vec<Base>,
 }
@@ -490,7 +490,7 @@ fn frontend_command(job: &Job, input: &str, discovery: bool) -> io::Result<Comma
         .arg("--opt")
         .arg(format!("platform=linux/{ARCH}"))
         .args(["--opt", "cgroup-parent=/work/jobs"]);
-    if let Some((name, value)) = &job.build_arg {
+    for (name, value) in &job.build_args {
         build.arg("--opt").arg(format!("build-arg:{name}={value}"));
     }
     if job.phase != Phase::Convert {

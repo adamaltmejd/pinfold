@@ -188,11 +188,19 @@ where
     })
 }
 
-/// The admitted image source, also reported without resolving the runtime.
+/// The admitted image a launch uses, also reported without resolving the
+/// runtime: an explicit image, or the agent image over the selected
+/// recipe's, or that image itself when the profile has no agent recipe.
 pub(crate) fn resolve_image(config: &Config, project: &str) -> String {
-    if let Some(image) = &config.image {
-        image.clone()
-    } else if config.containerfile.is_some() {
+    match &config.image {
+        Some(image) => image.clone(),
+        None => config.profile.launch_ref(recipe_image(config, project)),
+    }
+}
+
+/// The selected recipe's image: the project's, else the profile's.
+fn recipe_image(config: &Config, project: &str) -> String {
+    if config.containerfile.is_some() {
         format!("localhost/pinfold/project-{project}:latest")
     } else {
         config
@@ -222,12 +230,21 @@ impl std::fmt::Display for MissingManagedImage {
 
 impl std::error::Error for MissingManagedImage {}
 
-pub(crate) fn image_warnings(config: &Config, image: &str) -> io::Result<Vec<String>> {
-    outdated_images(config, image, image::resolve_image(image)?.as_ref())
-        .map(|found| found.warnings())
+pub(crate) fn image_warnings(
+    config: &Config,
+    project: &str,
+    image: &str,
+) -> io::Result<Vec<String>> {
+    outdated_images(
+        config,
+        project,
+        image,
+        image::resolve_image(image)?.as_ref(),
+    )
+    .map(|found| found.warnings())
 }
 
-/// The outdated images beneath and including the selected one, `default`
+/// The outdated images beneath and including the launched one, `base`
 /// first, each with its reason, and the one build that refreshes them all.
 #[derive(Default)]
 pub(crate) struct Outdated {
@@ -253,6 +270,7 @@ impl Outdated {
 /// [`Outdated`] for `image` from an already resolved lookup.
 pub(crate) fn outdated_images(
     config: &Config,
+    project: &str,
     image: &str,
     resolved: Option<&ImageInfo>,
 ) -> io::Result<Outdated> {
@@ -281,27 +299,39 @@ pub(crate) fn outdated_images(
             },
         ));
     };
-    // The selected image and the images it builds on, top first, each with
-    // its recipe: the project's, the profile's and `default`'s, where each
-    // has one.
-    let mut images_beneath = Vec::new();
+    // The launched image and the images it builds on, top first, each with
+    // its recipe: the agent stage's, the project's, the profile's and
+    // `base`'s, where each has one. The launched image is `built`; an
+    // unreadable image beneath counts as missing, since a freshness hint
+    // never refuses a launch.
+    let mut recipes = Vec::new();
+    if let Some(bytes) = &config.profile.agents {
+        recipes.push((image.to_owned(), image::recipe_hash(false, bytes, &[])));
+    }
     if let Some((_, bytes)) = &config.containerfile {
-        images_beneath.push((Some(built.clone()), image::recipe_hash(false, bytes, &[])));
+        let reference = recipe_image(config, project);
+        recipes.push((reference, image::recipe_hash(false, bytes, &[])));
     }
     for link in config.profile.links().into_iter().rev() {
-        let Some(bytes) = &link.containerfile else {
-            continue;
-        };
-        let info = if images_beneath.is_empty() {
-            Some(built.clone())
-        } else {
-            // A freshness hint never refuses a launch: an unreadable
-            // image beneath counts as missing.
-            image::resolve_image(&link.image_ref()).unwrap_or(None)
-        };
-        images_beneath.push((info, image::recipe_hash(true, bytes, &link.share)));
+        if let Some(bytes) = &link.containerfile {
+            recipes.push((
+                link.image_ref(),
+                image::recipe_hash(true, bytes, &link.share),
+            ));
+        }
     }
-    // `default` first: an image is outdated when its recipe changed or its
+    let images_beneath: Vec<_> = recipes
+        .into_iter()
+        .enumerate()
+        .map(|(index, (reference, hash))| {
+            let info = match index {
+                0 => Some(built.clone()),
+                _ => image::resolve_image(&reference).unwrap_or(None),
+            };
+            (info, hash)
+        })
+        .collect();
+    // `base` first: an image is outdated when its recipe changed or its
     // recorded base is not the current image beneath it.
     let mut images = Vec::new();
     for index in (0..images_beneath.len()).rev() {

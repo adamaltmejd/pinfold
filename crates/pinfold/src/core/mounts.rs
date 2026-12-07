@@ -69,10 +69,17 @@ pub(crate) fn protected_paths(
     }
     paths.extend(extra);
     if let Some(profile) = profile {
-        // The profile configures the box, and `default` builds its image.
+        // The profile configures the box, and `base` builds its image.
         for link in profile.links() {
             let dir = config.join("profiles").join(&link.name);
-            for file in ["pinfold.toml", "Containerfile", "home", "share"] {
+            for file in [
+                "pinfold.toml",
+                "Containerfile",
+                "home",
+                "share",
+                "agents",
+                "agents/Containerfile",
+            ] {
                 paths.push(dir.join(file));
             }
             paths.push(dir);

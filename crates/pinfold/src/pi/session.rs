@@ -962,6 +962,7 @@ async fn resolve_spec(
         let warnings = if startup {
             let mut warnings = launch::image_warnings(
                 &resolved.config,
+                &state::project_id(&root),
                 resolved.plan.image.as_deref().ok_or_else(unavailable)?,
             )?;
             warnings.extend(launch::disk_size_notices(
@@ -1245,7 +1246,7 @@ async fn setup_profile(signals: &mut Signals) -> io::Result<Option<String>> {
     let name = match &forced {
         Some(name) => name.clone(),
         None => match setup_answer(
-            "Choose a profile (default, adam, or a saved profile) [default]".into(),
+            "Choose a profile (default, base, or a saved profile) [default]".into(),
             signals,
         )
         .await?

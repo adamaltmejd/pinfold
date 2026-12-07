@@ -36,7 +36,7 @@ pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i3
         )]),
         image: Some(
             image
-                .unwrap_or("localhost/pinfold/profile-default:latest")
+                .unwrap_or("localhost/pinfold/profile-base:latest")
                 .to_string(),
         ),
         cpus: Some(1.0),
