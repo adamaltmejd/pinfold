@@ -807,7 +807,8 @@ Builder, converter and formatter VMs carry none.
   size and memory PSI that PID 1 streams each second over the box's vsock
   (Transport). It deflates fully once host pressure has stayed normal for
   30 s, or when the guest's memory PSI shows pressure. Page cache alone
-  triggers no shrink until the first full deflate. The box's footprint
+  triggers no shrink until the first full deflate; after it, the next
+  pressure spell shrinks the guest back toward its use. The box's footprint
   may stay above the guest's use.
 
 ### Time
@@ -1550,7 +1551,7 @@ with or without a TTY.
   defaults and instructions (`.pi/agent/APPEND_SYSTEM.md`,
   `.claude/CLAUDE.md`, `.codex/AGENTS.md`); instructions are guidance and
   enforce nothing. Each also seeds `~/.claude.json` with Claude's
-  onboarding done and `/work` trusted. Route-generated system files contain
+  onboarding and auto-mode nudge done and `/work` trusted. Route-generated system files contain
   authentication configuration only.
 
 ## Disks
