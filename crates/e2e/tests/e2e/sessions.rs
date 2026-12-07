@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use e2e::{
-    COMMAND, Client, Project, READER, TestEnv, default_image, first_on_path, json_lines, op_calls,
+    COMMAND, Client, Project, READER, TestEnv, base_image, first_on_path, json_lines, op_calls,
     run, spawn, stand_in_op,
 };
 use serde_json::Value;
@@ -35,7 +35,7 @@ fn a_projects_sessions_share_one_box() {
     // `git` then outlives the killed Git and `tail --pid` times out with
     // 124.
     // The same value joining is the positive control.
-    default_image();
+    base_image();
     let env = TestEnv::new("sessions");
     let project = Project::new(&env, "sessions");
 

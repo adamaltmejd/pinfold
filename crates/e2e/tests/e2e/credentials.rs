@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use e2e::{
-    Answer, COMMAND, Client, Fixture, GITHUB_UPLOAD, Project, READER, Request, TestEnv,
-    default_image, first_on_path, json_lines, op_calls, random, run, spawn, stand_in_op,
+    Answer, COMMAND, Client, Fixture, GITHUB_UPLOAD, Project, READER, Request, TestEnv, base_image,
+    first_on_path, json_lines, op_calls, random, run, spawn, stand_in_op,
 };
 
 fn hex(text: &str) -> String {
@@ -276,7 +276,7 @@ fn credentials_stay_on_the_host() {
     // The same login request without the query, the unnominated field
     // arriving, both agents' exchanges and the env values arriving in the
     // box are the positive controls.
-    default_image();
+    base_image();
     let env = TestEnv::new("credentials");
     let project = Project::new(&env, "credentials");
     let inject = Fixture::new(Answer::Status(418));

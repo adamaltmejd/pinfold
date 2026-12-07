@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-use e2e::{Answer, BoxUp, COMMAND, Fixture, TestEnv, box_name, default_image, run};
+use e2e::{Answer, BoxUp, COMMAND, Fixture, TestEnv, base_image, box_name, run};
 use serde_json::{Value, json};
 
 /// Each box's egress log cap (Egress proxy, Log).
@@ -80,7 +80,7 @@ fn every_egress_decision_is_recorded_or_the_box_stops() {
     let literal = format!("pf-literal-{}", std::process::id());
     let spec = json!({
         "name": name,
-        "image": default_image(),
+        "image": base_image(),
         "env": { "E2E_LITERAL": literal },
         "egress": {
             "allow": ["api.github.com"],

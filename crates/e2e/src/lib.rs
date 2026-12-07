@@ -813,19 +813,21 @@ fn suite_cache() -> &'static Path {
     })
 }
 
-/// The reference `build --profile default` gives its image, in any cache.
-pub const DEFAULT_IMAGE: &str = "localhost/pinfold/profile-default:latest";
+/// The built-in `base` profile's image, in any cache.
+pub const BASE_IMAGE: &str = "localhost/pinfold/profile-base:latest";
 
-/// The built-in `default` profile's image, which has curl and perl. Images
-/// live in the suite cache, so the suite builds it once per run.
-pub fn default_image() -> &'static str {
+/// The built-in `base` image, which has curl and perl. Building the
+/// built-in `default` profile builds it beneath `default`'s image and that
+/// image's agents, which a project on `default` launches. Images live in
+/// the suite cache, so the suite builds them once per run.
+pub fn base_image() -> &'static str {
     static BUILT: OnceLock<Result<(), String>> = OnceLock::new();
     once(&BUILT, || {
         let env = TestEnv::new("default-image");
         run(env.command().args(["build", "--profile", "default"]), BUILD)
             .ok("pinfold build --profile default");
     });
-    DEFAULT_IMAGE
+    BASE_IMAGE
 }
 
 /// A running box and the `box up` process that owns it. Dropping it closes
