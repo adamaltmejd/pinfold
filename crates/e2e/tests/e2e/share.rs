@@ -28,8 +28,8 @@ fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
     // the cache root, and with it the image store, is the test's own.
     let env = if cfg!(target_os = "macos") {
         let env = TestEnv::own_cache("protected");
-        let built = run(env.command().args(["build", "--profile", "base"]), BUILD);
-        assert_eq!(built.code, 0, "build --profile base: {built:?}");
+        let built = run(env.command().args(["build", "--profile", "default"]), BUILD);
+        assert_eq!(built.code, 0, "build --profile default: {built:?}");
         env
     } else {
         base_image();
