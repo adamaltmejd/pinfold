@@ -317,8 +317,7 @@ pub fn path_bytes(path: &Path) -> u64 {
 
 /// Keep the newest build of every `localhost/pinfold/` repository any
 /// image's tags name. `only` limits the pass to one repository, the one a
-/// build just made. One image listing and one [`in_use_images`] serve
-/// every repository. A failing repository is reported and the rest
+/// build just made. A failing repository is reported and the rest
 /// continue.
 pub fn keep_newest_images(only: Option<&str>) -> io::Result<()> {
     let images = image::list_images()?;
@@ -370,24 +369,6 @@ fn in_use_images() -> io::Result<BTreeSet<String>> {
 /// `None` for any other reference.
 fn caller_source(reference: &str) -> Option<&str> {
     repository(reference)?.strip_prefix("localhost/pinfold/image-")
-}
-
-/// The entries in `images` for a source, one per reference. `label` is
-/// `Some` for a profile or a project, which carry `label = source`, as do
-/// the agent images built on them; it is `None` for a caller name, which
-/// lives only in its `localhost/pinfold/image-<NAME>` tags.
-fn source_images<'a>(
-    images: &'a [ImageInfo],
-    label: Option<&str>,
-    source: &str,
-) -> Vec<&'a ImageInfo> {
-    images
-        .iter()
-        .filter(|image| match label {
-            Some(label) => image.labels.get(label).map(String::as_str) == Some(source),
-            None => caller_source(&image.reference) == Some(source),
-        })
-        .collect()
 }
 
 /// The number of references the store lists for each image id, so the
@@ -490,7 +471,16 @@ pub fn remove_images(label: Option<&str>, source: &str) -> io::Result<Removed> {
     let (mut untagged, mut kept) = (BTreeSet::new(), BTreeSet::new());
     // Build tags go first, so an image a box uses keeps `latest`, the stable
     // ref a project names it by: its sessions still join the box.
-    let mut images = source_images(&listing, label, source);
+    // A profile or a project, and the agent images built on them, carry
+    // `label = source`; a caller name lives only in its
+    // `localhost/pinfold/image-<NAME>` tags.
+    let mut images: Vec<&ImageInfo> = listing
+        .iter()
+        .filter(|image| match label {
+            Some(label) => image.labels.get(label).map(String::as_str) == Some(source),
+            None => caller_source(&image.reference) == Some(source),
+        })
+        .collect();
     images.sort_by_key(|image| build_time(&image.reference).is_none());
     for image in images {
         let count = references.entry(image.id.clone()).or_default();
