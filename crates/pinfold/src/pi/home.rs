@@ -53,7 +53,10 @@ pub(crate) fn run(root: &Path, config: &Config, image: &str, forced: bool) -> io
             }
         }
     }
-    for (path, bytes, executable) in &config.profile.share {
+    // Built-in tables are not in path order; a user's copy is.
+    let mut share: Vec<_> = config.profile.share.iter().collect();
+    share.sort_by(|a, b| Path::new(&a.0).cmp(Path::new(&b.0)));
+    for (path, bytes, executable) in share {
         hashed.extend((path.len() as u64).to_be_bytes());
         hashed.extend(path.as_bytes());
         hashed.push(u8::from(*executable));
