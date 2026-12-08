@@ -1004,7 +1004,6 @@ impl Drop for BoxUp {
 /// The host processes below an owner, the VMM among them, taken from
 /// /proc before the owner is killed.
 #[cfg(target_os = "linux")]
-#[derive(Debug)]
 pub struct Below(Vec<(u32, String)>);
 
 #[cfg(target_os = "linux")]
@@ -1340,12 +1339,12 @@ fn serve(
     }
     let mut sent = Vec::new();
     let _ = reader.by_ref().take(length).read_to_end(&mut sent);
+    seen.lock().unwrap().push(Request {
+        method: method.clone(),
+        target: target.clone(),
+        headers,
+    });
     if let Answer::Hold = answer {
-        seen.lock().unwrap().push(Request {
-            method,
-            target,
-            headers,
-        });
         let _ = held.send(Held::Arrived);
         // Only EOF is a close. No read timeout: the wait for it is
         // [`Fixture::held`]'s, which starts when the test asks.
@@ -1373,11 +1372,6 @@ fn serve(
         Answer::Model(..) => (400, String::new()),
         Answer::Hold => unreachable!("answered above"),
     };
-    seen.lock().unwrap().push(Request {
-        method,
-        target,
-        headers,
-    });
     let _ = (&stream).write_all(
         format!(
             "HTTP/1.1 {status} Fixture\r\nContent-Type: text/event-stream\r\n\

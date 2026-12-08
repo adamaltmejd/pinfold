@@ -215,15 +215,14 @@ fn recipe_image(config: &Config, project: &str) -> String {
 pub(crate) struct MissingManagedImage {
     pub(crate) reference: String,
     pub(crate) mount: ProjectMount,
-    build: String,
 }
 
 impl std::fmt::Display for MissingManagedImage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "image {} is missing; run `{}`",
-            self.reference, self.build
+            "image {} is missing; run `pinfold build`",
+            self.reference
         )
     }
 }
@@ -250,17 +249,12 @@ pub(crate) fn outdated_images(
             )),
         };
     }
-    let build = match &config.containerfile {
-        Some(_) => "pinfold build".to_string(),
-        None => format!("pinfold build --profile {}", config.profile.name),
-    };
     let Some(built) = resolved else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             MissingManagedImage {
                 reference: image.to_owned(),
                 mount: config.mount,
-                build,
             },
         ));
     };
@@ -326,7 +320,7 @@ pub(crate) fn outdated_images(
         };
         if let Some(reason) = reason {
             warnings.push(format!(
-                "pinfold: image-outdated: image {} {reason}; run `{build}`",
+                "pinfold: image-outdated: image {} {reason}; run `pinfold build`",
                 info.reference
             ));
         }

@@ -566,14 +566,13 @@ The box spec `up` reads from stdin:
 #### Mounts
 
 - A mount's kind is `readonly` by default, or `share`. A share exposes an existing
-  canonical host directory writable on macOS. Linux refuses a share
+  canonical host directory writable on macOS, `.git` included, as a
+  virtio-fs device. Linux refuses a share
   as `spec` before maintenance, artifact preparation, credential resolution,
   claims or resource creation. A box writes to its disks, `/tmp` and share mounts.
   Read-only mounts show the host directory as of `up`; a later host change
   may or may not appear.
-- A share mounts the whole directory writable, `.git` included, as a
-  virtio-fs device. Share
-  sources must be plain directories. Admission resolves their host ancestors
+- Share sources must be plain directories. Admission resolves their host ancestors
   without following a final source symlink.
 - A mount or disk whose destination lies below a share's destination,
   or on macOS below any mount's, refuses as `spec`, so PID 1 creates and
@@ -1271,7 +1270,7 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   and its stdout discarded, and retries admission with the original argv.
   Declining exits 125. A failed build exits without running CMD. A missing explicit image names
   the image and requires local preparation. Without interactive I/O a missing
-  managed image refuses and names the build command.
+  managed image refuses and names `pinfold build`.
   `pinfold build` builds the selected recipe and its agent image, and
   prints the agent image's ref. An explicit image refuses as
   `image-no-recipe`.
@@ -1279,7 +1278,7 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   (Profiles) and its agent image, or refuses as `image-no-recipe` when neither it nor
   `base` has a Containerfile. It runs no home step and refuses `--home`.
 - A profile or project build gets an empty context: the Containerfile
-  alone. Files come in by `ADD --checksum` or from the profile image.
+  alone, and a profile's `share/` files (Profiles). Other files come in by `ADD --checksum` or from the profile image.
   Recipe steps use the layer cache. Managed `build --no-cache` forces
   every recipe in it to run in full. Launch never installs agents. A managed build
   first rebuilds each image beneath it that has a recipe, in order:
@@ -1317,7 +1316,7 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   runs, the recipe's with the steps pinfold appends, or for a profile
   with `share/` files, that of it and those files together. Before a project-command launch, and in doctor,
   changed or unrecorded recipe inputs produce an `image-outdated`
-  hint with the rebuild command. A launch checks each image beneath the
+  hint naming `pinfold build`. A launch checks each image beneath the
   agent image the same way, even before it is rebuilt. An image whose
   recorded base is not the id of the image it now builds on, or that
   records a base when there is none, also names `image-outdated`. Explicit
@@ -1531,10 +1530,8 @@ its first block device.
   and shell setup, with no agents, agent seeds or allowlist. `default`
   builds on it and adds the agents' home seeds, its `share/` (Pi's
   `operating-context.ts` extension), `agents/Containerfile` and the
-  agents' hosts as its `allow`: `api.anthropic.com`,
-  `platform.claude.com`, `api.openai.com`, `auth.openai.com`,
-  `chatgpt.com`, `openrouter.ai`, `opencode.ai`, `registry.npmjs.org`,
-  `pi.dev`. A project that names no profile gets
+  agents' hosts as its `allow` (`profile/default/pinfold.toml`). A
+  project that names no profile gets
   `default`. A user profile with the same name replaces the whole
   built-in; a user `base` is also what every other profile builds on.
 - A profile is complete: its `pinfold.toml`, `home/`, `share/`,
