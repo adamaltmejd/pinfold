@@ -1267,8 +1267,9 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
 - When starting a new box with interactive I/O (Configuration),
   `pinfold -- CMD`, and `pinfold start` right after its first-run setup,
   offer to build a missing managed image. Confirmation
-  runs the selected recipe once, with no home step (pi layer), and
-  retries admission with the original argv. Declining exits 125. A failed build exits without running CMD. A missing explicit image names
+  runs `pinfold build` in the project, its home step (pi layer) included
+  and its stdout discarded, and retries admission with the original argv.
+  Declining exits 125. A failed build exits without running CMD. A missing explicit image names
   the image and requires local preparation. Without interactive I/O a missing
   managed image refuses and names the build command.
   `pinfold build` builds the selected recipe and its agent image, and
@@ -1902,7 +1903,8 @@ ownership until it exits.
 - **Home step:** the selected profile's `home.sh` and the project's
   (Configuration) install into the home disk. Only `pinfold build` of a
   project runs them, after its images, whose ref it has printed; starts
-  never do. With neither script, nothing runs and no box starts.
+  never do, though the build a start offers is that build (Image
+  preparation). With neither script, nothing runs and no box starts.
   Otherwise the step runs when `--home` is given or its hash
   differs from the one recorded in the project's state after the last
   successful step on this home disk. The hash is a SHA-256 over each

@@ -1313,7 +1313,7 @@ async fn run_setup_build(cwd: &Path, signals: &mut Signals) -> io::Result<()> {
     use nix::unistd::Pid;
     let mut command = tokio::process::Command::new(std::env::current_exe()?);
     command
-        .arg("__build-images")
+        .arg("build")
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1349,7 +1349,7 @@ async fn run_setup_build(cwd: &Path, signals: &mut Signals) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::other(
-            "the image build failed; the project box did not start",
+            "the build failed; the project box did not start",
         ))
     }
 }

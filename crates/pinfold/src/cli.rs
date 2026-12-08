@@ -246,11 +246,6 @@ pinfold box inspect RUN
 pinfold box events RUN [--limit N] [--after CURSOR]";
 
 pub fn report(verb: &str, result: io::Result<i32>) -> i32 {
-    // A launch's build reports as the build it is.
-    let verb = match verb {
-        "__build-images" => "build",
-        verb => verb,
-    };
     result.unwrap_or_else(|error| {
         if verb == "__project-owner" {
             // The client forwards the owner's stderr by line, so an error's
@@ -1980,16 +1975,6 @@ pub(crate) fn exit_code(status: ExitStatus) -> i32 {
 /// A build's context is its Containerfile alone. Other files in a profile
 /// or project configuration directory are not build inputs.
 pub fn build(args: &[String]) -> io::Result<i32> {
-    build_with(args, true)
-}
-
-/// The build a launch offers: the images alone, since starts never run
-/// the home step.
-pub fn build_images(args: &[String]) -> io::Result<i32> {
-    build_with(args, false)
-}
-
-fn build_with(args: &[String], home_step: bool) -> io::Result<i32> {
     let mut cache = true;
     let mut profile_name = None;
     let mut forced = false;
@@ -1997,7 +1982,7 @@ fn build_with(args: &[String], home_step: bool) -> io::Result<i32> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--no-cache" => cache = false,
-            "--home" if home_step => forced = true,
+            "--home" => forced = true,
             "--profile" if profile_name.is_none() => {
                 profile_name = Some(
                     args.next()
@@ -2128,10 +2113,8 @@ fn build_with(args: &[String], home_step: bool) -> io::Result<i32> {
     let built = below.expect("a build has a recipe");
     println!("{}", built.latest);
     match configured {
-        Some((root, config)) if home_step => {
-            crate::pi::home::run(&root, &config, &built.reference, forced)
-        }
-        _ => Ok(0),
+        Some((root, config)) => crate::pi::home::run(&root, &config, &built.reference, forced),
+        None => Ok(0),
     }
 }
 
