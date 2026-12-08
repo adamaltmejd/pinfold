@@ -305,8 +305,8 @@ the profile, or beside the project's Containerfile, or both. `pinfold
 build` runs them after the image build, the profile's first, under
 `/bin/sh` in a short box on the new image: the project's allowlist, and
 no project mount, folders, routes or `env`. It runs them again only when
-a script changes, the home disk is new, a run failed, or with `pinfold
-build --home`. A running project box skips the step: stop it and build
+a script or the profile's `share/` files change, the home disk is new, a
+run failed, or with `pinfold build --home`. A running project box skips the step: stop it and build
 again. Write the scripts to be safe to rerun. Starts, and the build a
 first start offers, never run them.
 

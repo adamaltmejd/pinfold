@@ -39,7 +39,9 @@ pub(crate) fn run(root: &Path, config: &Config, image: &str, forced: bool) -> io
             config::read_optional(&project)?,
         ),
     ];
-    // Presence, length and bytes of each, so the boundary counts.
+    // Presence, length and bytes of each, so the boundary counts. Then
+    // the profile's share/ files as its image holds them, which adds
+    // nothing for a profile without them.
     let mut hashed = Vec::new();
     for (_, _, bytes) in &slots {
         match bytes {
@@ -50,6 +52,16 @@ pub(crate) fn run(root: &Path, config: &Config, image: &str, forced: bool) -> io
                 hashed.extend(bytes);
             }
         }
+    }
+    // Built-in tables are not in path order; a user's copy is.
+    let mut share: Vec<_> = config.profile.share.iter().collect();
+    share.sort_by(|a, b| Path::new(&a.0).cmp(Path::new(&b.0)));
+    for (path, bytes, executable) in share {
+        hashed.extend((path.len() as u64).to_be_bytes());
+        hashed.extend(path.as_bytes());
+        hashed.push(u8::from(*executable));
+        hashed.extend((bytes.len() as u64).to_be_bytes());
+        hashed.extend(bytes);
     }
     let hash = sha256_hex(hashed);
     let scripts: Vec<Script> = slots

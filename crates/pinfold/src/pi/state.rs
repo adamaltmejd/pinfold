@@ -46,7 +46,7 @@ pub fn record_run(root: &Path) -> io::Result<()> {
     fs::write(dir.join("state.json"), json)
 }
 
-/// The home step's record: the scripts' hash and the identity of the home
+/// The home step's record: the step's hash and the identity of the home
 /// disk it ran on, so a disk created later has no record.
 #[derive(Serialize, Deserialize, PartialEq)]
 struct HomeRecord {
