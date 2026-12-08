@@ -817,9 +817,6 @@ fn suite_cache() -> &'static Path {
     })
 }
 
-/// The built-in `base` profile's image, in any cache.
-pub const BASE_IMAGE: &str = "localhost/pinfold/profile-base:latest";
-
 /// The built-in `base` image, which has curl and perl. Building the
 /// built-in `default` profile builds it beneath `default`'s image and that
 /// image's agents, which a project on `default` launches. Images live in
@@ -831,7 +828,7 @@ pub fn base_image() -> &'static str {
         run(env.command().args(["build", "--profile", "default"]), BUILD)
             .ok("pinfold build --profile default");
     });
-    BASE_IMAGE
+    "localhost/pinfold/profile-base:latest"
 }
 
 /// A running box and the `box up` process that owns it. Dropping it closes
@@ -1231,7 +1228,7 @@ impl Request {
 pub struct Fixture {
     port: u16,
     requests: Arc<Mutex<Vec<Request>>>,
-    held: Mutex<Receiver<Held>>,
+    held: Receiver<Held>,
 }
 
 /// What a fixture serving [`Answer::Hold`] reports of a request it holds.
@@ -1280,15 +1277,13 @@ impl Fixture {
         Fixture {
             port,
             requests,
-            held: Mutex::new(held),
+            held,
         }
     }
 
     /// The next [`Held`] event; panics after [`COMMAND`] without one.
     pub fn held(&self) -> Held {
         self.held
-            .lock()
-            .unwrap()
             .recv_timeout(COMMAND)
             .expect("a held request's next event")
     }
