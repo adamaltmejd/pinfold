@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 #[cfg(target_os = "macos")]
-use e2e::box_name;
+use e2e::{BASE_IMAGE, box_name};
 use e2e::{Project, TestEnv, base_image, run, tree};
 #[cfg(target_os = "macos")]
 use serde_json::json;
@@ -250,7 +250,7 @@ fn no_mount_below_a_mount(env: &TestEnv) {
     let spec = |inner_guest: &str| {
         json!({
             "name": name,
-            "image": base_image(),
+            "image": BASE_IMAGE,
             "mounts": [
                 { "host": outer, "guest": "/outer" },
                 { "host": inner, "guest": inner_guest },

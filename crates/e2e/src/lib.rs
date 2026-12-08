@@ -817,6 +817,9 @@ fn suite_cache() -> &'static Path {
     })
 }
 
+/// The built-in `base` profile's image, in any cache.
+pub const BASE_IMAGE: &str = "localhost/pinfold/profile-base:latest";
+
 /// The built-in `base` image, which has curl and perl. Building the
 /// built-in `default` profile builds it beneath `default`'s image and that
 /// image's agents, which a project on `default` launches. Images live in
@@ -828,7 +831,7 @@ pub fn base_image() -> &'static str {
         run(env.command().args(["build", "--profile", "default"]), BUILD)
             .ok("pinfold build --profile default");
     });
-    "localhost/pinfold/profile-base:latest"
+    BASE_IMAGE
 }
 
 /// A running box and the `box up` process that owns it. Dropping it closes
