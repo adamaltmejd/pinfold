@@ -190,7 +190,7 @@ pub fn print_help() {
 Project
   -- CMD          Run a command in the project box
   config          Show or edit this project's settings
-  build           Build the selected image; run changed home.sh scripts
+  build           Build the selected image, then its home.sh step
   start           Keep the box running between commands
   stop            Shut down the project box, or another project's by NAME
 
