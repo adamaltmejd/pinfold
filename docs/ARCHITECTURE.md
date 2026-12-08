@@ -566,14 +566,13 @@ The box spec `up` reads from stdin:
 #### Mounts
 
 - A mount's kind is `readonly` by default, or `share`. A share exposes an existing
-  canonical host directory writable on macOS. Linux refuses a share
+  canonical host directory writable on macOS, `.git` included, as a
+  virtio-fs device. Linux refuses a share
   as `spec` before maintenance, artifact preparation, credential resolution,
   claims or resource creation. A box writes to its disks, `/tmp` and share mounts.
   Read-only mounts show the host directory as of `up`; a later host change
   may or may not appear.
-- A share mounts the whole directory writable, `.git` included, as a
-  virtio-fs device. Share
-  sources must be plain directories. Admission resolves their host ancestors
+- Share sources must be plain directories. Admission resolves their host ancestors
   without following a final source symlink.
 - A mount or disk whose destination lies below a share's destination,
   or on macOS below any mount's, refuses as `spec`, so PID 1 creates and
@@ -1531,10 +1530,8 @@ its first block device.
   and shell setup, with no agents, agent seeds or allowlist. `default`
   builds on it and adds the agents' home seeds, its `share/` (Pi's
   `operating-context.ts` extension), `agents/Containerfile` and the
-  agents' hosts as its `allow`: `api.anthropic.com`,
-  `platform.claude.com`, `api.openai.com`, `auth.openai.com`,
-  `chatgpt.com`, `openrouter.ai`, `opencode.ai`, `registry.npmjs.org`,
-  `pi.dev`. A project that names no profile gets
+  agents' hosts as its `allow` (`profile/default/pinfold.toml`). A
+  project that names no profile gets
   `default`. A user profile with the same name replaces the whole
   built-in; a user `base` is also what every other profile builds on.
 - A profile is complete: its `pinfold.toml`, `home/`, `share/`,
