@@ -1278,7 +1278,7 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   (Profiles) and its agent image, or refuses as `image-no-recipe` when neither it nor
   `base` has a Containerfile. It runs no home step and refuses `--home`.
 - A profile or project build gets an empty context: the Containerfile
-  alone, and a profile's `share/` files (Profiles). Files come in by `ADD --checksum` or from the profile image.
+  alone, and a profile's `share/` files (Profiles). Other files come in by `ADD --checksum` or from the profile image.
   Recipe steps use the layer cache. Managed `build --no-cache` forces
   every recipe in it to run in full. Launch never installs agents. A managed build
   first rebuilds each image beneath it that has a recipe, in order:
