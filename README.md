@@ -106,8 +106,8 @@ different one. On macOS you also choose how the box sees the folder:
 share it (the default), so the box edits it and its Git metadata, or use
 an isolated project disk, which starts empty. Linux always uses a project
 disk. A project with a settings file gets no setup questions. If
-the selected managed image is missing, pinfold offers to build it, which
-needs network access, and then starts your command. An explicit `image`
+the selected managed image is missing, pinfold offers to run `pinfold
+build`, which needs network access, and then starts your command. An explicit `image`
 must already be available locally. Rebuild with `pinfold build` if a later
 launch reports `image-outdated`.
 
@@ -307,8 +307,8 @@ build` runs them after the image build, the profile's first, under
 no project mount, folders, routes or `env`. It runs them again only when
 a script or the profile's `share/` files change, the home disk is new, a
 run failed, or with `pinfold build --home`. A running project box skips the step: stop it and build
-again. Write the scripts to be safe to rerun. Starts, and the build a
-first start offers, never run them.
+again. Write the scripts to be safe to rerun. Starts never run them;
+the build a first start offers is `pinfold build` and does.
 
 ## From another agent
 
