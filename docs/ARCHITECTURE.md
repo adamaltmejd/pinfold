@@ -1903,8 +1903,7 @@ ownership until it exits.
 - **Home step:** the selected profile's `home.sh` and the project's
   (Configuration) install into the home disk. Only `pinfold build` of a
   project runs them, after its images, whose ref it has printed; starts
-  never do, though the build a start offers is that build (Image
-  preparation). With neither script, nothing runs and no box starts.
+  never do, though the build a start offers is that build (Images). With neither script, nothing runs and no box starts.
   Otherwise the step runs when `--home` is given or its hash
   differs from the one recorded in the project's state after the last
   successful step on this home disk. The hash is a SHA-256 over each
