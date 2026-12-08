@@ -189,7 +189,7 @@ Arguments after `--` pass literally to the command, including `--help`.
 Command exit codes pass through; a pinfold failure exits 125. CMD owns
 stdout; pinfold diagnostics use stderr.
 
-Add `--json` to `config`, `doctor` and `disk` for structured output;
+Add `--json` to `config`, `doctor`, `disk` and `image` for structured output;
 `pinfold doctor --artifacts --json` lists artifact pins.
 
 The `default` profile, which a project gets unless it names another,
