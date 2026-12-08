@@ -3,6 +3,7 @@
 
 use std::io::{self, Write};
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,12 +15,16 @@ use crate::core::{disk, sha256_hex};
 use crate::formatting::terminal_text;
 use crate::pi::{launch, session, state};
 
-/// One script: its host path for messages, the guest file it is copied
-/// to, and its bytes as read once.
-struct Script {
-    host: String,
-    guest: &'static str,
+/// The guest directory the profile's `home/` files are copied to.
+const PROFILE_HOME: &str = "/tmp/pinfold-profile-home";
+
+/// One copy into the box and the shell that follows it: its name for
+/// messages, the guest file, its bytes as read once.
+struct Step {
+    name: String,
+    guest: String,
     bytes: Vec<u8>,
+    then: &'static str,
 }
 
 /// Run the step for the project at `root` on `image`, the agent image's
@@ -40,8 +45,8 @@ pub(crate) fn run(root: &Path, config: &Config, image: &str, forced: bool) -> io
         ),
     ];
     // Presence, length and bytes of each, so the boundary counts. Then
-    // the profile's share/ files as its image holds them, which adds
-    // nothing for a profile without them.
+    // the profile's home/ files, which adds nothing for a profile without
+    // them.
     let mut hashed = Vec::new();
     for (_, _, bytes) in &slots {
         match bytes {
@@ -53,24 +58,26 @@ pub(crate) fn run(root: &Path, config: &Config, image: &str, forced: bool) -> io
             }
         }
     }
-    // Built-in tables are not in path order; a user's copy is.
-    let mut share: Vec<_> = config.profile.share.iter().collect();
-    share.sort_by(|a, b| Path::new(&a.0).cmp(Path::new(&b.0)));
-    for (path, bytes, executable) in share {
+    // A user's files come in directory order.
+    let mut home: Vec<_> = config.profile.home.iter().collect();
+    home.sort_by(|a, b| a.path.cmp(&b.path));
+    for seed in &home {
+        let path = seed.path.as_os_str().as_bytes();
         hashed.extend((path.len() as u64).to_be_bytes());
-        hashed.extend(path.as_bytes());
-        hashed.push(u8::from(*executable));
-        hashed.extend((bytes.len() as u64).to_be_bytes());
-        hashed.extend(bytes);
+        hashed.extend(path);
+        hashed.push(u8::from(seed.executable));
+        hashed.extend((seed.contents.len() as u64).to_be_bytes());
+        hashed.extend(&seed.contents);
     }
     let hash = sha256_hex(hashed);
-    let scripts: Vec<Script> = slots
+    let scripts: Vec<Step> = slots
         .into_iter()
         .filter_map(|(host, guest, bytes)| {
-            Some(Script {
-                host: terminal_text(&host?.to_string_lossy()),
-                guest,
+            Some(Step {
+                name: terminal_text(&host?.to_string_lossy()),
+                guest: guest.to_string(),
                 bytes: bytes?,
+                then: r#"cd "$HOME" && exec /bin/sh "$1" < /dev/null"#,
             })
         })
         .collect();
@@ -78,12 +85,32 @@ pub(crate) fn run(root: &Path, config: &Config, image: &str, forced: bool) -> io
     if scripts.is_empty() || (!forced && state::home_recorded(&id, &hash)?) {
         return Ok(0);
     }
+    // The profile's home/ files go in first, for the scripts to read.
+    let mut steps = Vec::new();
+    for seed in home {
+        let name = format!("home/{}", terminal_text(&seed.path.to_string_lossy()));
+        let Some(path) = seed.path.to_str() else {
+            return Err(io::Error::other(format!(
+                "home-failed: {name}: path-not-utf8"
+            )));
+        };
+        steps.push(Step {
+            name,
+            guest: format!("{PROFILE_HOME}/{path}"),
+            bytes: seed.contents.clone(),
+            then: match seed.executable {
+                true => r#"chmod 755 "$1""#,
+                false => r#"chmod 644 "$1""#,
+            },
+        });
+    }
+    steps.extend(scripts);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
         let mut signals = Signals::new()?;
-        let result = step(root, config, image, forced, &hash, &scripts, &mut signals).await;
+        let result = step(root, config, image, forced, &hash, &steps, &mut signals).await;
         match signals.last() {
             Some(signal) => Ok(128 + signal as i32),
             None => result,
@@ -97,7 +124,7 @@ async fn step(
     image: &str,
     forced: bool,
     hash: &str,
-    scripts: &[Script],
+    steps: &[Step],
     signals: &mut Signals,
 ) -> io::Result<i32> {
     // Held through the record's publication: `clean --idle` cannot remove
@@ -133,29 +160,29 @@ async fn step(
     };
     let mut failure = None;
     let mut terminal = Some(Shutdown::Signal.terminal());
-    for script in scripts {
-        match run_script(&mut box_, &plan.name, script, signals).await {
+    for step in steps {
+        match run_step(&mut box_, &plan.name, step, signals).await {
             Ran::Exited(Ok(status)) if status.success() => {}
             Ran::Exited(Ok(status)) => {
                 failure = Some(format!(
                     "{} exited with status {}",
-                    script.host,
+                    step.name,
                     crate::cli::exit_code(status)
                 ));
             }
             Ran::Exited(Err(error)) => {
-                failure = Some(format!("{}: {error}", script.host));
+                failure = Some(format!("{}: {error}", step.name));
             }
             Ran::Ended(Ok(ended)) => {
                 failure = Some(format!(
                     "the box ended during {}: {}",
-                    script.host,
+                    step.name,
                     ended.as_str()
                 ));
                 terminal = Some(ended.terminal());
             }
             Ran::Ended(Err(error)) => {
-                failure = Some(format!("the box ended during {}: {error}", script.host));
+                failure = Some(format!("the box ended during {}: {error}", step.name));
                 terminal = None;
             }
             Ran::Signal => failure = Some(String::new()),
@@ -194,30 +221,32 @@ enum Ran {
     Signal,
 }
 
-/// Copy `script` into the box's `/tmp` from stdin, then run it under
-/// `/bin/sh` in `$HOME` with stdin empty and its output on stderr. The
-/// box's end or a signal stops it.
-async fn run_script(box_: &mut Box, name: &str, script: &Script, signals: &mut Signals) -> Ran {
+/// Copy `step`'s bytes into the box from stdin, then run its shell with
+/// output on stderr. A script runs under `/bin/sh` in `$HOME` with stdin
+/// empty. The box's end or a signal stops it.
+async fn run_step(box_: &mut Box, name: &str, step: &Step, signals: &mut Signals) -> Ran {
     let (reader, mut writer) = match crate::core::process::pipe() {
         Ok(pipe) => pipe,
         Err(error) => return Ran::Exited(Err(error)),
     };
-    let bytes = script.bytes.clone();
+    let bytes = step.bytes.clone();
     // A command that ends early closes the pipe, which ends this write.
     std::thread::spawn(move || {
         let _ = writer.write_all(&bytes);
     });
     // A failed stdin relay ends as plain EOF, so the copy's length is
-    // checked: a truncated script must not run and be recorded.
+    // checked: a truncated file must not be used and recorded.
     let argv = [
-        "/bin/sh",
-        "-c",
-        r#"cat > "$1" && [ "$(wc -c < "$1")" -eq "$2" ] && cd "$HOME" && exec /bin/sh "$1" < /dev/null"#,
-        "sh",
-        script.guest,
-        &script.bytes.len().to_string(),
-    ]
-    .map(String::from);
+        "/bin/sh".to_string(),
+        "-c".to_string(),
+        format!(
+            r#"mkdir -p "${{1%/*}}" && cat > "$1" && [ "$(wc -c < "$1")" -eq "$2" ] && {}"#,
+            step.then
+        ),
+        "sh".to_string(),
+        step.guest.clone(),
+        step.bytes.len().to_string(),
+    ];
     let cancel = Arc::new(AtomicBool::new(false));
     let worker_cancel = cancel.clone();
     let name = name.to_string();

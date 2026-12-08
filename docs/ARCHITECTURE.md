@@ -1519,7 +1519,7 @@ its first block device.
 ~/.config/pinfold/profiles/<name>/
   pinfold.toml    config defaults (Configuration)
   Containerfile   optional image recipe
-  home/           seeds for $HOME
+  home/           seeds for $HOME, and the home step's data
   share/          built into its image at /opt/pinfold/profile
   agents/         optional agent recipe, agents/Containerfile (Agent stage)
   home.sh         optional home script (pi layer, Home step)
@@ -1905,7 +1905,7 @@ ownership until it exits.
   differs from the one recorded in the project's state after the last
   successful step on this home disk. The hash is a SHA-256 over each
   script's presence, length and bytes, the profile's first, then each of
-  the profile's `share/` files in path order: its path's length and
+  the profile's `home/` files in path order: its path's length and
   path, its executable bit, its length and bytes. A home disk
   pinfold creates after a record has none. A changed image alone does not
   run it. The step holds launch ownership, so no project box starts
@@ -1916,12 +1916,17 @@ ownership until it exits.
   transient box then starts on the agent image's unique tag: the project
   box less its project mount, folders, routes, configured `env` and
   `PINFOLD_ENV_*`, so its egress is the project's allowlist alone. It
-  copies missing seeds as a start does. In it each script, the
+  copies missing seeds as a start does. pinfold then copies each of the
+  profile's `home/` files to `/tmp/pinfold-profile-home/` at its path
+  there, with its bytes and executable bit (mode 0755 or 0644), for
+  the scripts to read; with no `home/` files the directory is absent.
+  Then each script, the
   profile's first, runs under `/bin/sh` as the box user in `$HOME`,
   stdin empty, its output on `build`'s stderr. A script that exits
-  non-zero, or the box's end, ends the step: stderr gets one
-  `home-failed` line naming the script and its status or the box's
-  reason, and `build` exits 1. The hash is recorded only once every
+  non-zero, a failed copy, or the box's end, ends the step: stderr gets one
+  `home-failed` line naming the script or `home/` file and its status or the box's
+  reason, and `build` exits 1. A copy fails when the box's `/tmp` is
+  full or the file's path is not UTF-8. The hash is recorded only once every
   script succeeded and the box stopped cleanly (Disks). pinfold does not
   know what the scripts do; they must be safe to rerun.
 - **Project mount:** a share appears at the canonical host project path,

@@ -301,8 +301,11 @@ To install user-level tools into the project home, put a `home.sh` in
 the profile, or beside the project's Containerfile, or both. `pinfold
 build` runs them after the image build, the profile's first, under
 `/bin/sh` in a short box on the new image: the project's allowlist, and
-no project mount, folders, routes or `env`. It runs them again only when
-a script or the profile's `share/` files change, the home disk is new, a
+no project mount, folders, routes or `env`. The profile's `home/` files
+are copied to `/tmp/pinfold-profile-home/` in that box first, so a script
+can install settings from them, for example
+`cp -R /tmp/pinfold-profile-home/. "$HOME"`. It runs them again only when
+a script or the profile's `home/` files change, the home disk is new, a
 run failed, or with `pinfold build --home`. A running project box skips the step: stop it and build
 again. Write the scripts to be safe to rerun. Starts never run them,
 except the build a start offers for a missing image (`pinfold build`); a
