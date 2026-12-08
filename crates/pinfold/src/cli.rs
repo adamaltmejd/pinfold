@@ -1972,8 +1972,6 @@ pub(crate) fn exit_code(status: ExitStatus) -> i32 {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
 }
 
-/// A build's context is its Containerfile alone. Other files in a profile
-/// or project configuration directory are not build inputs.
 pub fn build(args: &[String]) -> io::Result<i32> {
     let mut cache = true;
     let mut profile_name = None;
