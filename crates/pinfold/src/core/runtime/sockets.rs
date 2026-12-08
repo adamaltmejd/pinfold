@@ -179,15 +179,28 @@ impl Sockets {
             let _ = remove_directory(&host, OsStr::new(&staging), generation);
             return Err(error);
         }
+        Self::checked(host, directory, vsock, base.join(leaf), generation)
+    }
+
+    fn checked(
+        host: File,
+        directory: File,
+        vsock: File,
+        path: PathBuf,
+        generation: &str,
+    ) -> io::Result<Self> {
         let sockets = Self {
             host: Arc::new(host),
             directory: Arc::new(directory),
             vsock: Arc::new(vsock),
-            path: base.join(leaf),
+            path,
             generation: generation.to_owned(),
         };
         sockets.validate()?;
-        sockets.check_lengths()?;
+        check_length(&sockets.path.join(SOCKET))?;
+        for leaf in VSOCKETS {
+            check_length(&sockets.path.join("v").join(leaf))?;
+        }
         Ok(sockets)
     }
 
@@ -199,16 +212,7 @@ impl Sockets {
         check(&directory, true)?;
         let vsock = directory_at(&directory, OsStr::new("v")).map_err(failure)?;
         check(&vsock, true)?;
-        let sockets = Self {
-            host: Arc::new(host),
-            directory: Arc::new(directory),
-            vsock: Arc::new(vsock),
-            path: base.join(leaf),
-            generation: generation.to_owned(),
-        };
-        sockets.validate()?;
-        sockets.check_lengths()?;
-        Ok(sockets)
+        Self::checked(host, directory, vsock, base.join(leaf), generation)
     }
 
     pub fn validate(&self) -> io::Result<()> {
@@ -225,14 +229,6 @@ impl Sockets {
         check_socket(&self.directory, OsStr::new(SOCKET), true, true)?;
         for leaf in VSOCKETS {
             check_socket(&self.vsock, OsStr::new(leaf), true, true)?;
-        }
-        Ok(())
-    }
-
-    fn check_lengths(&self) -> io::Result<()> {
-        check_length(&self.path.join(SOCKET))?;
-        for leaf in VSOCKETS {
-            check_length(&self.path.join("v").join(leaf))?;
         }
         Ok(())
     }
