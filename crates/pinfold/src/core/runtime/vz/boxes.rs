@@ -5,9 +5,11 @@
 //! generation's vsock socket relays other processes' exec connections.
 
 use std::collections::BTreeMap;
+use std::ffi::CString;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -182,7 +184,16 @@ fn on_apfs(path: &Path) -> io::Result<bool> {
         .ancestors()
         .find(|ancestor| ancestor.exists())
         .unwrap_or(Path::new("/"));
-    Ok(nix::sys::statfs::statfs(existing)?.filesystem_type_name() == "apfs")
+    let path = CString::new(existing.as_os_str().as_bytes())?;
+    // SAFETY: zeroed is a valid statfs; the call fills it.
+    let mut stat: nix::libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid path and a valid statfs.
+    if unsafe { nix::libc::statfs(path.as_ptr(), &mut stat) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the kernel fills the name NUL-terminated.
+    let kind = unsafe { std::ffi::CStr::from_ptr(stat.f_fstypename.as_ptr()) };
+    Ok(kind.to_bytes() == b"apfs")
 }
 
 /// A box's proxy endpoint: VZ's listener for port 3128 hands each

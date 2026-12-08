@@ -305,8 +305,8 @@ no project mount, folders, routes or `env`. It runs them again only when
 a script or the profile's `share/` files change, the home disk is new, a
 run failed, or with `pinfold build --home`. A running project box skips the step: stop it and build
 again. Write the scripts to be safe to rerun. Starts never run them,
-except the build a first start offers (`pinfold build`); a failing script
-fails that start.
+except the build a start offers for a missing image (`pinfold build`); a
+failing script fails that start.
 
 ## From another agent
 
@@ -359,7 +359,7 @@ directory is gone and images of projects with no state. `--dry-run` previews.
 `--idle AGE` (such as `30d`) also removes the current project's state and
 disks if idle with no live box; `--all-projects` widens it to every such
 project. A project whose checkout moved or was deleted keeps its state and
-disks until `--idle AGE --all-projects` or `disk rm`.
+disks; `--idle AGE --all-projects` removes both, `disk rm` the disks.
 
 ## Configuration
 

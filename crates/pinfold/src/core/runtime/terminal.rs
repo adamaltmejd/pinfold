@@ -6,7 +6,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use nix::libc;
-use nix::sys::termios::{SetArg, Termios, cfmakeraw, tcgetattr, tcsetattr};
 
 pub(super) fn window() -> io::Result<Option<(u16, u16)>> {
     if !io::stdout().is_terminal() {
@@ -23,7 +22,7 @@ pub(super) fn window() -> io::Result<Option<(u16, u16)>> {
 // A CLI invocation owns one interactive exec. Main and the exec worker share
 // its snapshot so cancellation cannot restore twice or admit a late mutation.
 struct State {
-    saved: Option<Termios>,
+    saved: Option<libc::termios>,
     ended: bool,
 }
 
@@ -41,11 +40,14 @@ pub(crate) fn restore() -> io::Result<()> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     state.ended = true;
-    let Some(saved) = &state.saved else {
+    let Some(saved) = state.saved else {
         return Ok(());
     };
     if foreground()? {
-        tcsetattr(io::stdin(), SetArg::TCSANOW, saved)?;
+        // SAFETY: restores only this execution's changed settings on its TTY.
+        if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &saved) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
     }
     state.saved = None;
     Ok(())
@@ -76,25 +78,33 @@ impl Raw {
                 "terminal execution is not in the foreground",
             ));
         }
-        let saved = tcgetattr(io::stdin())?;
-        let mut raw = saved.clone();
-        cfmakeraw(&mut raw);
-        if (
-            raw.input_flags,
-            raw.output_flags,
-            raw.control_flags,
-            raw.local_flags,
-            raw.control_chars,
-        ) == (
-            saved.input_flags,
-            saved.output_flags,
-            saved.control_flags,
-            saved.local_flags,
-            saved.control_chars,
-        ) {
+        let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: tcgetattr fills the termios on the stack.
+        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut saved) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut raw = saved;
+        // SAFETY: cfmakeraw updates our copy; tcsetattr reads it.
+        unsafe {
+            libc::cfmakeraw(&mut raw);
+        }
+        if (raw.c_iflag, raw.c_oflag, raw.c_cflag, raw.c_lflag, raw.c_cc)
+            == (
+                saved.c_iflag,
+                saved.c_oflag,
+                saved.c_cflag,
+                saved.c_lflag,
+                saved.c_cc,
+            )
+        {
             return Ok(None);
         }
-        tcsetattr(io::stdin(), SetArg::TCSANOW, &raw)?;
+        // SAFETY: tcsetattr reads our termios copy.
+        unsafe {
+            if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
         state.saved = Some(saved);
         Ok(Some(Self))
     }
