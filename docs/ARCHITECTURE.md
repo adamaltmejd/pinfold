@@ -1903,10 +1903,12 @@ ownership until it exits.
   (Configuration) install into the home disk. Only `pinfold build` of a
   project runs them, after its images, whose ref it has printed; starts
   never do. With neither script, nothing runs and no box starts.
-  Otherwise the step runs when `--home` is given or the scripts' hash
+  Otherwise the step runs when `--home` is given or its hash
   differs from the one recorded in the project's state after the last
   successful step on this home disk. The hash is a SHA-256 over each
-  script's presence, length and bytes, the profile's first. A home disk
+  script's presence, length and bytes, the profile's first, then each of
+  the profile's `share/` files in path order: its path's length and
+  path, its executable bit, its length and bytes. A home disk
   pinfold creates after a record has none. A changed image alone does not
   run it. The step holds launch ownership, so no project box starts
   during it. If the project box is running, the step is skipped: stderr
