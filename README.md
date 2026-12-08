@@ -118,9 +118,8 @@ for problems and `pinfold --help` to list the commands.
 
 For scripts, prepare the project first with `pinfold config edit` and
 `pinfold build`. `config edit` opens
-`~/.config/pinfold/projects/<id>/pinfold.toml`. When the file is missing
-it first creates it with the default mount (share on macOS, disk on
-Linux) and commented examples of the other keys. A project recipe is a
+`~/.config/pinfold/projects/<id>/pinfold.toml`, created with the default
+mount and commented examples when missing. A project recipe is a
 `Containerfile` beside it.
 
 Box work runs as your host uid. The project home, `/home/pinfold`, is a
@@ -176,8 +175,7 @@ package provides. Codex uses HTTP, not WebSockets. Launch agents through PATH.
 An explicit project `routes` table replaces the profile's routes.
 
 A login route grants every process in the box the host login's authority
-over every path at its origin; see [Login routes](docs/ARCHITECTURE.md#egress-proxy)
-and the [threat model](docs/ARCHITECTURE.md#threat-model).
+over every path at its origin ([Login routes](docs/ARCHITECTURE.md#egress-proxy)).
 
 Each `pinfold -- CMD` starts or joins a session; the box ends when no session, Git crossing or `start`
 keep remains, and `pinfold stop` ends everything. Joining keeps the running
@@ -191,13 +189,12 @@ Arguments after `--` pass literally to the command, including `--help`.
 Command exit codes pass through; a pinfold failure exits 125. CMD owns
 stdout; pinfold diagnostics use stderr.
 
-Add `--json` to `config`, `doctor` and `disk` for structured output. Use
-`pinfold doctor --artifacts --json` for artifact pins.
+Add `--json` to `config`, `doctor` and `disk` for structured output;
+`pinfold doctor --artifacts --json` lists artifact pins.
 
 The `default` profile, which a project gets unless it names another,
 installs standalone Pi, native Claude and Codex with its code-mode host
-on PATH, from its `agents/Containerfile`, as the last build on its
-image. `pinfold build` updates them: each build re-resolves stable
+on PATH, from its `agents/Containerfile`. `pinfold build` updates them: each build re-resolves stable
 releases and rebuilds only the agent image when one changed, or
 everything with `--no-cache`. Launch never installs agents. In a running
 box, `cat /opt/pinfold/agents/install.txt` shows the installed versions.
@@ -231,8 +228,8 @@ at the folder's own path. `$PINFOLD_PROJECT` holds the project's path unless you
 Other repositories you clone into `/work` stay in the box: only the
 project crosses, and export, `disk rm` and `clean --idle` take all of `/work`. Rename or
 move the project and it is a new project, with new disks.
-Only committed branches cross; commit local work (a
-WIP commit is enough) to send it in. After the first start has created the disk:
+Only committed work crosses (a WIP commit is enough). After the first
+start has created the disk:
 
 ```sh
 git remote add box pinfold::"$(pwd -P)"   # once, at the project root
@@ -307,8 +304,9 @@ build` runs them after the image build, the profile's first, under
 no project mount, folders, routes or `env`. It runs them again only when
 a script or the profile's `share/` files change, the home disk is new, a
 run failed, or with `pinfold build --home`. A running project box skips the step: stop it and build
-again. Write the scripts to be safe to rerun. Starts never run them;
-the build a first start offers is `pinfold build` and does.
+again. Write the scripts to be safe to rerun. Starts never run them,
+except the build a first start offers (`pinfold build`); a failing script
+fails that start.
 
 ## From another agent
 
@@ -361,7 +359,7 @@ directory is gone and images of projects with no state. `--dry-run` previews.
 `--idle AGE` (such as `30d`) also removes the current project's state and
 disks if idle with no live box; `--all-projects` widens it to every such
 project. A project whose checkout moved or was deleted keeps its state and
-disks; `--idle AGE --all-projects` removes both, `disk rm` the disks.
+disks until `--idle AGE --all-projects` or `disk rm`.
 
 ## Configuration
 
