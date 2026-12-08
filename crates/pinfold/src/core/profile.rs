@@ -71,10 +71,13 @@ fn read_share(root: &Path) -> io::Result<Vec<ShareFile>> {
                     ),
                 )
             })?;
-            let executable = fs::metadata(&full)?.permissions().mode() & 0o111 != 0;
-            Ok((name.to_string(), fs::read(&full)?, executable))
+            Ok((name.to_string(), fs::read(&full)?, executable(&full)?))
         })
         .collect()
+}
+
+fn executable(path: &Path) -> io::Result<bool> {
+    Ok(fs::metadata(path)?.permissions().mode() & 0o111 != 0)
 }
 
 pub(crate) fn write_share(files: &[ShareFile], root: &Path) -> io::Result<()> {
@@ -109,6 +112,8 @@ pub struct Seed {
     /// The path under `$HOME`.
     pub path: PathBuf,
     pub contents: Vec<u8>,
+    /// Kept in the home step's copy; a seed itself is written 0644.
+    pub executable: bool,
 }
 
 /// One profile, as much of it as pinfold uses. Its files are its own.
@@ -210,6 +215,7 @@ impl Profile {
                 .map(|(path, contents)| Seed {
                     path: PathBuf::from(path),
                     contents: contents.to_vec(),
+                    executable: false,
                 })
                 .collect(),
             share: share
@@ -295,8 +301,12 @@ fn load_dir(name: &str, root: &Path) -> io::Result<Profile> {
     let home = home
         .into_iter()
         .map(|path| {
-            let contents = fs::read(home_dir.join(&path))?;
-            Ok(Seed { path, contents })
+            let full = home_dir.join(&path);
+            Ok(Seed {
+                contents: fs::read(&full)?,
+                executable: executable(&full)?,
+                path,
+            })
         })
         .collect::<io::Result<_>>()?;
     Ok(Profile {
@@ -359,8 +369,14 @@ pub fn write_profile(source: &Profile, target: &Path) -> io::Result<()> {
         fs::write(target.join("Containerfile"), bytes)?;
     }
     fs::write(target.join("pinfold.toml"), &source.config)?;
-    let seeds = source.home.iter().map(|seed| (&seed.path, &seed.contents));
-    write_files(seeds, &target.join("home"))?;
+    let home = target.join("home");
+    write_files(
+        source.home.iter().map(|seed| (&seed.path, &seed.contents)),
+        &home,
+    )?;
+    for seed in source.home.iter().filter(|seed| seed.executable) {
+        fs::set_permissions(home.join(&seed.path), fs::Permissions::from_mode(0o755))?;
+    }
     write_share(&source.share, &target.join("share"))?;
     if let Some(bytes) = &source.agents {
         write_files([("Containerfile", bytes)], &target.join("agents"))?;
