@@ -1270,7 +1270,7 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   and its stdout discarded, and retries admission with the original argv.
   Declining exits 125. A failed build exits without running CMD. A missing explicit image names
   the image and requires local preparation. Without interactive I/O a missing
-  managed image refuses and names the build command.
+  managed image refuses and names `pinfold build`.
   `pinfold build` builds the selected recipe and its agent image, and
   prints the agent image's ref. An explicit image refuses as
   `image-no-recipe`.
@@ -1278,7 +1278,7 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   (Profiles) and its agent image, or refuses as `image-no-recipe` when neither it nor
   `base` has a Containerfile. It runs no home step and refuses `--home`.
 - A profile or project build gets an empty context: the Containerfile
-  alone. Files come in by `ADD --checksum` or from the profile image.
+  alone, and a profile's `share/` files (Profiles). Files come in by `ADD --checksum` or from the profile image.
   Recipe steps use the layer cache. Managed `build --no-cache` forces
   every recipe in it to run in full. Launch never installs agents. A managed build
   first rebuilds each image beneath it that has a recipe, in order:
@@ -1316,7 +1316,7 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   runs, the recipe's with the steps pinfold appends, or for a profile
   with `share/` files, that of it and those files together. Before a project-command launch, and in doctor,
   changed or unrecorded recipe inputs produce an `image-outdated`
-  hint with the rebuild command. A launch checks each image beneath the
+  hint naming `pinfold build`. A launch checks each image beneath the
   agent image the same way, even before it is rebuilt. An image whose
   recorded base is not the id of the image it now builds on, or that
   records a base when there is none, also names `image-outdated`. Explicit
