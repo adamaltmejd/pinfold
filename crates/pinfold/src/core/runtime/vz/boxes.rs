@@ -30,7 +30,7 @@ use crate::core::runtime::sockets::Sockets;
 use crate::core::runtime::vsock::{self, Dial};
 use crate::core::runtime::{Stopped, running, tmp_image};
 use crate::core::{artifacts, pipe, proxy};
-use crate::init::exec_wire::{FrameReader, read_frame, write_frame};
+use crate::init::exec_wire::{FrameReader, write_frame};
 use crate::init::{CONTROL_PORT, EXEC_PORT, HEARTBEAT};
 
 /// `psi=1`: the guest reports pressure for the memory controller (Memory).
@@ -483,14 +483,7 @@ fn memory_stream(guest: &Guest, cancel: &AtomicBool) -> io::Result<UnixStream> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(BROKER_DEADLINE))?;
     write_frame(&mut stream, HEARTBEAT, &[])?;
-    match read_frame(&mut stream)? {
-        (HEARTBEAT, _) => {}
-        (kind, _) => {
-            return Err(io::Error::other(format!(
-                "the box answered the memory stream with frame {kind}"
-            )));
-        }
-    }
+    vsock::answer(&mut stream, HEARTBEAT)?;
     stream.set_nonblocking(true)?;
     Ok(stream)
 }

@@ -358,14 +358,9 @@ pub(crate) fn fetch_cancellable(
 
     // The box's listing and bundle are untrusted. Every branch name passes
     // check-ref-format under the namespace, and every new tag name as
-    // itself, before git sees it in a refspec or a ref update. A bundled
-    // head lands at an object the bundle carries, which index-pack checks
-    // with fsck, or one the host already holds connected: fetch's own
-    // connectivity check covers a head whose objects are already here. A
-    // listed branch or lightweight tag the bundle leaves out lands only at
-    // a commit this remote's refs already reach. Every object the box sends
-    // lands in a quarantine first, so a rejected bundle leaves none of its
-    // bytes in REPO.
+    // itself, before git sees it in a refspec or a ref update. Every object
+    // the box sends lands in a quarantine first, so a rejected bundle
+    // leaves none of its bytes in REPO.
     let quarantine = Quarantine::new(repo, cancel)?;
     // Objects the box's pack itself carries, not bases `--fix-thin` copied
     // in from REPO: a head among them came from the box.

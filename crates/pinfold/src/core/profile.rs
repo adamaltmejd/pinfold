@@ -81,26 +81,29 @@ fn executable(path: &Path) -> io::Result<bool> {
 }
 
 pub(crate) fn write_share(files: &[ShareFile], root: &Path) -> io::Result<()> {
-    write_files(files.iter().map(|(path, bytes, _)| (path, bytes)), root)?;
-    for (path, _, executable) in files {
-        if *executable {
-            fs::set_permissions(root.join(path), fs::Permissions::from_mode(0o755))?;
-        }
-    }
-    Ok(())
+    write_files(
+        files
+            .iter()
+            .map(|(path, bytes, executable)| (path, bytes, *executable)),
+        root,
+    )
 }
 
-/// Write each file under `root`, creating its parents.
+/// Write each file under `root`, creating its parents; an executable one
+/// gets mode 0755.
 fn write_files(
-    files: impl IntoIterator<Item = (impl AsRef<Path>, impl AsRef<[u8]>)>,
+    files: impl IntoIterator<Item = (impl AsRef<Path>, impl AsRef<[u8]>, bool)>,
     root: &Path,
 ) -> io::Result<()> {
-    for (path, contents) in files {
+    for (path, contents, executable) in files {
         let target = root.join(path);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(target, contents)?;
+        fs::write(&target, contents)?;
+        if executable {
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o755))?;
+        }
     }
     Ok(())
 }
@@ -369,17 +372,16 @@ pub fn write_profile(source: &Profile, target: &Path) -> io::Result<()> {
         fs::write(target.join("Containerfile"), bytes)?;
     }
     fs::write(target.join("pinfold.toml"), &source.config)?;
-    let home = target.join("home");
     write_files(
-        source.home.iter().map(|seed| (&seed.path, &seed.contents)),
-        &home,
+        source
+            .home
+            .iter()
+            .map(|seed| (&seed.path, &seed.contents, seed.executable)),
+        &target.join("home"),
     )?;
-    for seed in source.home.iter().filter(|seed| seed.executable) {
-        fs::set_permissions(home.join(&seed.path), fs::Permissions::from_mode(0o755))?;
-    }
     write_share(&source.share, &target.join("share"))?;
     if let Some(bytes) = &source.agents {
-        write_files([("Containerfile", bytes)], &target.join("agents"))?;
+        write_files([("Containerfile", bytes, false)], &target.join("agents"))?;
     }
     if let Some(bytes) = &source.home_script {
         fs::write(target.join("home.sh"), bytes)?;

@@ -283,12 +283,7 @@ impl Vmm {
 
     /// `/proc/PID/status` fields.
     fn status(&self) -> std::collections::BTreeMap<String, String> {
-        fs::read_to_string(format!("/proc/{}/status", self.pid))
-            .unwrap()
-            .lines()
-            .filter_map(|line| line.split_once(':'))
-            .map(|(key, value)| (key.to_string(), value.trim().to_string()))
-            .collect()
+        crate::privilege::status(&fs::read_to_string(format!("/proc/{}/status", self.pid)).unwrap())
     }
 
     /// The Unix sockets the VMM holds that are bound to a path, as its

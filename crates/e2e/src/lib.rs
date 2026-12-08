@@ -1231,7 +1231,7 @@ impl Request {
 pub struct Fixture {
     port: u16,
     requests: Arc<Mutex<Vec<Request>>>,
-    held: Mutex<Receiver<Held>>,
+    held: Receiver<Held>,
 }
 
 /// What a fixture serving [`Answer::Hold`] reports of a request it holds.
@@ -1280,15 +1280,13 @@ impl Fixture {
         Fixture {
             port,
             requests,
-            held: Mutex::new(held),
+            held,
         }
     }
 
     /// The next [`Held`] event; panics after [`COMMAND`] without one.
     pub fn held(&self) -> Held {
         self.held
-            .lock()
-            .unwrap()
             .recv_timeout(COMMAND)
             .expect("a held request's next event")
     }

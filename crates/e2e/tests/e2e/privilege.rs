@@ -18,8 +18,8 @@ const SYS_UNSHARE: u32 = 97;
 const SYS_UNSHARE: u32 = 272;
 const CLONE_NEWUSER: u32 = 0x1000_0000;
 
-/// `/proc/PID/status`'s identity fields, as `perl` prints them in the box.
-fn status(text: &str) -> BTreeMap<String, String> {
+/// `/proc/PID/status` fields, from its text.
+pub(crate) fn status(text: &str) -> BTreeMap<String, String> {
     text.lines()
         .filter_map(|line| line.split_once(':'))
         .map(|(key, value)| (key.to_string(), value.trim().to_string()))

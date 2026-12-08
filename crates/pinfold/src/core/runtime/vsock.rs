@@ -48,7 +48,7 @@ pub(crate) trait Dial {
 
 /// Read the answer to a request: the payload of a frame of `kind`, or the
 /// guest's FAILED text as the error.
-fn answer(stream: &mut impl Read, kind: u8) -> io::Result<Vec<u8>> {
+pub(super) fn answer(stream: &mut impl Read, kind: u8) -> io::Result<Vec<u8>> {
     let (got, payload) = read_frame(stream)?;
     match got {
         _ if got == kind => Ok(payload),
