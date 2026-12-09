@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -298,11 +299,12 @@ pub fn remove_paths(paths: Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
-/// The bytes a file or directory holds, without following symlinks. An
-/// unreadable entry counts as nothing.
+/// The bytes a file or directory allocates on the host, without following
+/// symlinks, so a sparse file counts its written blocks, not its length.
+/// An unreadable entry counts as nothing.
 pub fn path_bytes(path: &Path) -> u64 {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => metadata.len(),
+        Ok(metadata) if metadata.is_file() => metadata.blocks() * 512,
         Ok(metadata) if metadata.is_dir() => fs::read_dir(path)
             .map(|entries| {
                 entries
