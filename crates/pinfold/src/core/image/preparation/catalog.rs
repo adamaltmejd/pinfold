@@ -618,17 +618,7 @@ fn shared_lease(id: &str) -> io::Result<Flock<File>> {
 /// while a removal uses this answer.
 pub fn leased(id: &str) -> io::Result<bool> {
     digest_hex(id)?;
-    match Flock::lock(
-        ownership::open_lock(&key(id)?)?,
-        FlockArg::LockExclusiveNonblock,
-    ) {
-        Ok(lock) => {
-            drop(lock);
-            Ok(false)
-        }
-        Err((_, nix::errno::Errno::EWOULDBLOCK)) => Ok(true),
-        Err((_, error)) => Err(error.into()),
-    }
+    Ok(ownership::try_lock(&key(id)?, FlockArg::LockExclusiveNonblock)?.is_none())
 }
 
 fn read_catalog() -> io::Result<Catalog> {
