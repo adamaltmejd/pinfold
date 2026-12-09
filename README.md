@@ -384,8 +384,8 @@ GIT_AUTHOR_EMAIL = { from = "MY_AGENT_EMAIL" }
 Layers replace `env` name by name: the project over the profile. A
 missing `from` variable refuses the start.
 
-For a single command, forward host variables with `PINFOLD_ENV_<NAME>`.
-It wins over `env`.
+When the box starts, forward host variables with `PINFOLD_ENV_<NAME>`.
+It wins over `env`; a session joining the box must hold the same values.
 
 The proxy lets through only the hosts in `allow` and the configured
 routes. A request to any other host gets a 403 carrying `Proxy-Status: pinfold`
@@ -430,7 +430,8 @@ The box's `git`, `gh` and `curl` then reach `github.com`,
 `api.github.com` and `uploads.github.com` by their real names, and
 `git@github.com:` remotes are rewritten to HTTPS. The proxy replaces any
 credential the box sends to these hosts with the token. They need no `allow`
-entry. The box can use the token but never read it. Prefer a fine-grained
+entry. The box never holds the token, though an upstream that echoes it
+hands it back. Prefer a fine-grained
 token scoped to the one repository the box works on, with only the permissions it needs.
 
 Release download (public and private repositories), upload and

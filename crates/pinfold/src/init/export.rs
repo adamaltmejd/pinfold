@@ -6,10 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
-use super::{
-    ABORT, CONTENT_BYTES, ENTRIES, METADATA_BYTES, PATH_BYTES, STREAM_DIR, STREAM_END,
-    STREAM_EXECUTABLE, STREAM_FILE, STREAM_SYMLINK,
-};
+use super::{ABORT, STREAM_DIR, STREAM_END, STREAM_EXECUTABLE, STREAM_FILE, STREAM_SYMLINK};
 
 pub(crate) fn run(args: &[String]) -> io::Result<()> {
     let [root] = args else {
@@ -19,11 +16,10 @@ pub(crate) fn run(args: &[String]) -> io::Result<()> {
     if !fs::symlink_metadata(root)?.is_dir() {
         return Err(io::Error::other("spec: export root is not a directory"));
     }
-    let mut budget = Budget::default();
     let mut output = io::BufWriter::new(io::stdout().lock());
-    if let Err(error) = send(root, Path::new(""), &mut output, &mut budget) {
+    // The host's receiver enforces every limit and stops the box on a breach.
+    if let Err(error) = send(root, Path::new(""), &mut output) {
         let reason = match error.kind() {
-            io::ErrorKind::FileTooLarge => b'l',
             io::ErrorKind::InvalidData => b's',
             _ => b'f',
         };
@@ -35,39 +31,11 @@ pub(crate) fn run(args: &[String]) -> io::Result<()> {
     output.flush()
 }
 
-#[derive(Default)]
-struct Budget {
-    entries: u64,
-    metadata: u64,
-    content: u64,
-}
-
-fn send(
-    root: &Path,
-    relative: &Path,
-    output: &mut impl Write,
-    budget: &mut Budget,
-) -> io::Result<()> {
-    // Depth and byte limits also bound stack usage and temporary paths.
-    if relative.components().count() > 256 {
-        return Err(io::Error::new(
-            io::ErrorKind::FileTooLarge,
-            "export nesting",
-        ));
-    }
+fn send(root: &Path, relative: &Path, output: &mut impl Write) -> io::Result<()> {
     for entry in fs::read_dir(root.join(relative))? {
         let entry = entry?;
         let path = relative.join(entry.file_name());
         let bytes = path.as_os_str().as_bytes();
-        budget.entries += 1;
-        budget.metadata += bytes.len() as u64;
-        if budget.entries > ENTRIES || bytes.len() > PATH_BYTES || budget.metadata > METADATA_BYTES
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::FileTooLarge,
-                "export metadata",
-            ));
-        }
         let source = root.join(&path);
         let metadata = fs::symlink_metadata(&source)?;
         let kind = metadata.file_type();
@@ -101,20 +69,13 @@ fn send(
                     && fs::read_dir(&source)
                         .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
                 if !housekeeping {
-                    send(root, &path, output, budget)?;
+                    send(root, &path, output)?;
                 }
             }
             STREAM_SYMLINK => {
                 let target = fs::read_link(source)?;
                 let target = target.as_os_str().as_bytes();
-                budget.metadata += target.len() as u64;
                 output.write_all(&(target.len() as u32).to_be_bytes())?;
-                if target.len() > PATH_BYTES || budget.metadata > METADATA_BYTES {
-                    return Err(io::Error::new(
-                        io::ErrorKind::FileTooLarge,
-                        "export symlink",
-                    ));
-                }
                 output.write_all(target)?;
             }
             _ => {
@@ -128,11 +89,6 @@ fn send(
                 }
                 let size = metadata.len();
                 output.write_all(&size.to_be_bytes())?;
-                budget.content = budget
-                    .content
-                    .checked_add(size)
-                    .filter(|sum| *sum <= CONTENT_BYTES)
-                    .ok_or_else(|| io::Error::new(io::ErrorKind::FileTooLarge, "export content"))?;
                 if io::copy(&mut Read::by_ref(&mut file).take(size), output)? != size {
                     return Err(io::ErrorKind::UnexpectedEof.into());
                 }

@@ -197,7 +197,8 @@ Cancellation discards a result without dialing.
 An abandoned lookup holds nothing of pinfold's: no credential, socket, lock
 or policy reference. Unmount has a 30-second absolute deadline.
 
-Preflight refuses box startup on a macOS older than 26. Inventory and
+Preflight refuses box startup on a macOS older than 26, with the token
+`macos`. Inventory and
 cleanup remain available there.
 
 macOS is Apple silicon only. Preflight requires a pinfold executable
@@ -207,14 +208,15 @@ binary is signed and `update` installs it unchanged. Without the
 entitlement or APFS, `up` is refused as `runtime`, with the token
 `entitlement` or `apfs`. There is no unsigned fallback.
 
-Linux is x64 only. Preflight requires a user other than root, `/dev/kvm`
-readable and writable by the user (the `kvm` group), unprivileged user
-namespaces, Landlock ABI 5 or later (Linux 6.10+), `mkfs.ext4`
-(e2fsprogs), and a statically linked pinfold executable: it is also the
-guest init, so one with a `PT_INTERP` program header is refused with the
-token `static` before any disk is prepared. Without user
-namespaces or Landlock ABI 5, `up` is refused as `runtime`, naming the missing requirement's token
-(below); there is no unjailed fallback.
+Linux is x64 only. Preflight requires, each named by its token: a user
+other than root (`root`), `/dev/kvm` readable and writable by the user
+(`kvm`), unprivileged user namespaces (`userns`),
+Landlock ABI 5 or later, Linux 6.10+ (`landlock`), `mkfs.ext4` from
+e2fsprogs (`mkfs`), and a statically linked pinfold executable
+(`static`): it is also the guest init, so one with a `PT_INTERP` program
+header is refused before any disk is prepared. Without one, `up` is
+refused as `runtime`, naming each missing requirement's token; there is
+no unjailed fallback.
 
 Where AppArmor restricts unprivileged user namespaces
 (`kernel.apparmor_restrict_unprivileged_userns=1`, Ubuntu 24.04+'s
@@ -1869,13 +1871,8 @@ disk and not cleaned.
 `clean --dry-run` above 20 GiB. `doctor` runs no maintenance and changes no pinfold
 state or artifacts. It reports allocated backing-file bytes without
 booting or reading a cache filesystem; catalog inspection needs no runtime.
-On Linux, failed preflight reports missing host requirements
-independently of each other: `root` names a run as uid 0, `static` a
-pinfold executable with a dynamic loader, `kvm` an
-inaccessible `/dev/kvm`, `mkfs` a missing `mkfs.ext4`, `userns`
-unprivileged user namespaces turned off, `userns-apparmor` them restricted
-by AppArmor without pinfold's profile, `landlock` no Landlock or an ABI
-below 5. On macOS it reports `entitlement` and `apfs` (Runtimes).
+Failed preflight reports each missing host requirement's token
+(Runtimes); on Linux each independently of the others.
 
 A launch holds shared project ownership before recording its run, through
 box teardown. Deleting project state or caches requires exclusive project
