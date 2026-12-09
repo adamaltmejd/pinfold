@@ -174,7 +174,7 @@ impl Route {
 }
 
 /// Where a route name leads.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum Route {
     /// `host:port`: a host service.
@@ -185,6 +185,68 @@ pub enum Route {
     /// `{ "login": HARNESS, "provider"?: P, "from"?: VAR, "to"?: ORIGIN }`:
     /// the proxy dials the harness's origin with the harness's own headers.
     Login(Login),
+}
+
+// By hand so an unknown key is refused by name: untagged reports only that
+// no variant matched. A `login` key picks [`Login`], else [`Inject`].
+impl<'de> Deserialize<'de> for Route {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Route;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a host:port string or a route object")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Route, E> {
+                Ok(Route::Address(value.to_string()))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Route, A::Error> {
+                use serde::de::Error;
+                let object = serde_json::Map::deserialize(
+                    serde::de::value::MapAccessDeserializer::new(map),
+                )?;
+                let login = object.contains_key("login");
+                let parse = |object| {
+                    let value = serde_json::Value::Object(object);
+                    if login {
+                        serde_json::from_value(value).map(Route::Login)
+                    } else {
+                        serde_json::from_value(value).map(Route::Inject)
+                    }
+                };
+                // serde quotes a misplaced value, which may be a literal
+                // token: the refusal comes from a copy with every string and
+                // number blanked, which fails at the same key.
+                parse(object.clone()).map_err(|_| match parse(blank(object)) {
+                    Err(error) => A::Error::custom(error),
+                    Ok(_) => A::Error::custom("invalid route"),
+                })
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+fn blank(
+    object: serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    use serde_json::Value;
+    fn value(item: Value) -> Value {
+        match item {
+            Value::String(_) => Value::String("…".into()),
+            Value::Number(_) => Value::Number(0.into()),
+            Value::Array(items) => Value::Array(items.into_iter().map(value).collect()),
+            Value::Object(object) => Value::Object(blank(object)),
+            other => other,
+        }
+    }
+    object
+        .into_iter()
+        .map(|(key, item)| (key, value(item)))
+        .collect()
 }
 
 /// A login route: the token stays in the proxy's process and pinfold
