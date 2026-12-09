@@ -190,8 +190,9 @@ fn only_allowlisted_hosts_get_through() {
     // Sabotage (run): skip the proxy's `100 Continue` in `forward`; the
     // 100-continue upload then waits past curl's bound (28); or forward a
     // body other than the box's, and the fixture answers 400. Sabotage
-    // (not run): drop the 417 in both `plain` and `route`; the other
-    // expectation then reaches the fixture (418). Sabotage (not run): give
+    // (not run): drop the 417 in both `plain` and `route`; the refused
+    // request, which opens with `100-continue`, then gets no `100 Continue`
+    // and curl stops at its bound (28). Sabotage (not run): give
     // `refuse`'s `Proxy-Status` a fixed `details`, rename the parameter,
     // drop the field, or send it only with a 403; a refusal's response (the
     // 417 included) then no longer names its logged reason.
@@ -266,11 +267,14 @@ fn only_allowlisted_hosts_get_through() {
     let line = |host: &str, decision: &str, reason: &str| {
         vec![(host.to_string(), decision.to_string(), reason.to_string())]
     };
-    let plain = |url: &str| curl(&env, &name, &["-o", "/dev/null", "-w", "%{http_code}", url]);
-
+    // Sabotage (not run): in core/proxy.rs's `parse_plain`, take `host`
+    // from the request's Host header instead of the absolute URI. The
+    // plain request to api.github.com naming example.com in Host is then
+    // refused, and the one to example.com naming api.github.com in Host
+    // goes out.
     // Controls: the tunnel opens and TLS completes, and plain HTTP is
-    // forwarded. GitHub's own status is not asserted: it may rate-limit a
-    // shared CI address.
+    // forwarded, whatever name the Host header gives. GitHub's own status
+    // is not asserted: it may rate-limit a shared CI address.
     let (github, lines) = logged(&|| connect(&["https://api.github.com/"]));
     assert_eq!(
         (github.code, github.stdout.as_str()),
@@ -279,7 +283,21 @@ fn only_allowlisted_hosts_get_through() {
     );
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0].1, "allowed", "{lines:?}");
-    let (github, lines) = logged(&|| plain("http://api.github.com/"));
+    let (github, lines) = logged(&|| {
+        curl(
+            &env,
+            &name,
+            &[
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                "-H",
+                "Host: example.com",
+                "http://api.github.com/",
+            ],
+        )
+    });
     assert_eq!(github.code, 0, "{github:?}");
     assert_ne!(
         github.stdout, "403",
@@ -306,6 +324,8 @@ fn only_allowlisted_hosts_get_through() {
         assert_eq!(lines, line(target, "refused", reason));
         assert_eq!(details, Some(lines[0].2.clone()), "{refused:?}");
     }
+    // Plain HTTP to example.com is refused though its Host header names
+    // api.github.com.
     let (refused, lines) = logged(&|| {
         curl(
             &env,
@@ -317,6 +337,8 @@ fn only_allowlisted_hosts_get_through() {
                 "-",
                 "-w",
                 "%{http_code}",
+                "-H",
+                "Host: api.github.com",
                 "http://example.com/",
             ],
         )
@@ -386,29 +408,28 @@ fn only_allowlisted_hosts_get_through() {
 
     // A client that waits for `100 Continue` before its body gets it from
     // the proxy, inside curl's 20-second bound; any other expectation is
-    // refused before the fixture is dialed.
-    let expect = |value: &str, host: &str| {
-        curl(
-            &env,
-            &name,
-            &[
-                "--expect100-timeout",
-                "600",
-                "-H",
-                &format!("Expect: {value}"),
-                "--data-binary",
-                &upload,
-                "-o",
-                "/dev/null",
-                "-D",
-                "-",
-                "-w",
-                "%{http_code}",
-                &format!("http://{host}/upload"),
-            ],
-        )
+    // refused before the fixture is dialed. Each value is its own field.
+    let expect = |values: &[&str], host: &str| {
+        let fields: Vec<String> = values.iter().map(|v| format!("Expect: {v}")).collect();
+        let url = format!("http://{host}/upload");
+        let mut argv = vec!["--expect100-timeout", "600"];
+        for field in &fields {
+            argv.extend(["-H", field.as_str()]);
+        }
+        argv.extend([
+            "--data-binary",
+            &upload,
+            "-o",
+            "/dev/null",
+            "-D",
+            "-",
+            "-w",
+            "%{http_code}",
+            &url,
+        ]);
+        curl(&env, &name, &argv)
     };
-    let continued = expect("100-continue", "model.internal");
+    let continued = expect(&["100-continue"], "model.internal");
     assert_eq!(
         (continued.code, proxy_status(&continued.stdout).1),
         (0, "200"),
@@ -421,7 +442,19 @@ fn only_allowlisted_hosts_get_through() {
         "the model fixture's requests: {requests:?}"
     );
     assert!(requests[0].header("expect").is_empty(), "{requests:?}");
-    let (refused, lines) = logged(&|| expect("x-pinfold-test", "fixture.internal"));
+    // Sabotage (run, Linux): in core/proxy.rs's `parse_request`, answer
+    // when any member is `100-continue`. The request whose second field
+    // holds another expectation then reaches the fixture's 418. Judging
+    // only the first or only the last `Expect` field (not run) fails the
+    // same way.
+    // Another expectation in a middle field, between two `100-continue`
+    // ones, is refused.
+    let (refused, lines) = logged(&|| {
+        expect(
+            &["100-continue", "x-pinfold-test", "100-continue"],
+            "fixture.internal",
+        )
+    });
     let (details, code) = proxy_status(&refused.stdout);
     assert_eq!((refused.code, code), (0, "417"), "{refused:?}");
     assert_eq!(
