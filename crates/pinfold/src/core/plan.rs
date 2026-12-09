@@ -209,17 +209,43 @@ impl<'de> Deserialize<'de> for Route {
                     serde::de::value::MapAccessDeserializer::new(map),
                 )?;
                 let login = object.contains_key("login");
-                let value = serde_json::Value::Object(object);
-                if login {
-                    serde_json::from_value(value).map(Route::Login)
-                } else {
-                    serde_json::from_value(value).map(Route::Inject)
-                }
-                .map_err(A::Error::custom)
+                let parse = |object| {
+                    let value = serde_json::Value::Object(object);
+                    if login {
+                        serde_json::from_value(value).map(Route::Login)
+                    } else {
+                        serde_json::from_value(value).map(Route::Inject)
+                    }
+                };
+                // serde quotes a misplaced string, which may be a literal
+                // token: the refusal comes from a copy with every string
+                // blanked, which fails at the same key.
+                parse(object.clone()).map_err(|_| match parse(blank_strings(object)) {
+                    Err(error) => A::Error::custom(error),
+                    Ok(_) => A::Error::custom("invalid route"),
+                })
             }
         }
         deserializer.deserialize_any(Visitor)
     }
+}
+
+fn blank_strings(
+    object: serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Map<String, serde_json::Value> {
+    use serde_json::Value;
+    fn blank(value: Value) -> Value {
+        match value {
+            Value::String(_) => Value::String("…".into()),
+            Value::Array(items) => Value::Array(items.into_iter().map(blank).collect()),
+            Value::Object(object) => Value::Object(blank_strings(object)),
+            other => other,
+        }
+    }
+    object
+        .into_iter()
+        .map(|(key, value)| (key, blank(value)))
+        .collect()
 }
 
 /// A login route: the token stays in the proxy's process and pinfold
@@ -231,7 +257,11 @@ pub struct Login {
     /// The agent the login belongs to.
     pub login: String,
     /// pi's provider, one of [`PI_PROVIDERS`]; only pi names one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub provider: Option<String>,
     /// The token's [`Source`]. claude, github and pi need one; codex takes
     /// none: its token comes from the host helper.
@@ -242,7 +272,11 @@ pub struct Login {
     )]
     pub from: Option<String>,
     /// The origin to dial instead of the harness's own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub to: Option<String>,
 }
 
