@@ -48,9 +48,6 @@ pub(crate) const TAG_EXISTS_DETAIL: &str = "a pushed tag already exists in the b
 /// The prefix of a fetch's quarantine under REPO's objects dir.
 const QUARANTINE: &str = "pinfold-incoming-";
 
-/// The bytes of a box command's stderr kept for a `failed` detail.
-const STDERR_KEPT: u64 = 16 << 10;
-
 /// `$1` is GUEST_REPO, `$2` the host's object format, the rest refspecs
 /// of full ref names: forced ones into `refs/remotes/host/*` or
 /// `refs/tags/*`, unforced ones into `refs/tags/*`. The bundle arrives on
@@ -940,7 +937,6 @@ fn receive(
         cancel,
         sink,
         &mut errors,
-        STDERR_KEPT as usize,
     )?;
     let status = child.finish()?;
     // A rejected listing closes the pipe, so the box's git then fails

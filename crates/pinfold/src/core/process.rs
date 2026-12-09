@@ -513,15 +513,7 @@ pub(crate) fn output_cancellable(
         io::Result::Ok(true)
     };
     let input = input.unwrap_or_default();
-    if pump(
-        || child.exited(),
-        &mut pipes,
-        input,
-        cancel,
-        sink,
-        &mut err,
-        16 * 1024,
-    )? {
+    if pump(|| child.exited(), &mut pipes, input, cancel, sink, &mut err)? {
         return Err(io::ErrorKind::BrokenPipe.into());
     }
     Ok(Output {
@@ -530,6 +522,9 @@ pub(crate) fn output_cancellable(
         stderr: err,
     })
 }
+
+/// The bytes of a child's stderr `pump` keeps.
+const STDERR_KEPT: usize = 16 << 10;
 
 /// Write INPUT to a child's stdin, feed its stdout to SINK and keep its
 /// stderr's first STDERR_KEPT bytes in ERRORS, until EXITED reports its
@@ -547,7 +542,6 @@ pub(crate) fn pump<E: From<io::Error>>(
     cancel: &AtomicBool,
     mut sink: impl FnMut(&[u8]) -> Result<bool, E>,
     errors: &mut Vec<u8>,
-    stderr_kept: usize,
 ) -> Result<bool, E> {
     let (stdin, stdout, stderr) = pipes;
     let fds = [
@@ -589,7 +583,7 @@ pub(crate) fn pump<E: From<io::Error>>(
             }
         }
         feed(stdout, &mut sink)?;
-        drain(stderr, errors, Some(stderr_kept))?;
+        drain(stderr, errors, Some(STDERR_KEPT))?;
         if let Some(time) = exit
             && ((stdout.is_none() && stderr.is_none()) || time.elapsed() >= Duration::from_secs(1))
         {
