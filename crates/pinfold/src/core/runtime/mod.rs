@@ -231,22 +231,23 @@ pub(crate) fn new_image(
     deadline: Option<Instant>,
 ) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
-    let made = fs::OpenOptions::new()
+    cancel.map_or(Ok(()), crate::core::pipe::check_cancel)?;
+    let sized = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .custom_flags(nix::libc::O_NOFOLLOW)
         .open(path)?
-        .set_len(bytes)
-        .and_then(|()| {
-            #[cfg(target_os = "linux")]
-            return firecracker::vm::format(path, options, input, cancel, deadline);
-            #[cfg(target_os = "macos")]
-            return {
-                let _ = deadline;
-                vz::formatter::format(path, options, input, cancel)
-            };
-        });
+        .set_len(bytes);
+    let made = sized.and_then(|()| {
+        #[cfg(target_os = "linux")]
+        return firecracker::vm::format(path, options, input, cancel, deadline);
+        #[cfg(target_os = "macos")]
+        return {
+            let _ = deadline;
+            vz::formatter::format(path, options, input, cancel)
+        };
+    });
     if made.is_err() {
         let _ = fs::remove_file(path);
     }
