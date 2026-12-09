@@ -492,7 +492,50 @@ pub(crate) fn output_cancellable(
     }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = GroupChild::spawn(command)?;
-    let (mut stdin, mut stdout, mut stderr) = child.pipes();
+    let mut pipes = child.pipes();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let sink = |bytes: &[u8]| {
+        out.extend_from_slice(bytes);
+        io::Result::Ok(true)
+    };
+    let input = input.unwrap_or_default();
+    if pump(
+        || child.exited(),
+        &mut pipes,
+        input,
+        cancel,
+        sink,
+        &mut err,
+        16 * 1024,
+    )? {
+        return Err(io::ErrorKind::BrokenPipe.into());
+    }
+    Ok(Output {
+        status: child.finish()?,
+        stdout: out,
+        stderr: err,
+    })
+}
+
+/// Write INPUT to a child's stdin, feed its stdout to SINK and keep its
+/// stderr's first STDERR_KEPT bytes in ERRORS, until EXITED reports its
+/// exit and its pipes close, or 1 s after the exit. SINK returning false
+/// closes stdout. Returns whether stdin lost bytes. The caller reaps the
+/// child, also on an error or cancellation.
+pub(crate) fn pump<E: From<io::Error>>(
+    mut exited: impl FnMut() -> io::Result<bool>,
+    pipes: &mut (
+        Option<impl Write + AsFd>,
+        Option<impl Read + AsFd>,
+        Option<impl Read + AsFd>,
+    ),
+    mut input: &[u8],
+    cancel: &AtomicBool,
+    mut sink: impl FnMut(&[u8]) -> Result<bool, E>,
+    errors: &mut Vec<u8>,
+    stderr_kept: usize,
+) -> Result<bool, E> {
+    let (stdin, stdout, stderr) = pipes;
     let fds = [
         stdin.as_ref().map(AsFd::as_fd),
         stdout.as_ref().map(AsFd::as_fd),
@@ -501,18 +544,16 @@ pub(crate) fn output_cancellable(
     for pipe in fds.into_iter().flatten() {
         super::pipe::nonblocking(&pipe, "crossing")?;
     }
-    let mut input = input.unwrap_or_default();
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut exited = None;
+    let mut exit = None;
     let mut input_failed = false;
     let mut wait = ExitWait::new();
     loop {
-        if exited.is_none() && child.exited()? {
-            exited = Some(Instant::now());
+        if exit.is_none() && exited()? {
+            exit = Some(Instant::now());
             input_failed |= !input.is_empty();
             stdin.take();
         }
-        if exited.is_none() {
+        if exit.is_none() {
             check_cancel(cancel)?;
         }
         if input.is_empty() {
@@ -530,22 +571,15 @@ pub(crate) fn output_cancellable(
                         error.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
                     ) => {}
-                Err(error) => return Err(error),
+                Err(error) => return Err(error.into()),
             }
         }
-        drain(&mut stdout, &mut out, None)?;
-        drain(&mut stderr, &mut err, Some(16 * 1024))?;
-        if let Some(time) = exited
+        feed(stdout, &mut sink)?;
+        drain(stderr, errors, Some(stderr_kept))?;
+        if let Some(time) = exit
             && ((stdout.is_none() && stderr.is_none()) || time.elapsed() >= Duration::from_secs(1))
         {
-            if input_failed {
-                return Err(io::ErrorKind::BrokenPipe.into());
-            }
-            return Ok(Output {
-                status: child.finish()?,
-                stdout: out,
-                stderr: err,
-            });
+            return Ok(input_failed);
         }
         let mut ready: Vec<PollFd> = [
             (stdin.as_ref().map(AsFd::as_fd), PollFlags::POLLOUT),
@@ -591,23 +625,35 @@ pub(crate) fn drain<R: Read>(
     kept: &mut Vec<u8>,
     limit: Option<usize>,
 ) -> io::Result<()> {
+    feed(pipe, |bytes| {
+        let retain = limit.map_or(bytes.len(), |limit| {
+            bytes.len().min(limit.saturating_sub(kept.len()))
+        });
+        kept.extend_from_slice(&bytes[..retain]);
+        Ok(true)
+    })
+}
+
+/// Read what a nonblocking PIPE holds now into SINK, closing it at EOF or
+/// when SINK returns false.
+fn feed<R: Read, E: From<io::Error>>(
+    pipe: &mut Option<R>,
+    mut sink: impl FnMut(&[u8]) -> Result<bool, E>,
+) -> Result<(), E> {
     let Some(reader) = pipe.as_mut() else {
         return Ok(());
     };
     let mut bytes = [0u8; 8192];
     for _ in 0..8 {
         match reader.read(&mut bytes) {
-            Ok(0) => {
+            Ok(read) if read == 0 || !sink(&bytes[..read])? => {
                 pipe.take();
                 return Ok(());
             }
-            Ok(read) => {
-                let retain = limit.map_or(read, |limit| read.min(limit.saturating_sub(kept.len())));
-                kept.extend_from_slice(&bytes[..retain]);
-            }
+            Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
     }
     Ok(())
