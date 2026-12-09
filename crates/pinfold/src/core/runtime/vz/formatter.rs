@@ -8,7 +8,6 @@ use std::ffi::CString;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::RecvTimeoutError;
@@ -19,7 +18,7 @@ use nix::fcntl::FlockArg;
 
 use super::{Config, Event, Vm};
 use crate::core::runtime::exec_transport::put;
-use crate::core::runtime::{MKFS_BASE, boot};
+use crate::core::runtime::{MKFS_BASE, TMP_BYTES, TMP_MKFS_OPTIONS, boot, new_image};
 use crate::core::{artifacts, disk, ownership, pipe};
 use crate::init::exec_wire::{FAILED, FrameReader, write_frame};
 use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY};
@@ -102,13 +101,7 @@ pub(crate) fn tmp_image(image: &Path, cancel: Option<&AtomicBool>) -> io::Result
     if template.is_file() {
         return clone(&template, image);
     }
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(image)?
-        .set_len(super::super::TMP_BYTES)?;
-    format(image, &super::super::TMP_MKFS_OPTIONS, None, cancel)?;
+    new_image(image, TMP_BYTES, &TMP_MKFS_OPTIONS, None, cancel, None)?;
     fs::create_dir_all(template.parent().expect("the template has a directory"))?;
     let staging = template.with_extension(format!("ext4.{}", std::process::id()));
     let _ = fs::remove_file(&staging);

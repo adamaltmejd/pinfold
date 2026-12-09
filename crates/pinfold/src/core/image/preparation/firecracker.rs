@@ -11,8 +11,8 @@ use std::time::Instant;
 
 use super::catalog;
 use super::job::JOB_TIME;
+pub(super) use super::{empty_disk, input_disk};
 use crate::core::artifacts;
-use crate::core::pipe::check_cancel;
 use crate::core::plan::Plan;
 use crate::core::process::Listener as UnixListener;
 use crate::core::runtime::firecracker::{jail, vm};
@@ -131,16 +131,4 @@ impl Vm {
         killed?;
         reaped.map(drop)
     }
-}
-
-// Each mkfs run has the job's time from its start.
-pub(super) fn empty_disk(path: &Path, bytes: u64, cancel: &AtomicBool) -> io::Result<()> {
-    check_cancel(cancel)?;
-    catalog::new_file(path)?.set_len(bytes)?;
-    let deadline = Some(Instant::now() + JOB_TIME);
-    vm::format(path, &[] as &[&str], None, Some(cancel), deadline)
-}
-
-pub(super) fn input_disk(input: &Path, disk: &Path, cancel: &AtomicBool) -> io::Result<()> {
-    vm::mount_image(input, disk, Some(cancel), Some(Instant::now() + JOB_TIME))
 }

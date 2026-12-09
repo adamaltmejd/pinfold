@@ -14,13 +14,11 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
-use super::catalog;
+pub(super) use super::{empty_disk, input_disk};
 use crate::core::artifacts;
-use crate::core::pipe::check_cancel;
 use crate::core::runtime::{
-    self,
     sockets::Sockets,
-    vz::{self, Config, Event, formatter},
+    vz::{self, Config, Event},
 };
 
 /// The files that shape a converted root here, beside the shared ones.
@@ -182,16 +180,4 @@ fn watch(
         Ok(()) => io::Error::other(detail),
         Err(error) => io::Error::other(format!("{detail}; stopping it: {error}")),
     })
-}
-
-pub(super) fn empty_disk(path: &Path, bytes: u64, cancel: &AtomicBool) -> io::Result<()> {
-    check_cancel(cancel)?;
-    catalog::new_file(path)?.set_len(bytes)?;
-    formatter::format(path, &[] as &[&str], None, Some(cancel))
-}
-
-pub(super) fn input_disk(input: &Path, disk: &Path, cancel: &AtomicBool) -> io::Result<()> {
-    let (options, kib) = runtime::input_image(input, Some(cancel))?;
-    catalog::new_file(disk)?.set_len(kib << 10)?;
-    formatter::format(disk, &options, Some(input), Some(cancel))
 }
