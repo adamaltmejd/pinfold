@@ -135,11 +135,7 @@ pub const STREAM_EXECUTABLE: u8 = b'x';
 pub const STREAM_SYMLINK: u8 = b'l';
 pub const STREAM_END: u8 = 0;
 
-/// Limits of a disk export (`init send`) stream, and its abort tag.
-pub(crate) const ENTRIES: u64 = 65_536;
-pub(crate) const PATH_BYTES: usize = 4096;
-pub(crate) const METADATA_BYTES: u64 = 16 << 20;
-pub(crate) const CONTENT_BYTES: u64 = 64 << 30;
+/// A disk export (`init send`) stream's abort tag.
 pub(crate) const ABORT: u8 = b'!';
 
 /// A blocking socket's writes, each failing with `TimedOut` after `timeout`

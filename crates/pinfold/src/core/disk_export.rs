@@ -19,10 +19,13 @@ use super::r#box::{Box, Shutdown, Signals, UpError};
 use super::plan::{Disk, Plan};
 use super::process::AsyncCommandGuard;
 use super::runtime;
-use crate::init::{
-    ABORT, CONTENT_BYTES, ENTRIES, METADATA_BYTES, PATH_BYTES, STREAM_DIR, STREAM_END,
-    STREAM_EXECUTABLE, STREAM_FILE, STREAM_SYMLINK,
-};
+use crate::init::{ABORT, STREAM_DIR, STREAM_END, STREAM_EXECUTABLE, STREAM_FILE, STREAM_SYMLINK};
+
+/// Limits of a disk export stream. The box's side is untrusted.
+const ENTRIES: u64 = 65_536;
+const PATH_BYTES: usize = 4096;
+const METADATA_BYTES: u64 = 16 << 20;
+const CONTENT_BYTES: u64 = 64 << 30;
 
 /// The caller chooses files to cross; this operation never reads Pi policy.
 pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i32> {
@@ -269,7 +272,6 @@ async fn receive(
         let tag = input.read_u8().await?;
         if tag == ABORT {
             return Err(io::Error::other(match input.read_u8().await? {
-                b'l' => "limit: disk export helper limit",
                 b's' => "spec: disk export contains a special file",
                 _ => "failed: disk export helper failed",
             }));
