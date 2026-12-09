@@ -1,14 +1,14 @@
 ---
 name: code-cleanup
-description: Audit pinfold's whole tree for yagni, duplication, wrong-altitude fixes and unmeasured cost, then land the deletions — directly, one commit per module, or as a written ticket when a change is a rework. Hands every control-touching or feature-removing finding to Adam as a spec question. Load this when asked for a cleanup, yagni, simplification or consolidation review of pinfold, and before every release, where it is followed by the spec pass and the tag.
+description: Audit pinfold's whole tree for yagni, duplication, wrong-altitude fixes and unmeasured cost, then land the deletions — directly, one commit per module, or as a written ticket when a change is a rework. Hands every control-touching or feature-removing finding to Adam as a spec question. Load this when asked for a cleanup, yagni, simplification or consolidation review of pinfold, and before every minor or major release, where it is followed by the spec pass and the tag.
 ---
 
 # /code-cleanup
 
 AGENTS.md says the tree stays lean; this file is the recipe. Run it before
-a release and whenever the tree feels fat. Preconditions: main is green,
-no other runtime suite is using the image store, and the operator has the
-sitting.
+a minor or major release and whenever the tree feels fat. Preconditions:
+main is green, no other runtime suite is using the image store, and the
+operator has the sitting.
 
 The pass reads the whole tree, not only a diff.
 
@@ -174,9 +174,10 @@ table with before and after columns, the possible net from step 2 beside
 the landed net, each commit or written ticket and what it removed, Adam's list
 with his answers, and the rejected list with its conditions.
 
-Before a release, the same file then carries the spec pass from AGENTS.md.
-Then run `scripts/bump-pins.py --suffix-list`: a release is how pins move,
-harnesses included. The allow entries it prints as newly refused or no
+Before a minor or major release, the same file then carries the spec pass
+from AGENTS.md. A patch release skips the pass and starts here. Run
+`scripts/bump-pins.py --suffix-list`: a release is how pins move, harnesses
+included. The allow entries it prints as newly refused or no
 longer refused go under the notes' "Caller changes". Commit the moved pins
 with the workspace version bump, run the Mac suite and wait for CI on the
 push, then tag `v<version>` and push the tag; the release workflow refuses a

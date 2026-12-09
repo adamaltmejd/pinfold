@@ -31,8 +31,8 @@ rules for changing the repository.
   case, a duplicate. Fewer lines is the usual evidence, not the gate; a
   consolidation that adds an abstraction and removes nothing is
   rejected. A proposal must name the guarantee or bug it serves.
-- Before each release, the `code-cleanup` skill with `test-audit`'s
-  sweep: a whole-tree read for yagni, duplication, wrong-altitude fixes,
+- Before each minor or major release, the `code-cleanup` skill with
+  `test-audit`'s sweep: a whole-tree read for yagni, duplication, wrong-altitude fixes,
   unmeasured cost and assertion blocks under the bar, landed one commit
   per module, or recorded as a written ticket when a module needs rework; then the
   operator's spec pass over ARCHITECTURE.md and
@@ -41,9 +41,10 @@ rules for changing the repository.
   reports the release's delete/add ratio, the largest source file,
   ARCHITECTURE.md's line count and how many findings became written
   tickets, in a dated `docs/archive` file.
-  Nightly dependency and toolchain pin releases inherit that audit from the
-  latest release. No unreleased implementation changes may accompany them.
-  They require the Linux x64 suite, the full Mac suite and all release
+  Patch releases and nightly dependency and toolchain pin releases
+  inherit that audit from the latest minor or major release. No unreleased
+  implementation changes may accompany a nightly. A nightly requires the
+  Linux x64 suite, the full Mac suite and all release
   builds. Action commit pins change only in
   reviewed manual updates.
 - Every GitHub release's notes carry a "Caller changes" heading: each
