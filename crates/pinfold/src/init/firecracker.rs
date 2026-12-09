@@ -751,11 +751,7 @@ fn as_box_user(uid: u32, gid: u32, operation: impl FnOnce() -> io::Result<()>) -
         ForkResult::Child => {
             drop(errors);
             let result = (|| -> io::Result<()> {
-                nix::unistd::setgroups(&[])?;
-                nix::unistd::setgid(Gid::from_raw(gid))?;
-                nix::unistd::setuid(Uid::from_raw(uid))?;
-                set_capabilities(0)?;
-                nix::sys::prctl::set_no_new_privs()?;
+                drop_to_user(uid, gid)?;
                 operation()
             })();
             if let Err(error) = result {
@@ -1173,14 +1169,18 @@ fn exec_service(request: &Request, host: UnixStream, mut dropped: io::PipeReader
     }
 }
 
-/// Join the work cgroup, out of the OOM killer's reach, then drop to the
-/// box user with every capability set empty and `no_new_privs`.
+/// Join the work cgroup, out of the OOM killer's reach, then [`drop_to_user`].
 fn become_box_user(uid: u32, gid: u32) -> io::Result<()> {
     fs::write(format!("{WORK}/cgroup.procs"), "0")?;
     // The modern ABI sets the inherited unprivileged floor. The deprecated
     // ABI keeps the service immune without lowering that floor (#199).
     fs::write("/proc/self/oom_score_adj", "-999")?;
     fs::write("/proc/self/oom_adj", "-17")?;
+    drop_to_user(uid, gid)
+}
+
+/// From root, become the box user with every capability set empty and `no_new_privs`.
+fn drop_to_user(uid: u32, gid: u32) -> io::Result<()> {
     drop_bounding(0)?;
     nix::unistd::setgroups(&[])?;
     let (uid, gid) = (Uid::from_raw(uid), Gid::from_raw(gid));
@@ -1190,8 +1190,7 @@ fn become_box_user(uid: u32, gid: u32) -> io::Result<()> {
     // Nothing may set it again (#158).
     nix::unistd::setresuid(uid, uid, uid)?;
     set_capabilities(0)?;
-    nix::sys::prctl::set_no_new_privs()?;
-    Ok(())
+    Ok(nix::sys::prctl::set_no_new_privs()?)
 }
 
 /// The box's environment, set once by `up` and held in memory.

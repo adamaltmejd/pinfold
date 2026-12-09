@@ -41,7 +41,7 @@ fn host_uid() -> String {
 
 #[test]
 fn nothing_can_gain_privileges() {
-    // Sabotage (run): drop `drop_bounding(0)` from `become_box_user` in
+    // Sabotage (run): drop `drop_bounding(0)` from `drop_to_user` in
     // init/firecracker.rs: CapBnd is then PID 1's full set. Each block below names its own.
     // The plain child and unshare(0) are the positive controls.
     let image = base_image();
@@ -109,7 +109,7 @@ fn nothing_can_gain_privileges() {
     // `no_new_privs`; PID 1 then shows `NoNewPrivs` 0.
     // Sabotage: drop the keep-only step from `boot` in
     // init/firecracker.rs, and PID 1 keeps every set. For the service, set
-    // `PR_SET_KEEPCAPS` before `setresuid` in `become_box_user` and drop
+    // `PR_SET_KEEPCAPS` before `setresuid` in `drop_to_user` and drop
     // `set_capabilities(0)`: the service keeps CapPrm, which exec clears
     // for the grandchild above, so only this block sees it.
     {
