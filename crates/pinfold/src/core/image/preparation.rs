@@ -16,14 +16,13 @@ use vz as vmm;
 
 use std::fs::{self, File};
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use nix::fcntl::Flock;
 
-use crate::core::{artifacts, ownership, runtime, sha256_hex};
+use crate::core::{artifacts, clean, ownership, runtime, sha256_hex};
 use crate::dirs;
 
 pub use catalog::{list as list_images, remove as remove_image, resolve as resolve_image};
@@ -90,24 +89,5 @@ fn input_disk(input: &Path, disk: &Path, cancel: &AtomicBool) -> io::Result<()> 
 }
 
 pub fn build_cache_bytes() -> io::Result<u64> {
-    allocated_bytes(&cache()?.1)
-}
-
-fn allocated_bytes(path: &Path) -> io::Result<u64> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error),
-    };
-    if metadata.is_file() {
-        return Ok(metadata.blocks() * 512);
-    }
-    if !metadata.is_dir() {
-        return Ok(0);
-    }
-    let mut bytes = 0;
-    for entry in fs::read_dir(path)? {
-        bytes += allocated_bytes(&entry?.path())?;
-    }
-    Ok(bytes)
+    Ok(clean::path_bytes(&cache()?.1))
 }
