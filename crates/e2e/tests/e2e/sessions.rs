@@ -94,9 +94,8 @@ fn a_projects_sessions_share_one_box() {
     // which a join runs too. The first launch that joins then asks `op` as well,
     // and the stand-in logs more than one call.
     // The one that started the box asked `op` once; the other joined
-    // without it. The value is the box's.
+    // without it.
     assert_eq!(op_calls(&op), [REFERENCE], "op calls");
-    assert_eq!(b.ask("printenv E2E_SESSION_OP"), [OP_VALUE]);
 
     // One box serves the project: one owner, one generation.
     let id = project
@@ -121,11 +120,24 @@ fn a_projects_sessions_share_one_box() {
         .expect("a generation")
         .to_string();
 
+    // Sabotage (not run): give a joined session's command the environment
+    // its own Join snapshot resolves, where an `op` source has no value,
+    // not the started box's. The join then prints no `op` value.
     // Control: a client whose `from` variable holds the same value joins,
-    // and sees both sessions' files in that box's own /tmp.
-    let both = ["--", "cat", "/tmp/e2e-a", "/tmp/e2e-b"];
+    // sees both sessions' files in that box's own /tmp, and has the `op`
+    // value the start read, though its own stand-in refuses every read.
+    let both = [
+        "--",
+        "sh",
+        "-c",
+        "cat /tmp/e2e-a /tmp/e2e-b > /dev/null && printenv E2E_SESSION_OP",
+    ];
     let joined = run(&mut session("one", &both, &refusing), COMMAND);
-    assert_eq!(joined.code, 0, "{joined:?}");
+    assert_eq!(
+        (joined.code, joined.stdout.trim()),
+        (0, OP_VALUE),
+        "{joined:?}"
+    );
 
     // The same command with another value is refused, naming the differing
     // field.
@@ -165,13 +177,6 @@ fn a_projects_sessions_share_one_box() {
         );
         assert_eq!(out.code, code, "{out:?}");
     }
-    // No join asked `op`.
-    assert_eq!(
-        op_calls(&refusing),
-        Vec::<String>::new(),
-        "op calls on joins"
-    );
-
     // Sabotage (not run): in init/session.rs's `signal`, signal the command's
     // leader alone with `kill`, not its process group with `killpg`. A's background
     // child then outlives A's client and `tail --pid` times out.
@@ -191,9 +196,27 @@ fn a_projects_sessions_share_one_box() {
         ["0"]
     );
 
-    // After the file's allowlist changes, the started one still decides:
+    // Sabotage (run, Linux): in pi/session_snapshot.rs's `differences`,
+    // drop the `allow` comparison. The client launched after the allowlist
+    // changes then joins and exits 0, not 125.
+    // After the file's allowlist changes, a new client is refused naming
+    // `allow`, and for the running session the started one still decides:
     // the newly listed host is refused and the started one goes through.
     configure("example.com", REFERENCE);
+    let moved = run(&mut session("one", &both, &refusing), COMMAND);
+    assert_eq!(moved.code, 125, "{moved:?}");
+    let named: Vec<&str> = tokens(&moved.stderr).collect();
+    assert!(
+        named.contains(&"config-changed") && named.contains(&"allow"),
+        "{}",
+        moved.stderr
+    );
+    // No later client asked `op`.
+    assert_eq!(
+        op_calls(&refusing),
+        Vec::<String>::new(),
+        "op calls on joins"
+    );
     let log = env
         .state_home()
         .join("pinfold/runs")

@@ -92,6 +92,22 @@ fn disks_persist_and_attach_exclusively() {
         refusal(env.start(&spec(&reader, &disk, true))),
         "disk-in-use"
     );
+    // Nor is the disk removed while the dead box's claim stands.
+    // Sabotage (run, Linux): in core/disk.rs's `remove`, skip a holder
+    // whose `name_alive` is false. `disk rm` then removes the disk and
+    // exits 0. The same skip in `record_attachments` is caught above.
+    let rm = |env: &TestEnv| {
+        let out = run(env.command().args(["disk", "rm", &disk, "--json"]), COMMAND);
+        (out.code, json_lines(&out.stdout))
+    };
+    let (code, lines) = rm(&env);
+    assert_eq!(code, 1, "{lines:?}");
+    assert_eq!(
+        (&lines[0]["event"], &lines[0]["reason"]),
+        (&json!("refused"), &json!("disk-in-use")),
+        "{}",
+        lines[0]
+    );
     let pruned = run(env.command().args(["box", "prune"]), COMMAND);
     assert_eq!(pruned.code, 0, "{pruned:?}");
     assert_eq!(
@@ -145,21 +161,6 @@ fn disks_persist_and_attach_exclusively() {
         allocated()
     };
 
-    // An attached disk is not removed.
-    // Sabotage (not run): in core/disk.rs's `remove`, skip the attachment
-    // check. `disk rm` then removes the attached disk and exits 0.
-    let rm = |env: &TestEnv| {
-        let out = run(env.command().args(["disk", "rm", &disk, "--json"]), COMMAND);
-        (out.code, json_lines(&out.stdout))
-    };
-    let (code, lines) = rm(&env);
-    assert_eq!(code, 1, "{lines:?}");
-    assert_eq!(
-        (&lines[0]["event"], &lines[0]["reason"]),
-        (&json!("refused"), &json!("disk-in-use")),
-        "{}",
-        lines[0]
-    );
     drop(recovery);
     let stopped = allocated();
     assert!(stopped + MOVED <= deleted, "{deleted} -> {stopped}");

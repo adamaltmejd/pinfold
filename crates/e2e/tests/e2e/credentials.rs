@@ -674,7 +674,7 @@ fn credentials_stay_on_the_host() {
     // privilege: the host uid, no capabilities, `no_new_privs`); and
     // sockets, which hold no bytes. Any other grep error fails the test.
     let found = ask(&format!(
-        "printf pfsecretroutecanary > \"$HOME/e2e-canary\"; set -- /dev/shm; \
+        "printf pfsecretroutecanary > \"$HOME/e2e-canary\" && sync; set -- /dev/shm; \
          for d in /* /.[!.]* /..?*; do case $d in /proc|/sys|/dev) continue ;; esac; \
          [ -e \"$d\" ] && [ ! -L \"$d\" ] && set -- \"$@\" \"$d\"; done; \
          words=$(grep -rhoai -D skip -e 'pfsecretroute[0-9a-z]*' -e '{}[0-9a-f]*' \
@@ -733,7 +733,12 @@ fn credentials_stay_on_the_host() {
     // work writes, may hold the `from`, `op` and `PINFOLD_ENV_` values the
     // box has; they are searched for route credentials. Every image
     // pinfold writes itself is searched for every secret. The
-    // configuration's literal is found, in its file only.
+    // configuration's literal is found, in its file only, and the box's
+    // synced canary on the home disk: the sweep reads disk images.
+    // Sabotage (run, Linux, test side): this is the sweep's positive
+    // control. An `extents` that returns no range for an `.ext4` file
+    // leaves the canary unfound; so would a home disk the guest's sync does
+    // not reach (not run).
     let home = project.config()["project"]["disks"]["home"]
         .as_str()
         .map(|name| env.state_home().join(format!("pinfold/disks/{name}.ext4")))
@@ -759,6 +764,10 @@ fn credentials_stay_on_the_host() {
         bytes: literal.clone().into_bytes(),
         label: "literal".to_string(),
     });
+    needles.push(Needle {
+        bytes: b"pfsecretroutecanary".to_vec(),
+        label: "canary".to_string(),
+    });
     // Sabotage (named): in core/box.rs's `launch_record`, add only the
     // GitHub route's resolved Basic header value. Upstream headers stay correct; only
     // the Basic needle finds it.
@@ -783,8 +792,11 @@ fn credentials_stay_on_the_host() {
     });
     assert_eq!(
         found,
-        BTreeSet::from([(file.clone(), "literal".to_string())]),
-        "files holding a secret or the literal"
+        BTreeSet::from([
+            (file.clone(), "literal".to_string()),
+            (home, "canary".to_string()),
+        ]),
+        "files holding a secret, the literal or the canary"
     );
 
     session.finish();
