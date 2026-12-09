@@ -22,7 +22,7 @@ use crate::core::pipe::check_cancel;
 use crate::core::plan::{Plan, Values};
 use crate::core::proxy;
 use crate::core::runtime::sockets::Sockets;
-use crate::core::runtime::{MKFS_BASE, Stopped, TMP_BYTES, TMP_MKFS_OPTIONS, tmp_image};
+use crate::core::runtime::{MKFS_BASE, Stopped, TMP_BYTES, TMP_MKFS_OPTIONS, new_image, tmp_image};
 use crate::init::CONTROL_PORT;
 
 /// Exactly these: no secret ever reaches a kernel command line.
@@ -76,7 +76,7 @@ pub fn prepare(
     let init_disk = state_dir.join("init.ext4");
     write_init_disk(&init_disk, Some(cancel), None)?;
     let tmp = tmp_image(state_dir);
-    image(&tmp, TMP_BYTES, &TMP_MKFS_OPTIONS, None, Some(cancel), None)?;
+    new_image(&tmp, TMP_BYTES, &TMP_MKFS_OPTIONS, None, Some(cancel), None)?;
     let mut mounts = Vec::new();
     for (index, mount) in plan.mounts.iter().enumerate() {
         let disk = state_dir.join(format!("mount{index}.ext4"));
@@ -129,28 +129,7 @@ pub(crate) fn mount_image(
 ) -> io::Result<()> {
     let (options, kib) = super::super::input_image(host, cancel)?;
     let _ = fs::remove_file(disk);
-    image(disk, kib << 10, &options, Some(host), cancel, deadline)
-}
-
-/// Replace `disk` with a sparse image of `bytes`, mode 0600, that
-/// [`format`] makes ext4.
-fn image(
-    disk: &Path,
-    bytes: u64,
-    options: &[impl AsRef<OsStr>],
-    input: Option<&Path>,
-    cancel: Option<&AtomicBool>,
-    deadline: Option<Instant>,
-) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(disk)?
-        .set_len(bytes)?;
-    format(disk, options, input, cancel, deadline)
+    new_image(disk, kib << 10, &options, Some(host), cancel, deadline)
 }
 
 /// Format `image` as ext4 with the host's `mkfs.ext4`, [`MKFS_BASE`] and

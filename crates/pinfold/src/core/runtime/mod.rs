@@ -209,28 +209,47 @@ pub(crate) fn tmp_image(state_dir: &Path) -> PathBuf {
     state_dir.join("tmp.ext4")
 }
 
-/// Create an empty disk of `bytes`: a new sparse image, mode 0600,
-/// formatted with its root the user's. The image is closed before it
-/// is formatted, and removed if that fails: a formatter VM that still
-/// holds it keeps writing an unlinked file.
+/// Create an empty disk of `bytes`, formatted with its root the user's.
 pub fn create_disk(name: &str, bytes: u64) -> io::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
     let path = disk_path(name)?;
-    std::fs::create_dir_all(path.parent().expect("a disk path has a directory"))?;
-    let made = std::fs::OpenOptions::new()
+    fs::create_dir_all(path.parent().expect("a disk path has a directory"))?;
+    new_image(&path, bytes, &disk_mkfs_options(), None, None, None)
+}
+
+/// Make `path` a new sparse image of `bytes`, mode 0600, that the
+/// platform's formatter makes ext4 with `options`, copying in the tree at
+/// `input`. The image is closed before it is formatted, and removed if
+/// that fails: a formatter VM that still holds it keeps writing an
+/// unlinked file. On macOS the formatter's own deadline replaces
+/// `deadline`.
+pub(crate) fn new_image(
+    path: &Path,
+    bytes: u64,
+    options: &[impl AsRef<str> + AsRef<std::ffi::OsStr>],
+    input: Option<&Path>,
+    cancel: Option<&AtomicBool>,
+    deadline: Option<Instant>,
+) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    cancel.map_or(Ok(()), crate::core::pipe::check_cancel)?;
+    let sized = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&path)?
-        .set_len(bytes)
-        .and_then(|()| {
-            #[cfg(target_os = "linux")]
-            return firecracker::vm::format(&path, &disk_mkfs_options(), None, None, None);
-            #[cfg(target_os = "macos")]
-            return vz::formatter::format(&path, &disk_mkfs_options(), None, None);
-        });
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(path)?
+        .set_len(bytes);
+    let made = sized.and_then(|()| {
+        #[cfg(target_os = "linux")]
+        return firecracker::vm::format(path, options, input, cancel, deadline);
+        #[cfg(target_os = "macos")]
+        return {
+            let _ = deadline;
+            vz::formatter::format(path, options, input, cancel)
+        };
+    });
     if made.is_err() {
-        let _ = std::fs::remove_file(&path);
+        let _ = fs::remove_file(path);
     }
     made
 }
