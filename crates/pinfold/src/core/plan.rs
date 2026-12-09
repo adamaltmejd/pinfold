@@ -209,8 +209,9 @@ impl<'de> Deserialize<'de> for Route {
             ) -> Result<Route, A::Error> {
                 use serde::de::Error;
                 // A number is caught before the JSON conversion, which turns
-                // TOML's inf and nan into null, read as an absent key. No
-                // route key takes a number.
+                // TOML's inf and nan into null, read as an absent key. Every
+                // route key but `headers` takes a string or null, so a wrong
+                // type is refused here, naming the key.
                 #[derive(Deserialize)]
                 #[serde(untagged)]
                 enum Item {
@@ -219,13 +220,25 @@ impl<'de> Deserialize<'de> for Route {
                 }
                 let mut object = serde_json::Map::new();
                 while let Some(key) = map.next_key::<String>()? {
-                    match map.next_value()? {
-                        Item::Number(_) => {
+                    let value = match map.next_value()? {
+                        Item::Number(_) => None,
+                        Item::Other(value) => Some(value),
+                    };
+                    match value {
+                        Some(value) if key == "headers" => object.insert(key, value),
+                        Some(value @ (serde_json::Value::String(_) | serde_json::Value::Null)) => {
+                            object.insert(key, value)
+                        }
+                        _ => {
+                            let expected = if key == "headers" {
+                                "a map"
+                            } else {
+                                "a string"
+                            };
                             return Err(A::Error::custom(format!(
-                                "route key `{key}`: invalid type: number, expected a string"
+                                "route key `{key}`: invalid type, expected {expected}"
                             )));
                         }
-                        Item::Other(value) => object.insert(key, value),
                     };
                 }
                 let login = object.contains_key("login");
