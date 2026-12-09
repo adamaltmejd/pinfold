@@ -912,7 +912,7 @@ fn receive(
     cancel: &AtomicBool,
 ) -> Result<Refs, CrossingError> {
     check_cancel(cancel)?;
-    let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let mut pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let mut receiver = Receiver {
         file: bundle.map(File::create).transpose()?,
         width,
@@ -935,7 +935,7 @@ fn receive(
     // The box's status, not a short write to it, decides the outcome.
     pump(
         || Ok(child.exited()),
-        pipes,
+        &mut pipes,
         input,
         cancel,
         sink,

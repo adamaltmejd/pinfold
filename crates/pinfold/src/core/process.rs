@@ -492,7 +492,7 @@ pub(crate) fn output_cancellable(
     }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = GroupChild::spawn(command)?;
-    let pipes = child.pipes();
+    let mut pipes = child.pipes();
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let sink = |bytes: &[u8]| {
         out.extend_from_slice(bytes);
@@ -501,7 +501,7 @@ pub(crate) fn output_cancellable(
     let input = input.unwrap_or_default();
     if pump(
         || child.exited(),
-        pipes,
+        &mut pipes,
         input,
         cancel,
         sink,
@@ -521,10 +521,10 @@ pub(crate) fn output_cancellable(
 /// stderr's first STDERR_KEPT bytes in ERRORS, until EXITED reports its
 /// exit and its pipes close, or 1 s after the exit. SINK returning false
 /// closes stdout. Returns whether stdin lost bytes. The caller reaps the
-/// child, also on an error or cancellation.
+/// child, also on an error or cancellation, holding PIPES open until then.
 pub(crate) fn pump<E: From<io::Error>>(
     mut exited: impl FnMut() -> io::Result<bool>,
-    pipes: (
+    pipes: &mut (
         Option<impl Write + AsFd>,
         Option<impl Read + AsFd>,
         Option<impl Read + AsFd>,
@@ -535,7 +535,7 @@ pub(crate) fn pump<E: From<io::Error>>(
     errors: &mut Vec<u8>,
     stderr_kept: usize,
 ) -> Result<bool, E> {
-    let (mut stdin, mut stdout, mut stderr) = pipes;
+    let (stdin, stdout, stderr) = pipes;
     let fds = [
         stdin.as_ref().map(AsFd::as_fd),
         stdout.as_ref().map(AsFd::as_fd),
@@ -574,8 +574,8 @@ pub(crate) fn pump<E: From<io::Error>>(
                 Err(error) => return Err(error.into()),
             }
         }
-        feed(&mut stdout, &mut sink)?;
-        drain(&mut stderr, errors, Some(stderr_kept))?;
+        feed(stdout, &mut sink)?;
+        drain(stderr, errors, Some(stderr_kept))?;
         if let Some(time) = exit
             && ((stdout.is_none() && stderr.is_none()) || time.elapsed() >= Duration::from_secs(1))
         {
