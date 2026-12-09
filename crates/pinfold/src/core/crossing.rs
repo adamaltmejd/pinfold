@@ -7,10 +7,9 @@
 
 use crate::core::pipe::check_cancel;
 use crate::core::process::output_cancellable;
-use crate::core::process::{ExitWait, drain, fork_guard};
+use crate::core::process::{ExitWait, fork_guard, pump};
 
 use nix::fcntl::{Flock, FlockArg};
-use nix::poll::{PollFd, PollFlags};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -22,7 +21,6 @@ use std::process::{Command, ExitStatus, Output};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
 use crate::core::r#box::RefusalReason;
 use crate::core::plan::valid_name;
@@ -906,7 +904,7 @@ impl Receiver {
 /// Read the ref listing and bounded bundle, reaping the helper on cancellation.
 fn receive(
     mut child: BoxChild,
-    mut input: &[u8],
+    input: &[u8],
     bundle: Option<&str>,
     width: usize,
     prefixes: &'static [&'static str],
@@ -914,17 +912,7 @@ fn receive(
     cancel: &AtomicBool,
 ) -> Result<Refs, CrossingError> {
     check_cancel(cancel)?;
-    let mut stdin = child.stdin.take();
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-    let pipes = [
-        stdin.as_ref().map(AsFd::as_fd),
-        stdout.as_ref().map(AsFd::as_fd),
-        stderr.as_ref().map(AsFd::as_fd),
-    ];
-    for pipe in pipes.into_iter().flatten() {
-        super::pipe::nonblocking(&pipe, "crossing")?;
-    }
+    let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let mut receiver = Receiver {
         file: bundle.map(File::create).transpose()?,
         width,
@@ -935,81 +923,33 @@ fn receive(
         copied: 0,
     };
     let mut failed = None;
+    let sink = |bytes: &[u8]| match receiver.feed(bytes) {
+        Ok(()) => Ok(true),
+        Err(error @ CrossingError::Refused(RefusalReason::Limit, _)) => Err(error),
+        Err(error) => {
+            failed = Some(error);
+            Ok(false)
+        }
+    };
     let mut errors = Vec::new();
-    let mut exited = None;
-    let mut wait = ExitWait::new();
-    loop {
-        if exited.is_none() && child.exited() {
-            exited = Some(Instant::now());
-            stdin.take();
-        }
-        if cancel.load(Ordering::Acquire) && exited.is_none() {
-            return Err(io::Error::from(io::ErrorKind::Interrupted).into());
-        }
-        if input.is_empty() {
-            stdin.take();
-        }
-        if let Some(pipe) = stdin.as_mut() {
-            match pipe.write(input) {
-                Ok(written) => input = &input[written..],
-                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
-                    stdin.take();
-                }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    ) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        if let Some(pipe) = stdout.as_mut() {
-            let mut bytes = [0; 8192];
-            for _ in 0..8 {
-                match pipe.read(&mut bytes) {
-                    Ok(0) => {
-                        stdout.take();
-                        break;
-                    }
-                    Ok(read) => {
-                        if let Err(error) = receiver.feed(&bytes[..read]) {
-                            if matches!(error, CrossingError::Refused(RefusalReason::Limit, _)) {
-                                return Err(error);
-                            }
-                            failed = Some(error);
-                            stdout.take();
-                            break;
-                        }
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-        }
-        drain(&mut stderr, &mut errors, Some(STDERR_KEPT as usize))?;
-        if let Some(time) = exited
-            && ((stdout.is_none() && stderr.is_none()) || time.elapsed() >= Duration::from_secs(1))
-        {
-            let status = child.finish()?;
-            // A rejected listing closes the pipe, so the box's git then fails
-            // on it; the rejection is the cause.
-            if let Some(error) = failed {
-                return Err(error);
-            }
-            box_status(status.code(), &String::from_utf8_lossy(&errors), guest_repo)?;
-            return receiver.finish();
-        }
-        let mut fds: Vec<PollFd> = [
-            (stdin.as_ref().map(AsFd::as_fd), PollFlags::POLLOUT),
-            (stdout.as_ref().map(AsFd::as_fd), PollFlags::POLLIN),
-            (stderr.as_ref().map(AsFd::as_fd), PollFlags::POLLIN),
-        ]
-        .into_iter()
-        .filter_map(|(pipe, flags)| Some(PollFd::new(pipe?, flags)))
-        .collect();
-        wait.poll(&mut fds)?;
+    // The box's status, not a short write to it, decides the outcome.
+    pump(
+        || Ok(child.exited()),
+        pipes,
+        input,
+        cancel,
+        sink,
+        &mut errors,
+        STDERR_KEPT as usize,
+    )?;
+    let status = child.finish()?;
+    // A rejected listing closes the pipe, so the box's git then fails
+    // on it; the rejection is the cause.
+    if let Some(error) = failed {
+        return Err(error);
     }
+    box_status(status.code(), &String::from_utf8_lossy(&errors), guest_repo)?;
+    receiver.finish()
 }
 
 /// Whether a bundle's header names a filter, and the header's length,
