@@ -203,11 +203,31 @@ impl<'de> Deserialize<'de> for Route {
                 Ok(Route::Address(value.to_string()))
             }
 
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Route, A::Error> {
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Route, A::Error> {
                 use serde::de::Error;
-                let object = serde_json::Map::deserialize(
-                    serde::de::value::MapAccessDeserializer::new(map),
-                )?;
+                // A number is caught before the JSON conversion, which turns
+                // TOML's inf and nan into null, read as an absent key. No
+                // route key takes a number.
+                #[derive(Deserialize)]
+                #[serde(untagged)]
+                enum Item {
+                    Number(#[allow(dead_code)] f64),
+                    Other(serde_json::Value),
+                }
+                let mut object = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    match map.next_value()? {
+                        Item::Number(_) => {
+                            return Err(A::Error::custom(format!(
+                                "route key `{key}`: invalid type: number, expected a string"
+                            )));
+                        }
+                        Item::Other(value) => object.insert(key, value),
+                    };
+                }
                 let login = object.contains_key("login");
                 let parse = |object| {
                     let value = serde_json::Value::Object(object);
