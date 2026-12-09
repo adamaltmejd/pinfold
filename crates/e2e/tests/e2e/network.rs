@@ -190,8 +190,9 @@ fn only_allowlisted_hosts_get_through() {
     // Sabotage (run): skip the proxy's `100 Continue` in `forward`; the
     // 100-continue upload then waits past curl's bound (28); or forward a
     // body other than the box's, and the fixture answers 400. Sabotage
-    // (not run): drop the 417 in both `plain` and `route`; the other
-    // expectation then reaches the fixture (418). Sabotage (not run): give
+    // (not run): drop the 417 in both `plain` and `route`; the refused
+    // request, which opens with `100-continue`, then gets no `100 Continue`
+    // and curl stops at its bound (28). Sabotage (not run): give
     // `refuse`'s `Proxy-Status` a fixed `details`, rename the parameter,
     // drop the field, or send it only with a 403; a refusal's response (the
     // 417 included) then no longer names its logged reason.
@@ -444,11 +445,16 @@ fn only_allowlisted_hosts_get_through() {
     // Sabotage (run, Linux): in core/proxy.rs's `parse_request`, answer
     // when any member is `100-continue`. The request whose second field
     // holds another expectation then reaches the fixture's 418. Judging
-    // only the first `Expect` field (not run) fails the same way.
-    // Another expectation in a second field, after `100-continue`, is
-    // refused.
-    let (refused, lines) =
-        logged(&|| expect(&["100-continue", "x-pinfold-test"], "fixture.internal"));
+    // only the first or only the last `Expect` field (not run) fails the
+    // same way.
+    // Another expectation in a middle field, between two `100-continue`
+    // ones, is refused.
+    let (refused, lines) = logged(&|| {
+        expect(
+            &["100-continue", "x-pinfold-test", "100-continue"],
+            "fixture.internal",
+        )
+    });
     let (details, code) = proxy_status(&refused.stdout);
     assert_eq!((refused.code, code), (0, "417"), "{refused:?}");
     assert_eq!(
