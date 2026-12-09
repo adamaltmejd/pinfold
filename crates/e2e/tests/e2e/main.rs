@@ -1,6 +1,6 @@
 //! The end-to-end suite's one test binary: one test per row of
-//! ARCHITECTURE.md's Guarantees table. It runs on macOS with VZ, through
-//! scripts/run-mac-e2e.sh, or on Linux x64 with Firecracker.
+//! ARCHITECTURE.md's Guarantees table. It runs on macOS with VZ or on Linux
+//! x64 with Firecracker.
 
 // libtest starts tests in name order. The modules whose tests build their
 // own small images (build, clean) sort before every test that waits

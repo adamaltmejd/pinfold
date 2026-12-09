@@ -54,8 +54,7 @@ rules for changing the repository.
 
 The suite is `crates/e2e`: one test per row of the Guarantees table in
 ARCHITECTURE.md. It runs on Linux in CI for every pull request, push to
-main and release tag, and on the Mac with `scripts/run-mac-e2e.sh` as the test
-runner. Row 43 is tested on Linux only.
+main and release tag, and on the Mac. Row 43 is tested on Linux only.
 
 - **End-to-end only.** No unit tests, mocks, runtime stubs, or test-only code
   paths or flags in the binary. A test builds the real binary, starts real
