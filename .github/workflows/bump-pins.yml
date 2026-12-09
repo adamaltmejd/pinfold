@@ -134,7 +134,7 @@ jobs:
           uname -m
           id -un
           missing=0
-          for tool in brew cargo rustup zig cargo-zigbuild; do
+          for tool in cargo rustup zig cargo-zigbuild; do
             if ! command -v "$tool"; then
               echo "Missing tool: $tool" >&2
               missing=1
@@ -147,8 +147,6 @@ jobs:
       - name: Reclaim dedicated CI caches
         run: sh scripts/clean-mac-runner.sh
       - name: Full Mac end-to-end suite
-        env:
-          CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER: sh ${{ github.workspace }}/scripts/run-mac-e2e.sh
         run: |
           toolchain=$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)
           rustup run "$toolchain" cargo test -p e2e --locked

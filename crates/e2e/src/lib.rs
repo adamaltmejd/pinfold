@@ -47,8 +47,6 @@ fn pinfold() -> &'static Path {
         }
         let output = run(&mut command, BUILD);
         assert_eq!(output.code, 0, "cargo build -p pinfold: {}", output.stderr);
-        // The test executable may run from a copy (scripts/run-mac-e2e.sh),
-        // so the path comes from Cargo, not from the test's own location.
         let binary = output
             .stdout
             .lines()
@@ -1224,10 +1222,8 @@ impl Request {
 }
 
 /// A host HTTP service on loopback, reachable from a box only through a
-/// route. It answers every request and records it. It runs in the test
-/// process, which on macOS holds the firewall exception
-/// (scripts/run-mac-e2e.sh). Its listener lives until the test process
-/// exits.
+/// route. It answers every request and records it. Its listener lives
+/// until the test process exits.
 pub struct Fixture {
     port: u16,
     requests: Arc<Mutex<Vec<Request>>>,
