@@ -1,6 +1,6 @@
 ---
 name: code-cleanup
-description: Audit pinfold's whole tree for yagni, duplication, wrong-altitude fixes and unmeasured cost, then land the deletions — directly, one commit per module, or as a written ticket when a change is a rework. Hands every control-touching or feature-removing finding to Adam as a spec question. Load this when asked for a cleanup, yagni, simplification or consolidation review of pinfold, and before every minor or major release, where it is followed by the spec pass and the tag.
+description: Audit pinfold's whole tree for yagni, duplication, wrong-altitude fixes and unmeasured cost, then land the deletions — directly, one commit per module, or as a written ticket when a change is a rework. Hands every control-touching or feature-removing finding to Adam as a spec question. Load this when asked for a cleanup, yagni, simplification or consolidation review of pinfold, before every minor or major release, where it is followed by the spec pass and the tag, and for a patch release's steps in section 5.
 ---
 
 # /code-cleanup
@@ -175,7 +175,8 @@ the landed net, each commit or written ticket and what it removed, Adam's list
 with his answers, and the rejected list with its conditions.
 
 Before a minor or major release, the same file then carries the spec pass
-from AGENTS.md. A patch release skips the pass and starts here. Run
+from AGENTS.md. A patch release skips the cleanup and the spec pass,
+writes no report, and starts at the next step. Run
 `scripts/bump-pins.py --suffix-list`: a release is how pins move, harnesses
 included. The allow entries it prints as newly refused or no
 longer refused go under the notes' "Caller changes". Commit the moved pins
