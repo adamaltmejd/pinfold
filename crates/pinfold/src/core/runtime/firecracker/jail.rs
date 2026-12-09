@@ -465,19 +465,7 @@ fn start(plan: &Plan) -> io::Result<(Pid, OwnedFd, OwnedFd)> {
             // A probe never execs, so CLOEXEC cannot remove inherited authority.
             // Duplicate first: callers may have started with closed stdio.
             unsafe {
-                let alive = libc::fcntl(alive_read, libc::F_DUPFD_CLOEXEC, 5);
-                let report = libc::fcntl(report_write, libc::F_DUPFD_CLOEXEC, 5);
-                let null = libc::fcntl(null, libc::F_DUPFD_CLOEXEC, 5);
-                if alive < 0
-                    || report < 0
-                    || null < 0
-                    || libc::dup2(alive, 3) < 0
-                    || libc::dup2(report, 4) < 0
-                    || libc::dup2(null, 0) < 0
-                    || libc::dup2(null, 1) < 0
-                    || libc::dup2(null, 2) < 0
-                    || !crate::core::process::close_fds_from(5)
-                {
+                if !crate::core::process::place(&[null, null, null, alive_read, report_write]) {
                     libc::_exit(127);
                 }
             }

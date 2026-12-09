@@ -89,11 +89,7 @@ pub(crate) fn prepare_fork() -> io::Result<()> {
 
 /// Close every inherited descriptor from `first` in a fork-only helper.
 /// The helper is single-threaded; this performs no userspace allocation.
-/// `first` is at most six, leaving room for fixed private helper endpoints.
-pub(crate) unsafe fn close_fds_from(first: RawFd) -> bool {
-    if !(0..=6).contains(&first) {
-        return false;
-    }
+unsafe fn close_fds_from(first: RawFd) -> bool {
     #[cfg(target_os = "linux")]
     {
         unsafe { nix::libc::syscall(nix::libc::SYS_close_range, first as u32, u32::MAX, 0u32) == 0 }
@@ -139,6 +135,34 @@ pub(crate) unsafe fn close_fds_from(first: RawFd) -> bool {
     }
 }
 
+/// Place descriptors in a fork-only child: slot `i` gets `slots[i]`, or is
+/// closed when it is -1, and every descriptor above the slots is closed.
+/// Sources are duplicated above the slots first, so a source may sit in any
+/// slot. Async-signal-safe: no allocation, no locks.
+pub(crate) unsafe fn place(slots: &[RawFd]) -> bool {
+    let mut held = [-1; 6];
+    if slots.len() > held.len() {
+        return false;
+    }
+    let count = slots.len() as RawFd;
+    for (held, &source) in held.iter_mut().zip(slots) {
+        if source >= 0 {
+            *held = unsafe { nix::libc::fcntl(source, nix::libc::F_DUPFD_CLOEXEC, count) };
+            if *held < 0 {
+                return false;
+            }
+        }
+    }
+    for (slot, &held) in (0..count).zip(&held) {
+        if held < 0 {
+            unsafe { nix::libc::close(slot) };
+        } else if unsafe { nix::libc::dup2(held, slot) } < 0 {
+            return false;
+        }
+    }
+    unsafe { close_fds_from(count) }
+}
+
 /// A private pipe to a blocking stdio copier. Only this pipe's flags change;
 /// a shell may share the caller's open file description with other clients.
 pub(crate) struct StdioRelay {
@@ -176,17 +200,7 @@ impl StdioRelay {
             // The fork-only copier carries neither a lease nor containment
             // authority, and never calls an allocator or inherited lock.
             unsafe {
-                let source = nix::libc::fcntl(source, nix::libc::F_DUPFD_CLOEXEC, 3);
-                let target = nix::libc::fcntl(target, nix::libc::F_DUPFD_CLOEXEC, 3);
-                let report = nix::libc::fcntl(report.as_raw_fd(), nix::libc::F_DUPFD_CLOEXEC, 3);
-                if source < 0
-                    || target < 0
-                    || report < 0
-                    || nix::libc::dup2(source, 0) < 0
-                    || nix::libc::dup2(target, 1) < 0
-                    || nix::libc::dup2(report, 2) < 0
-                    || !close_fds_from(3)
-                {
+                if !place(&[source, target, report.as_raw_fd()]) {
                     nix::libc::_exit(1);
                 }
                 prepare_stdio();

@@ -689,24 +689,8 @@ fn socket_at_until(
         // Only async-signal-safe syscalls run between fork and _exit. The
         // child isolates cwd and umask from the multithreaded owner.
         unsafe {
-            let inherited = [fd, directory.as_raw_fd(), write.as_raw_fd()];
-            let floor = inherited.iter().copied().max().unwrap().max(5) + 1;
-            let mut retained = [-1; 3];
-            for index in 0..3 {
-                retained[index] = libc::fcntl(inherited[index], libc::F_DUPFD_CLOEXEC, floor);
-                if retained[index] < 0 {
-                    libc::_exit(1);
-                }
-            }
-            for (index, descriptor) in retained.into_iter().enumerate() {
-                if libc::dup2(descriptor, index as i32 + 3) < 0 {
-                    libc::_exit(1);
-                }
-            }
-            libc::close(0);
-            libc::close(1);
-            libc::close(2);
-            if !crate::core::process::close_fds_from(6) {
+            let slots = [-1, -1, -1, fd, directory.as_raw_fd(), write.as_raw_fd()];
+            if !crate::core::process::place(&slots) {
                 libc::_exit(1);
             }
             libc::umask(0o177);
