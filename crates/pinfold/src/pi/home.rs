@@ -85,15 +85,17 @@ pub(crate) fn run(root: &Path, config: &Config, image: &str, forced: bool) -> io
     if scripts.is_empty() || (!forced && state::home_recorded(&id, &hash)?) {
         return Ok(0);
     }
-    // The profile's home/ files go in first, for the scripts to read.
-    let mut steps = Vec::new();
+    // The profile's home/ files go in first, for the scripts to read. A
+    // path that is not UTF-8 refuses in the step, after a running box
+    // skips it.
+    let mut steps = Ok(Vec::new());
     for seed in home {
         let name = format!("home/{}", terminal_text(&seed.path.to_string_lossy()));
         let Some(path) = seed.path.to_str() else {
-            return Err(io::Error::other(format!(
-                "home-failed: {name}: path-not-utf8"
-            )));
+            steps = Err(name);
+            break;
         };
+        let Ok(steps) = &mut steps else { break };
         steps.push(Step {
             name,
             guest: format!("{PROFILE_HOME}/{path}"),
@@ -104,13 +106,24 @@ pub(crate) fn run(root: &Path, config: &Config, image: &str, forced: bool) -> io
             },
         });
     }
-    steps.extend(scripts);
+    if let Ok(steps) = &mut steps {
+        steps.extend(scripts);
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async {
         let mut signals = Signals::new()?;
-        let result = step(root, config, image, forced, &hash, &steps, &mut signals).await;
+        let result = step(
+            root,
+            config,
+            image,
+            forced,
+            &hash,
+            steps.as_deref(),
+            &mut signals,
+        )
+        .await;
         match signals.last() {
             Some(signal) => Ok(128 + signal as i32),
             None => result,
@@ -124,7 +137,7 @@ async fn step(
     image: &str,
     forced: bool,
     hash: &str,
-    steps: &[Step],
+    steps: Result<&[Step], &String>,
     signals: &mut Signals,
 ) -> io::Result<i32> {
     // Held through the record's publication: `clean --idle` cannot remove
@@ -142,9 +155,10 @@ async fn step(
     if !forced && state::home_recorded(id, hash)? {
         return Ok(0);
     }
+    let failed = |detail: String| io::Error::other(format!("home-failed: {detail}"));
+    let steps = steps.map_err(|name| failed(format!("{name}: path-not-utf8")))?;
     state::record_run(root)?;
     state::remove_home_record(id)?;
-    let failed = |detail: String| io::Error::other(format!("home-failed: {detail}"));
     let plan = launch::home_plan(config, id, image)?;
     eprintln!("pinfold: running home.sh in a box");
     let mut box_ = match Box::up(&plan, signals).await {
