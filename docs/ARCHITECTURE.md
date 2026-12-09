@@ -197,7 +197,8 @@ Cancellation discards a result without dialing.
 An abandoned lookup holds nothing of pinfold's: no credential, socket, lock
 or policy reference. Unmount has a 30-second absolute deadline.
 
-Preflight refuses box startup on a macOS older than 26. Inventory and
+Preflight refuses box startup on a macOS older than 26, with the token
+`macos`. Inventory and
 cleanup remain available there.
 
 macOS is Apple silicon only. Preflight requires a pinfold executable
@@ -208,8 +209,8 @@ entitlement or APFS, `up` is refused as `runtime`, with the token
 `entitlement` or `apfs`. There is no unsigned fallback.
 
 Linux is x64 only. Preflight requires, each named by its token: a user
-other than root (`root`), `/dev/kvm` readable and writable by the user,
-the `kvm` group (`kvm`), unprivileged user namespaces (`userns`),
+other than root (`root`), `/dev/kvm` readable and writable by the user
+(`kvm`), unprivileged user namespaces (`userns`),
 Landlock ABI 5 or later, Linux 6.10+ (`landlock`), `mkfs.ext4` from
 e2fsprogs (`mkfs`), and a statically linked pinfold executable
 (`static`): it is also the guest init, so one with a `PT_INTERP` program
@@ -1871,7 +1872,7 @@ disk and not cleaned.
 state or artifacts. It reports allocated backing-file bytes without
 booting or reading a cache filesystem; catalog inspection needs no runtime.
 Failed preflight reports each missing host requirement's token
-independently of the others (Runtimes).
+(Runtimes); on Linux each independently of the others.
 
 A launch holds shared project ownership before recording its run, through
 box teardown. Deleting project state or caches requires exclusive project
