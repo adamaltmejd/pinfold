@@ -521,7 +521,7 @@ pub(crate) fn output_cancellable(
 /// stderr's first STDERR_KEPT bytes in ERRORS, until EXITED reports its
 /// exit and its pipes close, or 1 s after the exit. SINK returning false
 /// closes stdout. Returns whether stdin lost bytes. The caller reaps the
-/// child, also on an error or cancellation, holding PIPES open until then.
+/// child, also on an error or cancellation.
 pub(crate) fn pump<E: From<io::Error>>(
     mut exited: impl FnMut() -> io::Result<bool>,
     pipes: &mut (
