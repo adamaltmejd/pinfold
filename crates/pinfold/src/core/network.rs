@@ -19,10 +19,10 @@ pub enum ResolveError {
     Forbidden(&'static str),
 }
 
-/// Resolve `host:port` once and return the first address. Every address the
-/// name resolves to is checked, so a name that resolves to a forbidden
+/// Resolve `host:port` once and return every checked address. Every address
+/// the name resolves to is checked, so a name that resolves to a forbidden
 /// address is refused even when another address would be allowed.
-pub fn resolve(host: &str, port: u16) -> Result<SocketAddr, ResolveError> {
+pub fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, ResolveError> {
     let addresses: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
         .map_err(|_| ResolveError::Unresolved)?
@@ -37,7 +37,10 @@ pub fn resolve(host: &str, port: u16) -> Result<SocketAddr, ResolveError> {
             return Err(ResolveError::Forbidden(reason));
         }
     }
-    addresses.first().copied().ok_or(ResolveError::Unresolved)
+    if addresses.is_empty() {
+        return Err(ResolveError::Unresolved);
+    }
+    Ok(addresses)
 }
 
 fn forbidden_v4(ip: Ipv4Addr) -> Option<&'static str> {

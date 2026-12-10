@@ -1012,7 +1012,8 @@ identifies it.
   with broadcast), site-local (`fec0::/10`) or NAT64 local-use
   (`64:ff9b:1::/48`) addresses. An IPv6 address that embeds an IPv4 one
   (IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4) is checked as
-  that IPv4 address. Resolve once; dial the checked address.
+  that IPv4 address. Resolve once; dial the checked addresses in order,
+  10 s per address and 30 s in all.
 - **Routes:** names are unique ignoring ASCII case; a collision refuses
   `up` as `spec` before creation. A name or routed host that the box's
   `NO_PROXY` covers (`localhost` and its subdomains, `127.0.0.1`, `::1`) is
