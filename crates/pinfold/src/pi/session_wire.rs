@@ -1,6 +1,6 @@
 //! Private owner admission framing. Payloads never appear in diagnostics.
 
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -140,6 +140,28 @@ fn io_protocol(error: io::Error) -> io::Error {
     protocol(error.kind())
 }
 
+fn encode<T: Serialize>(message: T) -> io::Result<Vec<u8>> {
+    let frame = Frame {
+        version: 1,
+        message,
+    };
+    let body = serde_json::to_vec(&frame).map_err(|_| protocol(io::ErrorKind::InvalidData))?;
+    if body.is_empty() || body.len() > MAX_FRAME {
+        return Err(protocol(io::ErrorKind::InvalidData));
+    }
+    Ok(body)
+}
+
+fn decode<T: DeserializeOwned>(body: &[u8]) -> io::Result<T> {
+    match serde_json::from_slice(body) {
+        Ok(Frame {
+            version: 1,
+            message,
+        }) => Ok(message),
+        _ => Err(protocol(io::ErrorKind::InvalidData)),
+    }
+}
+
 pub(crate) async fn read<T: DeserializeOwned>(
     stream: &mut (impl AsyncRead + Unpin),
     idle: bool,
@@ -169,27 +191,14 @@ pub(crate) async fn read<T: DeserializeOwned>(
     })
     .await
     .map_err(|_| protocol(io::ErrorKind::TimedOut))??;
-    match serde_json::from_slice(&body) {
-        Ok(Frame {
-            version: 1,
-            message,
-        }) => Ok(message),
-        _ => Err(protocol(io::ErrorKind::InvalidData)),
-    }
+    decode(&body)
 }
 
 pub(crate) async fn write<T: Serialize>(
     stream: &mut (impl AsyncWrite + Unpin),
     message: T,
 ) -> io::Result<()> {
-    let frame = Frame {
-        version: 1,
-        message,
-    };
-    let body = serde_json::to_vec(&frame).map_err(|_| protocol(io::ErrorKind::InvalidData))?;
-    if body.is_empty() || body.len() > MAX_FRAME {
-        return Err(protocol(io::ErrorKind::InvalidData));
-    }
+    let body = encode(message)?;
     let length = (body.len() as u32).to_be_bytes();
     tokio::time::timeout(FRAME_TIMEOUT, async {
         stream.write_all(&length).await.map_err(io_protocol)?;
@@ -197,6 +206,25 @@ pub(crate) async fn write<T: Serialize>(
     })
     .await
     .map_err(|_| protocol(io::ErrorKind::TimedOut))?
+}
+
+pub(crate) fn write_blocking<T: Serialize>(stream: &mut impl Write, message: T) -> io::Result<()> {
+    let body = encode(message)?;
+    let length = (body.len() as u32).to_be_bytes();
+    stream.write_all(&length).map_err(io_protocol)?;
+    stream.write_all(&body).map_err(io_protocol)
+}
+
+pub(crate) fn read_blocking<T: DeserializeOwned>(stream: &mut impl Read) -> io::Result<T> {
+    let mut length = [0u8; 4];
+    stream.read_exact(&mut length).map_err(io_protocol)?;
+    let length = u32::from_be_bytes(length) as usize;
+    if length == 0 || length > MAX_FRAME {
+        return Err(protocol(io::ErrorKind::InvalidData));
+    }
+    let mut body = vec![0u8; length];
+    stream.read_exact(&mut body).map_err(io_protocol)?;
+    decode(&body)
 }
 
 pub(crate) fn peer(stream: &impl AsFd) -> io::Result<()> {
