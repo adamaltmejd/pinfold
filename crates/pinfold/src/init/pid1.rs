@@ -106,7 +106,7 @@ pub fn run(args: &[String]) -> ! {
         Some("rex-dial") => exit_with("rex-dial", rex_dial()),
         Some("rex-server") => exit_with("rex-server", Err(rex_server())),
         Some("boot") => firecracker::boot(),
-        Some("format") => firecracker::format(),
+        Some("format") => super::formatter::format(),
         Some("builder") => super::builder::boot(),
         _ => {
             eprintln!("pinfold init: unknown verb");
@@ -511,12 +511,8 @@ pub(super) fn serve_relay(listener: TcpListener) -> io::Result<()> {
                 back_off();
                 continue;
             };
-            let _ = thread::Builder::new().spawn(move || {
-                relay(
-                    client,
-                    super::firecracker::vsock_connect(super::PROXY_PORT)?,
-                )
-            });
+            let _ = thread::Builder::new()
+                .spawn(move || relay(client, super::bootstrap::vsock_connect(super::PROXY_PORT)?));
         }
     })?;
     Ok(())

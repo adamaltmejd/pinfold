@@ -892,10 +892,14 @@ fn launch_record(plan: &Plan, observed: &BoxInfo, image_ref: &str) -> serde_json
         // Two routes serving one host send the same thing there (validate),
         // so that host has one entry.
         for (label, route) in &egress.routes {
-            let kind = match route {
-                Route::Address(_) => "host-service",
-                Route::Inject(_) => "injecting",
-                Route::Login(_) => "login",
+            let (kind, methods, paths) = match route {
+                Route::Address(_) => ("host-service", &[][..], &[][..]),
+                Route::Inject(inject) => (
+                    "injecting",
+                    inject.methods.as_slice(),
+                    inject.paths.as_slice(),
+                ),
+                Route::Login(login) => ("login", login.methods.as_slice(), login.paths.as_slice()),
             };
             for serving in route.serving(label).unwrap_or_default() {
                 let to = if serving.base_path.is_empty() {
@@ -903,7 +907,16 @@ fn launch_record(plan: &Plan, observed: &BoxInfo, image_ref: &str) -> serde_json
                 } else {
                     format!("{}{}", serving.to.trim_end_matches('/'), serving.base_path)
                 };
-                routes.insert(serving.name, serde_json::json!({ "kind": kind, "to": to }));
+                let mut entry = serde_json::json!({ "kind": kind, "to": to });
+                if let Some(map) = entry.as_object_mut() {
+                    if !methods.is_empty() {
+                        map.insert("methods".into(), serde_json::json!(methods));
+                    }
+                    if !paths.is_empty() {
+                        map.insert("paths".into(), serde_json::json!(paths));
+                    }
+                }
+                routes.insert(serving.name, entry);
             }
         }
         serde_json::json!({ "allow": egress.allowed(), "routes": routes })

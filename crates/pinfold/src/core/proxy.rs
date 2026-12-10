@@ -357,6 +357,12 @@ enum Allow {
     Any,
 }
 
+#[derive(Clone, Default)]
+struct Scope {
+    methods: Vec<String>,
+    paths: Vec<String>,
+}
+
 /// A route's upstream. No `Debug`: an injected header holds a credential.
 enum Upstream {
     /// A host service at `host:port`, dialed unchecked. The box's own
@@ -370,6 +376,7 @@ enum Upstream {
         base_path: &'static str,
         headers: Vec<(String, String)>,
         login: bool,
+        scope: Scope,
     },
     /// The target of a login route on the host's Codex login; its headers
     /// come from the live token on each request. Every such route in a box
@@ -377,7 +384,17 @@ enum Upstream {
     Codex {
         target: Target,
         login: Arc<login::Codex>,
+        scope: Scope,
     },
+}
+
+impl Upstream {
+    fn scope(&self) -> Option<&Scope> {
+        match self {
+            Upstream::Address(_) => None,
+            Upstream::Inject { scope, .. } | Upstream::Codex { scope, .. } => Some(scope),
+        }
+    }
 }
 
 impl Rules {
@@ -415,6 +432,10 @@ impl Rules {
                         base_path: "",
                         headers,
                         login: false,
+                        scope: Scope {
+                            methods: inject.methods.clone(),
+                            paths: inject.paths.clone(),
+                        },
                     };
                     if https {
                         routed.insert(host, upstream);
@@ -423,10 +444,15 @@ impl Rules {
                     }
                 }
                 Route::Login(login) if login.uses_host_codex() => {
+                    let scope = Scope {
+                        methods: login.methods.clone(),
+                        paths: login.paths.clone(),
+                    };
                     for serving in login.served().map_err(io::Error::other)? {
                         let upstream = Upstream::Codex {
                             target: login.target().map_err(io::Error::other)?,
                             login: codex.clone().expect("up resolves a Codex login's token"),
+                            scope: scope.clone(),
                         };
                         routed.insert(serving.name, upstream);
                     }
@@ -435,6 +461,10 @@ impl Rules {
                     let served = login.resolve(name, values).map_err(|error| {
                         io::Error::other(format!("{} login route {name:?}: {error}", login.login))
                     })?;
+                    let scope = Scope {
+                        methods: login.methods.clone(),
+                        paths: login.paths.clone(),
+                    };
                     for served in served {
                         routed.insert(
                             served.name,
@@ -443,6 +473,7 @@ impl Rules {
                                 base_path: served.base_path,
                                 headers: served.headers,
                                 login: true,
+                                scope: scope.clone(),
                             },
                         );
                     }
@@ -903,11 +934,16 @@ fn route(
     if request.expect == Some(false) {
         return deny(client, 417, "expectation unsupported");
     }
+    if let Some(scope) = upstream.scope()
+        && let Err((status, reason)) = check_scope(scope, request)
+    {
+        return deny(client, status, reason);
+    }
     let login_policy = matches!(
         upstream,
         Upstream::Inject { login: true, .. } | Upstream::Codex { .. }
     );
-    let remove = if login_policy {
+    let mut remove = if login_policy {
         match login_removals(request) {
             Ok(remove) => remove,
             Err((status, reason)) => {
@@ -917,6 +953,18 @@ fn route(
     } else {
         Vec::new()
     };
+    if let Some(scope) = upstream.scope() {
+        if !scope.methods.is_empty() {
+            remove.extend([
+                "X-HTTP-Method-Override",
+                "X-HTTP-Method",
+                "X-Method-Override",
+            ]);
+        }
+        if !scope.paths.is_empty() {
+            remove.extend(["X-Original-URL", "X-Rewrite-URL"]);
+        }
+    }
     let (target, host, base_path, headers) = match upstream {
         Upstream::Address(target) => (target, &request.authority, "", Cow::Borrowed(&[][..])),
         Upstream::Inject {
@@ -930,7 +978,8 @@ fn route(
             *base_path,
             Cow::Borrowed(headers.as_slice()),
         ),
-        Upstream::Codex { target, login } => match login.headers(&connection.control.cancelled) {
+        Upstream::Codex { target, login, .. } => match login.headers(&connection.control.cancelled)
+        {
             Some(headers) => (target, &target.authority, "", Cow::Owned(headers)),
             None => {
                 return deny(client, 403, "login lapsed");
@@ -1271,6 +1320,60 @@ fn parse_request(
         body,
         expect: expect.map(|(any, all)| any && all),
     })
+}
+
+/// Enforce optional method and segment-boundary path-prefix rules on a
+/// route. Refuses raw or percent-encoded traversal characters (`..`, `.`,
+/// `//`, `\`, `%2e`, `%2f`, `%5c`, NUL/CTL) so upstream decoding cannot
+/// escape an allowed prefix.
+fn check_scope(scope: &Scope, request: &Plain) -> Result<(), (u16, &'static str)> {
+    if !scope.methods.is_empty() && !scope.methods.iter().any(|m| m == &request.method) {
+        return Err((403, "route scope"));
+    }
+    if scope.paths.is_empty() {
+        return Ok(());
+    }
+    let path = request
+        .target
+        .split_once('?')
+        .map_or(request.target.as_str(), |(path, _)| path);
+    if !path.starts_with('/') || path.contains("//") || path.contains(['\\', ';']) {
+        return Err((403, "route scope"));
+    }
+    let mut bytes = path.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte < 0x20 || byte == 0x7f {
+            return Err((403, "route scope"));
+        }
+        if byte == b'%' {
+            let Some(high) = bytes.next().and_then(|b| char::from(b).to_digit(16)) else {
+                return Err((400, "malformed request"));
+            };
+            let Some(low) = bytes.next().and_then(|b| char::from(b).to_digit(16)) else {
+                return Err((400, "malformed request"));
+            };
+            let decoded = (high * 16 + low) as u8;
+            if matches!(decoded, b'/' | b'\\' | b'.' | b';') || decoded < 0x20 || decoded == 0x7f {
+                return Err((403, "route scope"));
+            }
+        }
+    }
+    if path
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+    {
+        return Err((403, "route scope"));
+    }
+    let allowed = scope.paths.iter().any(|prefix| {
+        prefix == "/"
+            || path == prefix
+            || (path.starts_with(prefix.as_str())
+                && path.as_bytes().get(prefix.len()) == Some(&b'/'))
+    });
+    if !allowed {
+        return Err((403, "route scope"));
+    }
+    Ok(())
 }
 
 /// Validate login channels before asking the helper or contacting upstream.
@@ -1940,6 +2043,7 @@ fn refusal(method: Option<&str>, code: u16, reason: &str) -> String {
     let error = match reason {
         "not allowlisted"
         | "route"
+        | "route scope"
         | "port not allowed"
         | "login lapsed"
         | "login credential query" => "http_request_denied",

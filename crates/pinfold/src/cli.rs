@@ -243,7 +243,7 @@ pinfold box down BOX
 pinfold box list --label KEY[=VALUE]…
 pinfold box prune
 pinfold box inspect RUN
-pinfold box events RUN [--limit N] [--after CURSOR]";
+pinfold box events RUN [--limit N] [--after CURSOR] [--follow]";
 
 pub fn report(verb: &str, result: io::Result<i32>) -> i32 {
     result.unwrap_or_else(|error| {
@@ -560,29 +560,41 @@ fn inspect(args: &[String]) -> io::Result<i32> {
     answer("inspect", run_id, runs::inspect(run_id)?)
 }
 
-/// `box events RUN [--limit N] [--after CURSOR]`: one page of the run's
-/// egress log. Every argument is checked before any path is built.
+/// `box events RUN [--limit N] [--after CURSOR] [--follow]`: one page of
+/// the run's egress log, or a live JSON-lines stream with `--follow`. Every
+/// argument is checked before any path is built.
 fn events(args: &[String]) -> io::Result<i32> {
     let Some((run_id, options)) = args.split_first() else {
         return Err(usage("box events", "events needs a run id"));
     };
     let run_id = parse_run_id("box events", run_id)?;
-    let mut limit = runs::MAX_EVENTS;
+    let mut limit = None;
     let mut after = None;
+    let mut follow = false;
     let mut options = options.iter();
     while let Some(option) = options.next() {
-        let value = options.next();
-        match (option.as_str(), value) {
-            ("--limit", Some(value)) => {
-                limit = value
-                    .parse()
-                    .ok()
-                    .filter(|limit| (1..=runs::MAX_EVENTS).contains(limit))
-                    .ok_or_else(|| {
-                        usage("box events", &format!("--limit {value:?} is not 1 to 100"))
-                    })?;
+        match option.as_str() {
+            "--follow" => {
+                follow = true;
             }
-            ("--after", Some(value)) => {
+            "--limit" => {
+                let Some(value) = options.next() else {
+                    return Err(usage("box events", "--limit needs a value"));
+                };
+                limit = Some(
+                    value
+                        .parse()
+                        .ok()
+                        .filter(|limit| (1..=runs::MAX_EVENTS).contains(limit))
+                        .ok_or_else(|| {
+                            usage("box events", &format!("--limit {value:?} is not 1 to 100"))
+                        })?,
+                );
+            }
+            "--after" => {
+                let Some(value) = options.next() else {
+                    return Err(usage("box events", "--after needs a value"));
+                };
                 after = Some(runs::Cursor::parse(run_id, value).ok_or_else(|| {
                     usage(
                         "box events",
@@ -598,7 +610,23 @@ fn events(args: &[String]) -> io::Result<i32> {
             }
         }
     }
-    answer("events", run_id, runs::events(run_id, limit, after)?)
+    if follow {
+        if limit.is_some() {
+            return Err(usage(
+                "box events",
+                "--follow cannot be combined with --limit",
+            ));
+        }
+        return match runs::follow_events(run_id, after)? {
+            Some(()) => Ok(0),
+            None => no_run("events", run_id),
+        };
+    }
+    answer(
+        "events",
+        run_id,
+        runs::events(run_id, limit.unwrap_or(runs::MAX_EVENTS), after)?,
+    )
 }
 
 fn parse_run_id<'a>(verb: &str, run_id: &'a str) -> io::Result<&'a str> {
@@ -612,16 +640,18 @@ fn parse_run_id<'a>(verb: &str, run_id: &'a str) -> io::Result<&'a str> {
     }
 }
 
+fn no_run(verb: &str, run_id: &str) -> io::Result<i32> {
+    eprintln!("pinfold box {verb}: no run {run_id:?}");
+    Ok(3)
+}
+
 fn answer(verb: &str, run_id: &str, answer: Option<serde_json::Value>) -> io::Result<i32> {
     match answer {
         Some(answer) => {
             println!("{answer}");
             Ok(0)
         }
-        None => {
-            eprintln!("pinfold box {verb}: no run {run_id:?}");
-            Ok(3)
-        }
+        None => no_run(verb, run_id),
     }
 }
 

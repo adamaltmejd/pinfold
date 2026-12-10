@@ -4,10 +4,13 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
 use crate::core::{now, ownership, rfc3339, write_atomic};
 use crate::dirs;
@@ -312,6 +315,75 @@ pub fn events(
     }
     let next = (!events.is_empty()).then_some(offset);
     Ok(Some(page("available", events, next, more)))
+}
+
+/// `box events --follow`: stream complete egress-log lines as JSON lines
+/// `{"next":CURSOR,"event":{…}}` from `after` until `terminal.json` appears,
+/// the run is no longer live, or stdout closes. `None` for a run with no records.
+pub fn follow_events(run_id: &str, after: Option<Cursor>) -> io::Result<Option<()>> {
+    let Some(records) = Records::read(run_id)? else {
+        return Ok(None);
+    };
+    if records.no_egress() {
+        return Ok(Some(()));
+    }
+    let log = match records.log() {
+        Ok(Some(log)) => log,
+        Ok(None) if records.launch.is_none() => return Ok(None),
+        _ => {
+            return Err(io::Error::other(format!(
+                "egress log for run {run_id:?} is unavailable"
+            )));
+        }
+    };
+    let mut offset = after.map_or(0, |cursor| cursor.0);
+    let mut reader = BufReader::new(log);
+    let mut stdout = io::stdout();
+    let mut done_once = false;
+    loop {
+        reader.seek(SeekFrom::Start(offset))?;
+        while let Some(line) = next_line(&mut reader)? {
+            let event = line
+                .text
+                .as_deref()
+                .and_then(|text| serde_json::from_slice::<serde_json::Value>(text).ok())
+                .filter(serde_json::Value::is_object)
+                .unwrap_or_else(|| serde_json::json!({ "unreadable": true }));
+            offset += line.consumed;
+            let record = serde_json::json!({
+                "next": Cursor(offset).format(run_id),
+                "event": event,
+            });
+            match writeln!(stdout, "{record}").and_then(|()| stdout.flush()) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(Some(())),
+                Err(error) => return Err(error),
+            }
+        }
+        if done_once {
+            return Ok(Some(()));
+        }
+        let ended = fs::symlink_metadata(records.dir.join(TERMINAL)).is_ok()
+            || !launched_box_alive(&records.dir, run_id);
+        if ended {
+            // One final drain after observing the terminal record or run exit.
+            done_once = true;
+            continue;
+        }
+        let mut fds = [PollFd::new(stdout.as_fd(), PollFlags::empty())];
+        match poll(&mut fds, PollTimeout::from(50u16)) {
+            Ok(0) | Err(nix::errno::Errno::EINTR) => {}
+            Ok(_)
+                if fds[0].revents().is_some_and(|flags| {
+                    flags.intersects(PollFlags::POLLERR | PollFlags::POLLHUP | PollFlags::POLLNVAL)
+                }) =>
+            {
+                return Ok(Some(()));
+            }
+            Ok(_) => {}
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
 }
 
 /// One complete line: its text without the newline (`None` when over

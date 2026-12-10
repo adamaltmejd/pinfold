@@ -608,6 +608,14 @@ fn catalog_lock() -> io::Result<Flock<File>> {
     .map_err(|(_, error)| error.into())
 }
 
+fn catalog_shared_lock() -> io::Result<Flock<File>> {
+    Flock::lock(
+        ownership::open_lock(&key("catalog")?)?,
+        FlockArg::LockShared,
+    )
+    .map_err(|(_, error)| error.into())
+}
+
 fn shared_lease(id: &str) -> io::Result<Flock<File>> {
     digest_hex(id)?;
     Flock::lock(ownership::open_lock(&key(id)?)?, FlockArg::LockShared)
@@ -709,7 +717,7 @@ fn startup_lock(key: &str, operation: FlockArg) -> io::Result<Flock<File>> {
 
 /// Resolve and protect the same generation before starting a box.
 pub fn resolve_leased(reference: &str) -> io::Result<Result<(ImageInfo, Flock<File>), String>> {
-    let _lock = startup_lock(&key("catalog")?, FlockArg::LockExclusiveNonblock)?;
+    let _lock = startup_lock(&key("catalog")?, FlockArg::LockSharedNonblock)?;
     Ok(match resolve(reference)? {
         Some(image) => {
             digest_hex(&image.id)?;
@@ -879,6 +887,12 @@ fn verify_layout(
 
 /// Install immutable verified OCI bytes and a completed conversion before
 /// publishing every build ref in one atomic catalog generation.
+///
+/// The heavy copy and hashing run outside the exclusive catalog lock while a
+/// per-image shared lease blocks `remove` and `collect_unreferenced` for this
+/// id. No caller ever blocks on an exclusive image lease (`leased` is
+/// non-blocking), so acquiring the exclusive catalog lock while holding the
+/// shared image lease cannot deadlock.
 pub fn publish(
     verified: Verified,
     root_source: &Path,
@@ -900,10 +914,6 @@ pub fn publish(
     {
         return Err(invalid("image-store: invalid publication"));
     }
-    let _lock = catalog_lock()?;
-    check_cancel(cancel)?;
-    directory(&store()?)?;
-    let mut catalog = read_catalog()?;
     let image = Image {
         labels: verified.labels,
         env: verified.env,
@@ -912,14 +922,17 @@ pub fn publish(
         root_bytes,
         sources: verified.sources,
     };
+    directory(&store()?)?;
+    let _lease = {
+        let _shared = catalog_shared_lock()?;
+        check_cancel(cancel)?;
+        shared_lease(&verified.id)?
+    };
     let target = image_dir(&verified.id)?;
     directory(&target)?;
     let layout = target.join("oci");
-    if !layout.exists() {
-        // The receipt's layout contains only host-created fixed names.
-        fs::rename(&verified.directory, &layout)?;
-        File::open(&target)?.sync_all()?;
-    } else {
+    let mut layout_verified = false;
+    if layout.exists() {
         let existing = verify_layout(&layout, &image.labels, Some(cancel))?;
         if existing.id != verified.id
             || existing.labels != image.labels
@@ -927,48 +940,86 @@ pub fn publish(
         {
             return Err(invalid("image-store: existing OCI identity mismatch"));
         }
-        if verified.directory != layout {
-            fs::remove_dir_all(&verified.directory)?;
-        }
+        layout_verified = true;
     }
     let root = root_path(&verified.id, &image)?;
-    if let Err(error) = verify_root(&verified.id, &image, Some(cancel)) {
-        if !matches!(
-            error.kind(),
-            io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-        ) {
-            return Err(error);
-        }
-        let staging = target.join(format!(".root-{}", std::process::id()));
-        crate::core::absent_ok(fs::remove_file(&staging))?;
-        let result = (|| {
-            let mut source = File::open(root_source)?;
-            if source.metadata()?.len() != root_bytes {
-                return Err(invalid("image-output: root size mismatch"));
+    let staged_root = match verify_root(&verified.id, &image, Some(cancel)) {
+        Ok(_) => None,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            ) =>
+        {
+            let staging = target.join(format!(
+                ".root-{}-{}",
+                std::process::id(),
+                &crate::core::random_hex()?[..16]
+            ));
+            let result = (|| {
+                let mut source = File::open(root_source)?;
+                if source.metadata()?.len() != root_bytes {
+                    return Err(invalid("image-output: root size mismatch"));
+                }
+                let mut destination = new_file(&staging)?;
+                copy_checked(
+                    &mut source,
+                    &mut destination,
+                    root_bytes,
+                    root_sha,
+                    Some(cancel),
+                )?;
+                destination.sync_all()?;
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = fs::remove_file(&staging);
             }
-            let mut destination = new_file(&staging)?;
-            copy_checked(
-                &mut source,
-                &mut destination,
-                root_bytes,
-                root_sha,
-                Some(cancel),
-            )?;
-            destination.sync_all()?;
-            check_cancel(cancel)?;
-            fs::rename(&staging, &root)?;
-            File::open(&target)?.sync_all()
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&staging);
+            result?;
+            Some(staging)
         }
-        result?;
+        Err(error) => return Err(error),
+    };
+    let committed = (|| {
+        check_cancel(cancel)?;
+        let _lock = catalog_lock()?;
+        check_cancel(cancel)?;
+        let mut catalog = read_catalog()?;
+        if !layout.exists() {
+            // The receipt's layout contains only host-created fixed names.
+            fs::rename(&verified.directory, &layout)?;
+            File::open(&target)?.sync_all()?;
+        } else {
+            if !layout_verified {
+                let existing = verify_layout(&layout, &image.labels, Some(cancel))?;
+                if existing.id != verified.id
+                    || existing.labels != image.labels
+                    || existing.env != image.env
+                {
+                    return Err(invalid("image-store: existing OCI identity mismatch"));
+                }
+            }
+            if verified.directory != layout {
+                fs::remove_dir_all(&verified.directory)?;
+            }
+        }
+        if let Some(staging) = &staged_root {
+            check_cancel(cancel)?;
+            fs::rename(staging, &root)?;
+            File::open(&target)?.sync_all()?;
+        }
+        for tag in tags {
+            catalog.references.insert(tag.clone(), verified.id.clone());
+        }
+        catalog.images.insert(verified.id, image);
+        commit(&catalog, Some(cancel))
+    })();
+    if committed.is_err()
+        && let Some(staging) = &staged_root
+    {
+        let _ = fs::remove_file(staging);
     }
-    for tag in tags {
-        catalog.references.insert(tag.clone(), verified.id.clone());
-    }
-    catalog.images.insert(verified.id, image);
-    commit(&catalog, Some(cancel))
+    committed
 }
 
 pub struct BaseMetadata {
@@ -1000,7 +1051,7 @@ pub fn base_metadata(cancel: &AtomicBool) -> io::Result<Vec<BaseMetadata>> {
     if !store()?.join("catalog.json").exists() {
         return Ok(Vec::new());
     }
-    let _lock = catalog_lock()?;
+    let _lock = catalog_shared_lock()?;
     let catalog = read_catalog()?;
     let mut references: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for (reference, id) in &catalog.references {
@@ -1041,22 +1092,36 @@ pub fn lease_bases(
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let _lock = catalog_lock()?;
-    let catalog = read_catalog()?;
-    let mut bases = Vec::new();
-    for id in ids {
+    let leased = {
+        let _lock = catalog_shared_lock()?;
+        let catalog = read_catalog()?;
+        let mut leased = Vec::with_capacity(ids.len());
+        for id in ids {
+            check_cancel(cancel)?;
+            let image = catalog
+                .images
+                .get(id)
+                .ok_or_else(|| invalid("image-base-changed: selected local base was removed"))?;
+            let guard = shared_lease(id)?;
+            let layout = image_dir(id)?.join("oci");
+            leased.push((
+                id.clone(),
+                layout,
+                image.labels.clone(),
+                image.env.clone(),
+                guard,
+            ));
+        }
+        leased
+    };
+    let mut bases = Vec::with_capacity(leased.len());
+    for (id, layout, labels, env, guard) in leased {
         check_cancel(cancel)?;
-        let image = catalog
-            .images
-            .get(id)
-            .ok_or_else(|| invalid("image-base-changed: selected local base was removed"))?;
-        let guard = shared_lease(id)?;
-        let layout = image_dir(id)?.join("oci");
-        let verified = verify_layout(&layout, &image.labels, Some(cancel))?;
-        if verified.id != *id || verified.labels != image.labels || verified.env != image.env {
+        let verified = verify_layout(&layout, &labels, Some(cancel))?;
+        if verified.id != id || verified.labels != labels || verified.env != env {
             return Err(invalid("image-store: local base OCI identity mismatch"));
         }
-        bases.push((id.clone(), layout, guard));
+        bases.push((id, layout, guard));
     }
     Ok(bases)
 }
@@ -1093,7 +1158,8 @@ pub fn remove(reference: &str) -> io::Result<()> {
 
 /// Collect immutable output left before publication or after the last ref's
 /// removal: an image directory the catalog does not name and no lease holds.
-/// The catalog lock excludes publishers and new image leases.
+/// The exclusive catalog lock excludes new leases, and per-image leases
+/// protect active readers and in-flight publishers.
 pub fn collect_unreferenced() -> io::Result<()> {
     let directory = store()?;
     match fs::symlink_metadata(&directory) {
