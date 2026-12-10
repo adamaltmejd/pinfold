@@ -18,7 +18,7 @@ const IDLE: Duration = Duration::from_secs(5);
 /// guest is under its own pressure.
 const GUEST_PRESSURE: u64 = 500;
 
-/// One memory stream sample (`init/firecracker.rs`, `memory_sample`).
+/// One memory stream sample (`init/guest.rs`, `memory_sample`).
 pub(crate) struct Sample {
     available: u64,
     balloon: u64,

@@ -26,8 +26,7 @@ use nix::sys::statvfs::{FsFlags, statvfs};
 use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::Pid;
 
-use crate::init::bootstrap::{drop_bounding, set_capabilities};
-use crate::init::firecracker::pidfd_open;
+use crate::init::sys::{drop_bounding, pidfd_open, set_capabilities};
 
 /// Paths inside the jail. The VM configuration names the kernel, the disks
 /// and the vsock socket by these.

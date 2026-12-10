@@ -1,4 +1,4 @@
-//! The host's half of the guest protocol (`init/firecracker.rs`): requests
+//! The host's half of the guest protocol (`init/guest.rs`): requests
 //! over a box's vsock.
 
 use std::ffi::OsString;

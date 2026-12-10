@@ -66,25 +66,14 @@ use nix::poll::{PollFd, PollFlags, PollTimeout};
 use nix::sys::signal::{SigHandler, Signal};
 use nix::unistd::ForkResult;
 
-use super::bootstrap::{
-    Fields, Request, WORK, accept_host, drop_bounding, drop_to_user, prepare, set_capabilities,
-    start, stop_work, vsock_listen,
-};
+use super::bootstrap::{WORK, accept_host, drop_to_user, prepare, start, stop_work, vsock_listen};
 use super::exec_wire::{ENV, EXEC, FAILED, FrameWriter, STDERR, read_frame, write_frame};
+use super::sys::{drop_bounding, pidfd_open, set_capabilities};
+use super::wire::{BootRequest, Fields};
 use super::{CLEAN, ENV_SET, EXEC_PORT, HEARTBEAT, READY, STAT, TIME, UNMOUNT};
 
 const CAP_SYS_ADMIN: u32 = 21;
 const CAP_SYS_TIME: u32 = 25;
-
-pub(crate) fn pidfd_open(pid: i32) -> io::Result<OwnedFd> {
-    // Safety: pidfd_open returns a new descriptor or -1.
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::c_long, 0 as libc::c_long) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // Safety: the descriptor is new and owned here alone.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
-}
 
 /// Run as PID 1 of a box VM. Any failure before ready ends PID 1,
 /// which ends the VM.
@@ -149,7 +138,7 @@ const CLOCK_SLACK: Duration = Duration::from_secs(1);
 /// PID 1 after boot: answer UNMOUNT and TIME, hold the memory stream, and end the
 /// VM if the exec service ends before an unmount.
 fn serve_control(
-    request: &Request,
+    request: &BootRequest,
     control: &OwnedFd,
     service: &OwnedFd,
     mut trims: Vec<OwnedFd>,
@@ -275,7 +264,7 @@ fn set_clock(payload: &[u8]) -> io::Result<()> {
 /// disk and unmount every attachment, the nested ones first. Trimming each
 /// writable disk first returns its freed blocks to the host as holes in
 /// the image.
-fn unmount(request: &Request, trims: Vec<OwnedFd>) -> io::Result<()> {
+fn unmount(request: &BootRequest, trims: Vec<OwnedFd>) -> io::Result<()> {
     // The host waits 30 s for the answer. Trims start only in the first
     // 20, so the unmounts keep the rest.
     let started = Instant::now();
@@ -331,7 +320,7 @@ fn trim(disk: &OwnedFd, deadline: Instant) {
 
 /// The exec service: forked from PID 1, still root until
 /// [`become_box_user`].
-fn exec_service(request: &Request, host: UnixStream, mut dropped: io::PipeReader) -> ! {
+fn exec_service(request: &BootRequest, host: UnixStream, mut dropped: io::PipeReader) -> ! {
     let mut host = BufReader::new(host);
     let started = (|| -> io::Result<(OwnedFd, Option<TcpListener>)> {
         become_box_user(request.uid, request.gid)?;

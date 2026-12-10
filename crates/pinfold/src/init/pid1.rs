@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use super::{
     BUNDLE, Deadline, ExecMetadata, STREAM_DIR, STREAM_END, STREAM_FILE, STREAM_SYMLINK,
-    decode_hex, export, firecracker, formatting,
+    decode_hex, export, formatting, guest,
 };
 
 /// Private exec metadata is removed before restoring caller-named variables.
@@ -105,7 +105,7 @@ pub fn run(args: &[String]) -> ! {
         Some("send") => exit_with("send", export::run(&args[1..])),
         Some("rex-dial") => exit_with("rex-dial", rex_dial()),
         Some("rex-server") => exit_with("rex-server", Err(rex_server())),
-        Some("boot") => firecracker::boot(),
+        Some("boot") => guest::boot(),
         Some("format") => super::formatter::format(),
         Some("builder") => super::builder::boot(),
         _ => {

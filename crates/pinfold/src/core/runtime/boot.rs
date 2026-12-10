@@ -4,12 +4,10 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use super::exec_transport::put;
 use super::vsock::{self, Dial};
 use crate::core::disk::{self, Directory, Fill, Seeding};
 use crate::core::pipe::Bounded;
@@ -17,7 +15,7 @@ use crate::core::plan::{Env, MountKind, Plan, Values};
 use crate::core::proxy::{NO_PROXY, PROXY_URL};
 use crate::formatting::terminal_text;
 use crate::init::exec_wire::{FAILED, read_frame, write_frame};
-use crate::init::{BOOT, READY};
+use crate::init::{BOOT, READY, wire};
 
 /// The VM size when the spec names none.
 pub(crate) const DEFAULT_VCPUS: usize = 4;
@@ -84,33 +82,35 @@ pub(crate) struct Request<'a> {
 
 impl Request<'_> {
     pub(crate) fn encode(&self) -> Vec<u8> {
-        let mut request = Vec::new();
-        request.extend(self.owner.0.to_be_bytes());
-        request.extend(self.owner.1.to_be_bytes());
-        request.push(u8::from(self.relay));
-        put(&mut request, self.root.as_bytes());
-        put(&mut request, self.tmp.as_bytes());
-        request.extend((self.attachments.len() as u32).to_be_bytes());
-        for attachment in self.attachments {
-            put(&mut request, attachment.source.as_bytes());
-            put(&mut request, attachment.guest.as_os_str().as_bytes());
-            request.push(u8::from(attachment.writable));
-            request.push(u8::from(attachment.fresh));
-            request.push(u8::from(attachment.deferred));
-            request.push(u8::from(attachment.virtiofs));
-        }
-        request.extend((self.filled.len() as u32).to_be_bytes());
-        for (guest, seeding) in self.filled {
-            put(&mut request, guest.as_os_str().as_bytes());
-            request.push(u8::from(*seeding));
-        }
-        request.extend((self.directories.len() as u32).to_be_bytes());
-        for directory in self.directories {
-            put(&mut request, directory.disk.as_os_str().as_bytes());
-            put(&mut request, directory.relative.as_os_str().as_bytes());
-        }
-        put(&mut request, self.trust);
-        request
+        let attachments: Vec<_> = self
+            .attachments
+            .iter()
+            .map(|a| {
+                (
+                    a.source.clone(),
+                    a.guest.as_path(),
+                    a.writable,
+                    a.fresh,
+                    a.deferred,
+                    a.virtiofs,
+                )
+            })
+            .collect();
+        let directories: Vec<_> = self
+            .directories
+            .iter()
+            .map(|d| (d.disk.as_path(), d.relative.as_path()))
+            .collect();
+        wire::encode_boot(
+            self.owner,
+            self.relay,
+            self.root,
+            self.tmp,
+            &attachments,
+            self.filled,
+            &directories,
+            self.trust,
+        )
     }
 }
 

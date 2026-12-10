@@ -17,11 +17,10 @@ use std::time::{Duration, Instant};
 use nix::fcntl::FlockArg;
 
 use super::{Config, Event, Vm};
-use crate::core::runtime::exec_transport::put;
 use crate::core::runtime::{MKFS_BASE, TMP_BYTES, TMP_MKFS_OPTIONS, boot};
 use crate::core::{artifacts, disk, ownership, pipe};
 use crate::init::exec_wire::{FAILED, FrameReader, write_frame};
-use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY};
+use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY, wire};
 
 const COMMAND_LINE: &str = "console=hvc0 reboot=k panic=1 -- init format";
 const MEMORY_MIB: u64 = 256;
@@ -251,16 +250,13 @@ fn run(
         ..Default::default()
     };
     write_frame(&mut boot, BOOT, &request.encode())?;
-    let mut request = Vec::new();
-    put(&mut request, b"vdb");
-    request.extend(((MKFS_BASE.len() + options.len()) as u32).to_be_bytes());
-    for option in MKFS_BASE
-        .into_iter()
-        .chain(options.iter().map(AsRef::as_ref))
-    {
-        put(&mut request, option.as_bytes());
-    }
-    request.push(u8::from(input.is_some()));
+    let request = wire::encode_format(
+        "vdb",
+        MKFS_BASE
+            .into_iter()
+            .chain(options.iter().map(AsRef::as_ref)),
+        input.is_some(),
+    );
     write_frame(&mut boot, FORMAT, &request)?;
     boot.set_read_timeout(Some(POLL))?;
     let mut reader = FrameReader::default();

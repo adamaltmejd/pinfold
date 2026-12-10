@@ -3,13 +3,12 @@
 //! root overlay and attachments, cgroups, capabilities, vsock helpers, and
 //! the `init format` verb.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixStream;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process;
 use std::time::Instant;
 
@@ -20,6 +19,8 @@ use nix::sys::socket::{AddressFamily, Backlog, SockFlag, SockType, VsockAddr};
 use nix::unistd::{ForkResult, Gid, Uid};
 
 use super::exec_wire::read_frame;
+use super::sys::{drop_bounding, set_capabilities};
+use super::wire::BootRequest;
 use super::{BOOT, BOOT_PORT, CONTROL_PORT};
 
 const HOST_CID: u32 = libc::VMADDR_CID_HOST;
@@ -88,123 +89,6 @@ fn leave_initramfs() -> io::Result<bool> {
     Ok(true)
 }
 
-/// The box's tree, as the BOOT frame gives it.
-pub(super) struct Request {
-    pub(super) uid: u32,
-    pub(super) gid: u32,
-    /// Whether the box has a proxy for `127.0.0.1:3128` to reach.
-    pub(super) relay: bool,
-    pub(super) root: String,
-    /// The scratch disk for `/tmp`; `None` for a tmpfs.
-    pub(super) tmp: Option<String>,
-    /// In mount order: a parent before anything nested in it.
-    pub(super) attachments: Vec<Attachment>,
-    /// Each fill's guest path and whether it writes only what is missing.
-    pub(super) fills: Vec<(PathBuf, bool)>,
-    /// Paths created as the box user before their read-only mount attaches.
-    pub(super) directories: Vec<(PathBuf, PathBuf)>,
-    /// The box CA, PEM, to append to the image's bundle; empty for none.
-    pub(super) trust: Vec<u8>,
-}
-
-pub(super) struct Attachment {
-    /// A block device's path, or a virtio-fs tag.
-    pub(super) device: String,
-    pub(super) virtiofs: bool,
-    pub(super) guest: PathBuf,
-    pub(super) writable: bool,
-    pub(super) fresh: bool,
-    pub(super) deferred: bool,
-}
-
-fn parse_request(payload: &[u8]) -> io::Result<Request> {
-    let mut fields = Fields(payload);
-    let uid = fields.u32()?;
-    let gid = fields.u32()?;
-    let relay = fields.u8()? != 0;
-    let root = device(fields.bytes()?)?;
-    let tmp = match fields.bytes()? {
-        [] => None,
-        name => Some(device(name)?),
-    };
-    let mut attachments = Vec::new();
-    for _ in 0..fields.u32()? {
-        let source = fields.bytes()?.to_vec();
-        let guest = guest_path(&mut fields)?;
-        let (writable, fresh, deferred) = (fields.u8()? != 0, fields.u8()? != 0, fields.u8()? != 0);
-        let virtiofs = fields.u8()? != 0;
-        attachments.push(Attachment {
-            device: if virtiofs {
-                tag(&source)?
-            } else {
-                device(&source)?
-            },
-            virtiofs,
-            guest,
-            writable,
-            fresh,
-            deferred,
-        });
-    }
-    let mut fills = Vec::new();
-    for _ in 0..fields.u32()? {
-        fills.push((guest_path(&mut fields)?, fields.u8()? != 0));
-    }
-    // The host checked this layout before it built the request.
-    let mut directories = Vec::new();
-    for _ in 0..fields.u32()? {
-        let disk = guest_path(&mut fields)?;
-        let relative = PathBuf::from(OsString::from_vec(fields.bytes()?.to_vec()));
-        directories.push((disk, relative));
-    }
-    let trust = fields.bytes()?.to_vec();
-    fields.end()?;
-    attachments.sort_by_key(|attachment| attachment.guest.components().count());
-    Ok(Request {
-        uid,
-        gid,
-        relay,
-        root,
-        tmp,
-        attachments,
-        fills,
-        directories,
-        trust,
-    })
-}
-
-pub(super) fn device(name: &[u8]) -> io::Result<String> {
-    let name = String::from_utf8(name.to_vec())
-        .ok()
-        .filter(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_lowercase()))
-        .ok_or_else(|| io::Error::other("a device name is not a block device's"))?;
-    Ok(format!("/dev/{name}"))
-}
-
-fn tag(name: &[u8]) -> io::Result<String> {
-    String::from_utf8(name.to_vec())
-        .ok()
-        .filter(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-        .ok_or_else(|| io::Error::other("a virtio-fs tag is not alphanumeric"))
-}
-
-/// A plain absolute path below `/`, as [`mount_at`] walks it. The host's
-/// plan already refuses the kernel's and hidden paths.
-fn guest_path(fields: &mut Fields) -> io::Result<PathBuf> {
-    let path = PathBuf::from(OsString::from_vec(fields.bytes()?.to_vec()));
-    let mut components = path.components();
-    if components.next() != Some(Component::RootDir)
-        || path.components().count() < 2
-        || !components.all(|component| matches!(component, Component::Normal(_)))
-    {
-        return Err(io::Error::other(format!(
-            "guest path {} must be plain, absolute and below /",
-            path.display()
-        )));
-    }
-    Ok(path)
-}
-
 /// Read BOOT, mount the box's tree, enter it and make the work cgroup.
 /// Runs as root with every capability. Also returns a descriptor on each
 /// writable attachment's root for the trim at stop: PID 1 keeps no DAC
@@ -212,12 +96,12 @@ fn guest_path(fields: &mut Fields) -> io::Result<PathBuf> {
 pub(super) fn prepare(
     host: &mut UnixStream,
     builder: bool,
-) -> io::Result<(Request, OwnedFd, Vec<OwnedFd>)> {
+) -> io::Result<(BootRequest, OwnedFd, Vec<OwnedFd>)> {
     let (kind, payload) = read_frame(host)?;
     if kind != BOOT {
         return Err(io::Error::other(format!("expected BOOT, got frame {kind}")));
     }
-    let request = parse_request(&payload)?;
+    let request = BootRequest::decode(&payload)?;
 
     let nodev = MsFlags::MS_NOSUID | MsFlags::MS_NODEV;
     let stage = Path::new(STAGE);
@@ -574,82 +458,6 @@ pub(super) fn image_job_capabilities() -> io::Result<()> {
     set_capabilities(IMAGE_JOB_CAPABILITIES)
 }
 
-/// Drop every capability outside the `keep` mask from the bounding set. Needs
-/// `CAP_SETPCAP`, so it comes before [`set_capabilities`]. Only system
-/// calls: the VMM jail's child runs it between `clone` and `execve`.
-pub(crate) fn drop_bounding(keep: u64) -> io::Result<()> {
-    for capability in 0..64 {
-        if keep & (1_u64 << capability) != 0 {
-            continue;
-        }
-        // Safety: prctl with integer arguments, passed as the kernel's
-        // unsigned longs.
-        if unsafe {
-            libc::prctl(
-                libc::PR_CAPBSET_DROP,
-                capability as libc::c_ulong,
-                0 as libc::c_ulong,
-                0 as libc::c_ulong,
-                0 as libc::c_ulong,
-            )
-        } < 0
-        {
-            let error = io::Error::last_os_error();
-            // EINVAL: past the kernel's last capability. Capability 0
-            // always exists, so EINVAL there is a failure.
-            if error.raw_os_error() == Some(libc::EINVAL) && capability > 0 {
-                break;
-            }
-            return Err(error);
-        }
-    }
-    Ok(())
-}
-
-/// Make the `keep` mask the only effective and permitted capabilities,
-/// with the inheritable and ambient sets empty. Only system calls, like
-/// [`drop_bounding`].
-pub(crate) fn set_capabilities(keep: u64) -> io::Result<()> {
-    // Safety: prctl with integer arguments, as unsigned longs.
-    if unsafe {
-        libc::prctl(
-            libc::PR_CAP_AMBIENT,
-            libc::PR_CAP_AMBIENT_CLEAR_ALL as libc::c_ulong,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-            0 as libc::c_ulong,
-        )
-    } < 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    #[repr(C)]
-    struct Header {
-        version: u32,
-        pid: i32,
-    }
-    #[repr(C)]
-    struct Data {
-        effective: u32,
-        permitted: u32,
-        inheritable: u32,
-    }
-    let header = Header {
-        version: 0x2008_0522, // _LINUX_CAPABILITY_VERSION_3
-        pid: 0,
-    };
-    let data = [0, 32].map(|shift| Data {
-        effective: (keep >> shift) as u32,
-        permitted: (keep >> shift) as u32,
-        inheritable: 0,
-    });
-    // Safety: capset reads the header and two data words.
-    if unsafe { libc::syscall(libc::SYS_capset, &header, data.as_ptr()) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
 /// Kill the work cgroup and wait until it is empty, failing after
 /// `deadline` if there is one.
 pub(super) fn stop_work(deadline: Option<Instant>) -> io::Result<()> {
@@ -727,44 +535,5 @@ pub(super) fn accept_host(listener: &OwnedFd) -> Option<UnixStream> {
     match nix::sys::socket::getpeername::<VsockAddr>(connection.as_raw_fd()) {
         Ok(peer) if peer.cid() == HOST_CID => Some(UnixStream::from(connection)),
         _ => None,
-    }
-}
-
-/// A frame payload's fields, read in order.
-pub(super) struct Fields<'a>(pub(super) &'a [u8]);
-
-impl<'a> Fields<'a> {
-    pub(super) fn take(&mut self, count: usize) -> io::Result<&'a [u8]> {
-        if self.0.len() < count {
-            return Err(io::Error::other("a frame ended early"));
-        }
-        let (head, rest) = self.0.split_at(count);
-        self.0 = rest;
-        Ok(head)
-    }
-
-    pub(super) fn u8(&mut self) -> io::Result<u8> {
-        Ok(self.take(1)?[0])
-    }
-
-    pub(super) fn u32(&mut self) -> io::Result<u32> {
-        Ok(u32::from_be_bytes(self.take(4)?.try_into().unwrap()))
-    }
-
-    pub(super) fn bytes(&mut self) -> io::Result<&'a [u8]> {
-        let length = self.u32()? as usize;
-        self.take(length)
-    }
-
-    pub(super) fn os(&mut self) -> io::Result<OsString> {
-        Ok(OsStr::from_bytes(self.bytes()?).to_os_string())
-    }
-
-    pub(super) fn end(self) -> io::Result<()> {
-        if self.0.is_empty() {
-            Ok(())
-        } else {
-            Err(io::Error::other("a frame has trailing bytes"))
-        }
     }
 }

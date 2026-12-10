@@ -16,7 +16,7 @@ pub(super) struct Session {
 
 impl Session {
     pub(super) fn new(mut child: Child) -> io::Result<Self> {
-        let process = match super::firecracker::pidfd_open(child.id() as i32) {
+        let process = match super::sys::pidfd_open(child.id() as i32) {
             Ok(process) => process,
             Err(error) => {
                 let _ = killpg(Pid::from_raw(child.id() as i32), Signal::SIGKILL);
