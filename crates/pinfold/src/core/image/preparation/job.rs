@@ -854,7 +854,7 @@ async fn run_job(
                     deferred: false,
                 })
                 .collect();
-            let request = boot::Request {
+            let request = boot::BootFrame {
                 relay: phase.egress(),
                 root: vmm::ROOT,
                 attachments: &attachments,

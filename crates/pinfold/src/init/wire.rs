@@ -87,7 +87,10 @@ pub(crate) struct BootRequest {
     pub(crate) trust: Vec<u8>,
 }
 
-/// Host-side fields for encoding a `BOOT` frame payload.
+/// Host-side fields for encoding a `BOOT` frame payload. The default is a
+/// job VM's: root's ids, a tmpfs `/tmp`, nothing attached or filled, and no
+/// box CA.
+#[derive(Default)]
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) struct BootFrame<'a> {
     pub(crate) owner: (u32, u32),

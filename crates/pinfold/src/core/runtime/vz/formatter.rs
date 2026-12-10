@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use nix::fcntl::FlockArg;
 
 use super::{Config, Event, Vm};
-use crate::core::runtime::{MKFS_BASE, TMP_BYTES, TMP_MKFS_OPTIONS, boot};
+use crate::core::runtime::{MKFS_BASE, TMP_BYTES, TMP_MKFS_OPTIONS};
 use crate::core::{artifacts, disk, ownership, pipe};
 use crate::init::exec_wire::{FAILED, FrameReader, write_frame};
 use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY, wire};
@@ -245,7 +245,7 @@ fn run(
     };
     boot.set_write_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
     // BOOT for a root of the builder root at `vda`.
-    let request = boot::Request {
+    let request = wire::BootFrame {
         root: "vda",
         ..Default::default()
     };
