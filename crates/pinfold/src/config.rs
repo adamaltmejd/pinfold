@@ -19,7 +19,7 @@ use crate::pi::state::project_id;
 
 /// The built-in defaults (ARCHITECTURE.md, Configuration).
 pub(crate) const DEFAULT_PROFILE: &str = "default";
-const DEFAULT_CPUS: f64 = 4.0;
+const DEFAULT_CPUS: u32 = 4;
 const DEFAULT_MEMORY: &str = "8G";
 
 /// The project mount's kind. Further `mounts` entries are folders
@@ -274,7 +274,7 @@ pub struct Config {
     pub containerfile: Option<(PathBuf, Vec<u8>)>,
     pub allow: Vec<String>,
     pub routes: BTreeMap<String, Route>,
-    pub cpus: f64,
+    pub cpus: u32,
     pub memory: String,
     /// The home and project disks' `size`, used only when pinfold creates
     /// the disk. Unset leaves the box spec's default.
@@ -555,7 +555,7 @@ struct Layer {
     mounts: Option<toml::Value>,
     allow: Option<Vec<String>>,
     routes: Option<BTreeMap<String, Route>>,
-    cpus: Option<f64>,
+    cpus: Option<u32>,
     memory: Option<String>,
     /// Checked once merged, so a value of any type is refused as `spec`.
     home_disk_size: Option<toml::Value>,
@@ -591,8 +591,11 @@ impl Layer {
             cpus: override_value("PINFOLD_CPUS")?
                 .map(|value| {
                     value
-                        .parse::<f64>()
-                        .map_err(|error| invalid("PINFOLD_CPUS", &error.to_string()))
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit())
+                        .then(|| value.parse::<u32>().ok())
+                        .flatten()
+                        .ok_or_else(|| invalid("PINFOLD_CPUS", "must be a positive integer"))
                 })
                 .transpose()?,
             memory: override_value("PINFOLD_MEMORY")?,

@@ -9,7 +9,7 @@ use std::fs::{File, TryLockError};
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, PoisonError};
 
 use nix::poll::PollFlags;
 use std::time::{Duration, Instant};
@@ -42,46 +42,92 @@ pub struct Token {
     exp: u64,
 }
 
+struct CodexState {
+    token: Token,
+    asked: Instant,
+    refreshing: bool,
+}
+
 /// A codex login route's live token. Each request takes its headers from
 /// here, so a refreshed token replaces the old one for the box's life.
 pub struct Codex {
-    state: Mutex<(Token, Instant)>,
+    state: Mutex<CodexState>,
+    refreshed: Condvar,
 }
 
 impl Codex {
     /// Hold `token`, asked of the helper just now.
     pub fn new(token: Token) -> Codex {
         Codex {
-            state: Mutex::new((token, Instant::now())),
+            state: Mutex::new(CodexState {
+                token,
+                asked: Instant::now(),
+                refreshing: false,
+            }),
+            refreshed: Condvar::new(),
         }
     }
 
     /// The `Authorization` and `ChatGPT-Account-ID` headers for one request,
     /// or `None` when the token has lapsed. Within [`REFRESH_WINDOW`] of
     /// `exp` the helper is asked again, at most once per [`ASK_INTERVAL`];
-    /// a failed ask keeps the old token until it lapses.
+    /// a failed ask keeps the old token until it lapses. Concurrent requests
+    /// proceed immediately while the current token is still valid, and wait
+    /// on an in-flight refresh once it has lapsed.
     pub fn headers(&self, cancel: &AtomicBool) -> Option<Vec<(String, String)>> {
-        if cancel.load(std::sync::atomic::Ordering::Acquire) {
-            return None;
-        }
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if cancel.load(std::sync::atomic::Ordering::Acquire) {
-            return None;
-        }
-        let (token, asked) = &mut *state;
-        if token.exp <= now() + REFRESH_WINDOW && asked.elapsed() >= ASK_INTERVAL {
-            *asked = Instant::now();
-            if let Ok(fresh) = token_from_helper(Some(cancel)) {
-                *token = fresh;
+        struct RefreshGuard<'a>(&'a Codex);
+        impl Drop for RefreshGuard<'_> {
+            fn drop(&mut self) {
+                let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.refreshing = false;
+                self.0.refreshed.notify_all();
             }
         }
-        (token.exp > now() && !cancel.load(std::sync::atomic::Ordering::Acquire)).then(|| {
+
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                return None;
+            }
+            let current_time = now();
+            let needs_refresh = state.token.exp <= current_time.saturating_add(REFRESH_WINDOW)
+                && state.asked.elapsed() >= ASK_INTERVAL;
+            if !state.refreshing && needs_refresh {
+                state.refreshing = true;
+                state.asked = Instant::now();
+                drop(state);
+                let guard = RefreshGuard(self);
+                let fresh = token_from_helper(Some(cancel));
+                if let Ok(fresh) = fresh {
+                    self.state
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .token = fresh;
+                }
+                drop(guard);
+                state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                break;
+            }
+            if state.refreshing && state.token.exp <= current_time {
+                let (next, _) = self
+                    .refreshed
+                    .wait_timeout(state, Duration::from_millis(50))
+                    .unwrap_or_else(PoisonError::into_inner);
+                state = next;
+                continue;
+            }
+            break;
+        }
+        (state.token.exp > now() && !cancel.load(std::sync::atomic::Ordering::Acquire)).then(|| {
             vec![
                 (
                     "Authorization".to_string(),
-                    format!("Bearer {}", token.value),
+                    format!("Bearer {}", state.token.value),
                 ),
-                ("ChatGPT-Account-ID".to_string(), token.account.clone()),
+                (
+                    "ChatGPT-Account-ID".to_string(),
+                    state.token.account.clone(),
+                ),
             ]
         })
     }
@@ -357,15 +403,12 @@ pub fn claude_config() -> String {
 }
 
 /// The box environment a github login route sets: a placeholder token for
-/// `gh`, SSH remotes rewritten to HTTPS, and a push buffer large enough
-/// that Git does not chunk a body, which the proxy refuses.
-pub const GITHUB_ENV: [(&str, &str); 6] = [
+/// `gh`, and SSH remotes rewritten to HTTPS.
+pub const GITHUB_ENV: [(&str, &str); 4] = [
     ("GH_TOKEN", LOGIN_PLACEHOLDER),
-    ("GIT_CONFIG_COUNT", "2"),
+    ("GIT_CONFIG_COUNT", "1"),
     ("GIT_CONFIG_KEY_0", "url.https://github.com/.insteadOf"),
     ("GIT_CONFIG_VALUE_0", "git@github.com:"),
-    ("GIT_CONFIG_KEY_1", "http.https://github.com/.postBuffer"),
-    ("GIT_CONFIG_VALUE_1", "524288000"),
 ];
 
 /// The single autoload entry under the writable home; sibling extensions remain.

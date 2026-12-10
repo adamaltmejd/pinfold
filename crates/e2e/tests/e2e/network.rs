@@ -463,4 +463,63 @@ fn only_allowlisted_hosts_get_through() {
     );
     assert_eq!(details, Some(lines[0].2.clone()), "{refused:?}");
     assert_eq!(fixture.requests().len(), 1, "the refused request was sent");
+
+    // Chunked HTTP/1.1 POST reaches the fixture with its body intact; adding
+    // a conflicting Content-Length in either header order is refused 400
+    // `ambiguous framing` before the fixture is dialed.
+    // Sabotage (run): in core/proxy.rs's `parse_request`, drop either the
+    // `content_length.is_some()` check under `transfer-encoding` or the
+    // `chunked` check under `content-length`. That header order then reaches
+    // `model.internal` instead of getting 400. Returning `Body::Length(0)`
+    // for chunked requests makes the positive control get 400 from the model
+    // fixture instead of 200.
+    let chunked = curl(
+        &env,
+        &name,
+        &[
+            "-H",
+            "Transfer-Encoding: chunked",
+            "--data-binary",
+            &upload,
+            "-o",
+            "/dev/null",
+            "-D",
+            "-",
+            "-w",
+            "%{http_code}",
+            "http://model.internal/chunked",
+        ],
+    );
+    assert_eq!(
+        (chunked.code, proxy_status(&chunked.stdout).1),
+        (0, "200"),
+        "{chunked:?}"
+    );
+    assert_eq!(model.requests().len(), 2, "chunked POST reached model");
+
+    for headers in [
+        "Transfer-Encoding: chunked\\r\\nContent-Length: 5",
+        "Content-Length: 5\\r\\nTransfer-Encoding: chunked",
+    ] {
+        let script = format!(
+            "exec 3<>/dev/tcp/127.0.0.1/3128; \
+             printf 'POST http://model.internal/chunked HTTP/1.1\\r\\n\
+                     Host: model.internal\\r\\n\
+                     {headers}\\r\\n\\r\\n\
+                     0\\r\\n\\r\\n' >&3; \
+             cat <&3"
+        );
+        let (ambiguous, lines) = logged(&|| env.exec(&name, &["bash", "-c", &script]));
+        assert_eq!(ambiguous.code, 0, "{ambiguous:?}");
+        assert!(
+            ambiguous.stdout.starts_with("HTTP/1.1 400 "),
+            "{ambiguous:?}"
+        );
+        assert_eq!(lines, line("", "refused", "ambiguous framing"));
+    }
+    assert_eq!(
+        model.requests().len(),
+        2,
+        "ambiguous framing requests must not reach model"
+    );
 }

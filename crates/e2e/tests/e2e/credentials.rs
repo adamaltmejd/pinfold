@@ -268,11 +268,12 @@ fn credentials_stay_on_the_host() {
     // Sabotage (run): in proxy.rs's `login_removals`, drop the fixed list's
     // `remove.extend`. The box's own Authorization and X-Api-Key fields then
     // reach the Pi fixture.
-    // Sabotage (run): in `login_removals`, skip `remove.push(option)`. The
-    // nominated X-E2E-Nominated field then reaches the Pi fixture.
-    // Sabotage (run): in proxy.rs's `forward`, drop an injected field that
-    // the request's Connection field names. The nominating request then
-    // reaches the Pi fixture with no Authorization.
+    // Sabotage (run): in proxy.rs's `parse_request`, skip
+    // `nominated.push(option)`. The nominated X-E2E-Nominated field then
+    // reaches the Pi fixture.
+    // Sabotage (run): in proxy.rs's `forward`, drop `inject` instead of
+    // chaining it after filtering. The nominating request then reaches the
+    // Pi fixture with no Authorization.
     // The same login request without the query, the unnominated field
     // arriving, both agents' exchanges and the env values arriving in the
     // box are the positive controls.

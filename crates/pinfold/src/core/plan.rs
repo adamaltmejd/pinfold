@@ -32,7 +32,8 @@ pub struct Plan {
     pub env: BTreeMap<String, Env>,
     /// Present means the box gets a proxy; absent means no way out at all.
     pub egress: Option<Egress>,
-    pub cpus: Option<f64>,
+    #[serde(default, deserialize_with = "cpus_value")]
+    pub cpus: Option<u32>,
     pub memory: Option<String>,
     /// The box CA, PEM, for a box with a routed host: set at start, never
     /// read from a spec.
@@ -341,6 +342,11 @@ fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<S
 }
 
 /// The box spec's env map, each entry's decoding error naming its key.
+fn cpus_value<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    Option::<u32>::deserialize(deserializer)
+        .map_err(|_| serde::de::Error::custom("cpus must be a positive integer"))
+}
+
 fn env_entries<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeMap<String, Env>, D::Error> {
@@ -1127,12 +1133,8 @@ impl Plan {
                 "memory {memory:?} must be a whole number of M or G, at least 256M"
             )));
         }
-        if let Some(cpus) = self.cpus
-            && !(cpus >= 1.0 && cpus.fract() == 0.0)
-        {
-            return Err(invalid(format!(
-                "cpus {cpus} must be a positive whole number"
-            )));
+        if self.cpus == Some(0) {
+            return Err(invalid("cpus 0 must be a positive whole number"));
         }
         for mount in &self.mounts {
             if !mount.host.is_absolute() || !mount.guest.is_absolute() {

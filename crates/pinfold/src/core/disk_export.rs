@@ -42,7 +42,7 @@ pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i3
                 .unwrap_or("localhost/pinfold/profile-base:latest")
                 .to_string(),
         ),
-        cpus: Some(1.0),
+        cpus: Some(1),
         memory: Some("1G".to_string()),
         disks: vec![Disk {
             name: name.to_string(),
