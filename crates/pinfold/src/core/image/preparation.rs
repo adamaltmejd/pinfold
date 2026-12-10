@@ -6,8 +6,6 @@ pub(crate) mod catalog;
 mod job;
 mod vz;
 
-use vz as vmm;
-
 use std::fs::{self, File};
 use std::io;
 use std::path::PathBuf;

@@ -1,6 +1,5 @@
-//! A box's boot, on both VMMs: the drives in device order, the BOOT
-//! request PID 1 reads (`init/wire.rs`), and the host's side of the
-//! boot connection.
+//! A box's boot: the drives in device order, the BOOT request PID 1 reads
+//! (`init/wire.rs`), and the host's side of the boot connection.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -35,16 +34,15 @@ pub(crate) fn device(index: usize) -> String {
     format!("vd{}", char::from(b'a' + index as u8))
 }
 
-/// The box's block images after its root, in device order: its disks, the
-/// mounts' images, then the `/tmp` image; and its virtio-fs devices. Each
-/// but `/tmp` is an attachment.
+/// The box's block images after its root (`vda`), in device order: its
+/// disks, then the `/tmp` image; and its virtio-fs devices. Each but
+/// `/tmp` is an attachment.
 pub(crate) struct Drives {
     /// Each image and whether the VM writes it.
     pub images: Vec<(PathBuf, bool)>,
     /// Each virtio-fs device's tag, host directory and whether the VM
     /// writes it.
     pub directories: Vec<(String, PathBuf, bool)>,
-    root: usize,
     attachments: Vec<Attachment>,
 }
 
@@ -52,17 +50,12 @@ pub(crate) use wire::{BootAttachment as Attachment, BootFrame};
 
 impl Drives {
     /// Each mount's host directory is attached as a virtio-fs device.
-    pub(crate) fn new(
-        plan: &Plan,
-        generated: &[PathBuf],
-        tmp: &Path,
-        root: usize,
-    ) -> io::Result<Drives> {
+    pub(crate) fn new(plan: &Plan, generated: &[PathBuf], tmp: &Path) -> io::Result<Drives> {
         let mut images = Vec::new();
         let mut directories = Vec::new();
         let mut attachments = Vec::new();
         for disk in &plan.disks {
-            let source = device(root + 1 + images.len());
+            let source = device(1 + images.len());
             images.push((super::disk_path(&disk.name)?, !disk.readonly));
             attachments.push(Attachment {
                 device: source,
@@ -91,7 +84,6 @@ impl Drives {
         Ok(Drives {
             images,
             directories,
-            root,
             attachments,
         })
     }
@@ -140,8 +132,8 @@ impl Boot {
                 nix::unistd::getgid().as_raw(),
             ),
             relay,
-            root: &device(drives.root),
-            tmp: &device(drives.root + drives.images.len()),
+            root: &device(0),
+            tmp: &device(drives.images.len()),
             attachments: &drives.attachments,
             fills: &filled,
             directories: &dir_pairs,

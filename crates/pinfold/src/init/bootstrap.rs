@@ -1,5 +1,5 @@
-//! Shared PID 1 bootstrap for Linux VMs (boxes, builders, converters and
-//! macOS formatters): leaving an initramfs, parsing `BOOT`, mounting the
+//! Shared PID 1 bootstrap for Linux guest VMs (boxes, builders, converters
+//! and formatters): leaving the initramfs, parsing `BOOT`, mounting the
 //! root overlay and attachments, cgroups, capabilities, vsock helpers, and
 //! the `init format` verb.
 
@@ -36,19 +36,17 @@ const NEW_ROOT: &str = "/mnt/root";
 /// An image job's capability bound (Image preparation).
 const IMAGE_JOB_CAPABILITIES: u64 = 0xa82425fb;
 
-/// Start PID 1 of a VM for the init `verb`: leave an initramfs and connect
-/// to the host's boot port. Whether init ran from an initramfs, and the
-/// connection; any failure ends PID 1.
-pub(super) fn start(verb: &str) -> (bool, UnixStream) {
+/// Start PID 1 of a VM for the init `verb`: leave the initramfs and connect
+/// to the host's boot port. Any failure ends PID 1.
+pub(super) fn start(verb: &str) -> UnixStream {
     let started = (|| {
         if process::id() != 1 {
             return Err(io::Error::other("runs only as PID 1"));
         }
-        let vz = leave_initramfs()
+        leave_initramfs()
             .map_err(|error| io::Error::other(format!("leave the initramfs: {error}")))?;
-        let host = vsock_connect(BOOT_PORT)
-            .map_err(|error| io::Error::other(format!("connect to the host: {error}")))?;
-        Ok((vz, host))
+        vsock_connect(BOOT_PORT)
+            .map_err(|error| io::Error::other(format!("connect to the host: {error}")))
     })();
     started.unwrap_or_else(|error| {
         eprintln!("pinfold init {verb}: {error}");
@@ -56,18 +54,10 @@ pub(super) fn start(verb: &str) -> (bool, UnixStream) {
     })
 }
 
-/// On macOS init is PID 1 of an initramfs, which gets no devtmpfs from the
-/// kernel and whose root `pivot_root` cannot move. Bind the root, move the
-/// bind over `/` and chroot into it, so [`prepare`] can leave it as it
-/// leaves an init disk. An init disk's root is ext4, and this does nothing.
-/// Returns whether init ran from an initramfs, as it does only under VZ.
-fn leave_initramfs() -> io::Result<bool> {
-    // ramfs's magic, and tmpfs's, which an initramfs is with CONFIG_TMPFS.
-    const ROOTFS: [i64; 2] = [0x8584_58f6, 0x0102_1994];
-    let kind = nix::sys::statfs::statfs("/")?.filesystem_type().0;
-    if !ROOTFS.contains(&(kind as i64)) {
-        return Ok(false);
-    }
+/// Init is PID 1 of an initramfs, which gets no devtmpfs from the kernel
+/// and whose root `pivot_root` cannot move. Bind the root, move the bind
+/// over `/` and chroot into it so [`prepare`] can `pivot_root` off it.
+fn leave_initramfs() -> io::Result<()> {
     nix::mount::mount(
         Some("/"),
         STAGE,
@@ -85,8 +75,7 @@ fn leave_initramfs() -> io::Result<bool> {
         "devtmpfs",
         MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
         None,
-    )?;
-    Ok(true)
+    )
 }
 
 /// Read BOOT, mount the box's tree, enter it and make the work cgroup.

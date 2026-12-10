@@ -20,7 +20,7 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use super::LOCAL_BASE_BYTES;
 use super::catalog::{self, Verified};
-use super::vmm;
+use super::vz;
 use crate::core::image::BuildRequest;
 use crate::core::ownership::{self, Claim};
 use crate::core::pipe::check_cancel;
@@ -84,7 +84,7 @@ struct Job<'a> {
 }
 
 struct Prepared {
-    boot: vmm::Boot,
+    boot: vz::Boot,
     cache_disk: PathBuf,
     input: PathBuf,
     dirty: PathBuf,
@@ -347,7 +347,7 @@ async fn run_transaction(
             include_bytes!("../../../../src/init/wire.rs").as_slice(),
         ]
         .into_iter()
-        .chain(vmm::SOURCES.iter().copied())
+        .chain(vz::SOURCES.iter().copied())
         .collect::<Vec<_>>()
         .concat(),
     );
@@ -410,7 +410,7 @@ async fn run_transaction(
 
 fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Result<Prepared> {
     check_cancel(cancel)?;
-    let boot = vmm::Boot::prepare(state, cancel)?;
+    let boot = vz::Boot::prepare(state, cancel)?;
     let cache = state.parent().expect("the job is in the cache");
     let cache_disk = cache.join(CACHE_DISK);
     let dirty = cache.join("unclean");
@@ -665,7 +665,7 @@ fn select_bases(
 fn prepare_conversion(
     verified: &Verified,
     state: &Path,
-    boot: &vmm::Boot,
+    boot: &vz::Boot,
     cancel: &AtomicBool,
 ) -> io::Result<()> {
     let input = state.join("conversion-input");
@@ -810,10 +810,9 @@ async fn run_job(
     if handoff.is_some() {
         drives.push((selected_disk.clone(), false));
     }
-    let mut vm = vmm::Vm::start(
+    let mut vm = vz::Vm::start(
         &prepared.boot,
         state,
-        claim.sockets(),
         phase.egress().then_some(port),
         &drives,
     )?;
@@ -844,7 +843,7 @@ async fn run_job(
             let guests = &["/work", "/input", "/selected"][..2 + usize::from(phase.egress())];
             let attachments: Vec<_> = guests
                 .iter()
-                .zip(vmm::ATTACHMENTS)
+                .zip(vz::ATTACHMENTS)
                 .map(|(&guest, device)| boot::Attachment {
                     device: device.into(),
                     virtiofs: false,
@@ -856,7 +855,7 @@ async fn run_job(
                 .collect();
             let request = boot::BootFrame {
                 relay: phase.egress(),
-                root: vmm::ROOT,
+                root: vz::ROOT,
                 attachments: &attachments,
                 ..Default::default()
             };
