@@ -846,7 +846,7 @@ async fn run_job(
                 .iter()
                 .zip(vmm::ATTACHMENTS)
                 .map(|(&guest, device)| boot::Attachment {
-                    source: device.into(),
+                    device: device.into(),
                     virtiofs: false,
                     guest: guest.into(),
                     writable: guest == "/work",

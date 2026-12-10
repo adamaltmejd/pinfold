@@ -11,11 +11,11 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use super::exec_transport::put;
 use crate::core::pipe::{self, Bounded, check_cancel};
 use crate::core::runtime::sockets::Sockets;
 use crate::formatting::terminal_text;
 use crate::init::exec_wire::{ENV, FAILED, read_frame, write_frame};
+use crate::init::wire::put;
 use crate::init::{CLEAN, CONTROL_PORT, ENV_SET, EXEC_PORT, STAT, TIME, UNMOUNT};
 
 /// The host's absolute deadline for the guest's UNMOUNT answer.

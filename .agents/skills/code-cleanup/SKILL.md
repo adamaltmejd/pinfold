@@ -65,10 +65,9 @@ largest model (in Claude, Opus); the spec and the user-facing docs take
 the tier below that (in Claude, Sonnet), never the smallest. Modules:
 `cli/` (`cli.rs`, `cli/clean.rs`, `cli/build.rs`), `core/box`,
 `core/runtime` (including `firecracker/` and `vz/`), `core/proxy`,
-`core/clean` with `core/image` and `core/artifacts`, `dirs` and `init/`
-(`init.rs`, `bootstrap.rs`, `guest.rs`, `formatter.rs`, `builder.rs`,
-`sys.rs`, `wire.rs`, `pid1.rs`, `session.rs`), `pi/` (including
-`pi/config.rs` and `pi/session/`), `crates/e2e/src/lib.rs`, and the spec
+`core/clean` with `core/image` and `core/artifacts`, `dirs` and `init/`,
+`pi/` (including `pi/config.rs` and `pi/session/`),
+`crates/e2e/src/lib.rs`, and the spec
 (ARCHITECTURE.md, `profile/`). The test files are the
 `test-audit` skill's: run its sweep in the same message and merge its
 list into step 3.
@@ -105,7 +104,7 @@ Examples, invented to show the shape:
 
 `core/runtime/apple.rs:L210: dup: image inspect parsed twice, once per adapter. Keep runtime/mod.rs::inspect. [spec: none] [-31]`
 
-`config.rs:L140: delete: retention.keep_failed read, set by no test and no spec line. Nothing replaces it. [spec: none] [-18]`
+`pi/config.rs:L140: delete: retention.keep_failed read, set by no test and no spec line. Nothing replaces it. [spec: none] [-18]`
 
 `core/proxy.rs:L402: spec: the literal-IP refusal also covers link-local v6. Cut would weaken proxy rule 3. [spec: L338] [-9]`
 

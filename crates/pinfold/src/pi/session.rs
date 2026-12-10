@@ -36,7 +36,7 @@ use crate::pi::session_snapshot::{OpValues, Resolved, Roots, Snapshot};
 use crate::pi::session_wire::{self as wire, Intent, Reply, Request};
 use crate::pi::{launch, rex, state};
 
-pub(super) const CONTROL: Duration = Duration::from_secs(10);
+const CONTROL: Duration = Duration::from_secs(10);
 
 pub(crate) fn ended_line(reason: &str, generation: &str) -> String {
     format!(
@@ -48,10 +48,10 @@ pub(crate) fn ended_line(reason: &str, generation: &str) -> String {
 fn unavailable_at(source: &str) -> io::Error {
     io::Error::other(format!("owner-unavailable: {source}"))
 }
-pub(super) fn unavailable() -> io::Error {
+fn unavailable() -> io::Error {
     io::Error::other("owner-unavailable")
 }
-pub(super) fn timed_out() -> io::Error {
+fn timed_out() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "owner-timeout")
 }
 #[derive(Debug)]
@@ -70,7 +70,7 @@ fn is_output_failure(error: &io::Error) -> bool {
         .get_ref()
         .is_some_and(|inner| inner.is::<OutputFailure>())
 }
-pub(super) fn protocol() -> io::Error {
+fn protocol() -> io::Error {
     io::Error::other("session-protocol")
 }
 fn changed(fields: &[String], explanation: &str) -> io::Error {
@@ -159,7 +159,7 @@ fn key(root: &Path) -> String {
     key.extend(root.as_os_str().as_bytes());
     crate::core::sha256_hex(key)
 }
-pub(super) fn launch_key(root: &Path) -> String {
+fn launch_key(root: &Path) -> String {
     format!("project-launch:{}", key(root))
 }
 fn locator_path(root: &Path) -> io::Result<PathBuf> {
@@ -178,12 +178,12 @@ pub(crate) fn recorded_root(cwd: &Path) -> io::Result<Option<PathBuf>> {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Locator {
-    pub(super) version: u8,
-    pub(super) root: PathBuf,
-    pub(super) name: String,
-    pub(super) generation: Option<String>,
-    pub(super) mount: ProjectMount,
+struct Locator {
+    version: u8,
+    root: PathBuf,
+    name: String,
+    generation: Option<String>,
+    mount: ProjectMount,
 }
 impl Locator {
     fn validate(&self, root: &Path) -> io::Result<()> {
@@ -196,11 +196,11 @@ impl Locator {
         }
         Ok(())
     }
-    pub(super) fn publish(&self) -> io::Result<()> {
+    fn publish(&self) -> io::Result<()> {
         crate::core::write_atomic(&locator_path(&self.root)?, &serde_json::to_vec(self)?)?;
         sockets::host()?.1.sync_all()
     }
-    pub(super) fn remove(&self) -> io::Result<()> {
+    fn remove(&self) -> io::Result<()> {
         let Some(current) = read_locator(&self.root)? else {
             return Ok(());
         };
@@ -211,7 +211,7 @@ impl Locator {
         sockets::host()?.1.sync_all()
     }
 }
-pub(super) fn read_locator(root: &Path) -> io::Result<Option<Locator>> {
+fn read_locator(root: &Path) -> io::Result<Option<Locator>> {
     let Some((host, _)) = sockets::open_host(false)? else {
         return Ok(None);
     };
@@ -685,7 +685,7 @@ fn check_linux_mount(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) struct Lease {
+struct Lease {
     name: String,
     generation: String,
     mount: ProjectMount,

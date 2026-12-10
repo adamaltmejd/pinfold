@@ -1,72 +1,10 @@
-//! Low-level OS helpers shared between host and Linux guest init (`pinfold-init`).
+//! Low-level Linux syscall helpers shared between host VMM jail and `pinfold-init`.
 
-use std::io::{self, Write};
-use std::os::fd::{AsRawFd, BorrowedFd};
-use std::time::{Duration, Instant};
-
-use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
-
-/// A blocking socket's writes, each failing with `TimedOut` after `timeout`
-/// without progress. `SO_SNDTIMEO` is not enough: Linux's timer wheel
-/// rounds a five-minute timeout up by up to half a minute, and a partial
-/// write returns only at the timeout, restarting it for the rest.
-pub(crate) struct Deadline<'a>(pub BorrowedFd<'a>, pub Duration);
-
-impl Write for Deadline<'_> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let began = Instant::now();
-        let mut ready = [PollFd::new(self.0, PollFlags::POLLOUT)];
-        // Polling only after a refused send keeps Linux at a blocking
-        // send's throughput. Darwin ignores MSG_DONTWAIT on a blocking
-        // socket, so there every send waits for POLLOUT first.
-        let mut wait = cfg!(target_os = "macos");
-        loop {
-            if wait {
-                let remaining = self
-                    .1
-                    .checked_sub(began.elapsed())
-                    .ok_or(io::ErrorKind::TimedOut)?;
-                let timeout = PollTimeout::try_from(remaining.max(Duration::from_millis(1)))
-                    .expect("five-minute timeout fits poll");
-                match poll(&mut ready, timeout) {
-                    Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
-                    Err(nix::errno::Errno::EINTR) => continue,
-                    Ok(_) => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            wait = true;
-            // Safety: the fd stays borrowed, and buf is readable for its length.
-            let sent = unsafe {
-                nix::libc::send(
-                    self.0.as_raw_fd(),
-                    buf.as_ptr().cast(),
-                    buf.len(),
-                    nix::libc::MSG_DONTWAIT | nix::libc::MSG_NOSIGNAL,
-                )
-            };
-            if sent >= 0 {
-                return Ok(sent as usize);
-            }
-            let error = io::Error::last_os_error();
-            if !matches!(
-                error.kind(),
-                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-            ) {
-                return Err(error);
-            }
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
+use std::io;
 
 /// Drop every capability outside the `keep` mask from the bounding set. Needs
 /// `CAP_SETPCAP`, so it comes before [`set_capabilities`]. Only system
 /// calls: the VMM jail's child runs it between `clone` and `execve`.
-#[cfg(target_os = "linux")]
 pub(crate) fn drop_bounding(keep: u64) -> io::Result<()> {
     use nix::libc;
     for capability in 0..64 {
@@ -100,7 +38,6 @@ pub(crate) fn drop_bounding(keep: u64) -> io::Result<()> {
 /// Make the `keep` mask the only effective and permitted capabilities,
 /// with the inheritable and ambient sets empty. Only system calls, like
 /// [`drop_bounding`].
-#[cfg(target_os = "linux")]
 pub(crate) fn set_capabilities(keep: u64) -> io::Result<()> {
     use nix::libc;
     // Safety: prctl with integer arguments, as unsigned longs.
@@ -143,7 +80,6 @@ pub(crate) fn set_capabilities(keep: u64) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn pidfd_open(pid: i32) -> io::Result<std::os::fd::OwnedFd> {
     use nix::libc;
     use std::os::fd::FromRawFd;

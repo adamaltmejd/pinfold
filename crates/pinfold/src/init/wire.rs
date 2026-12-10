@@ -1,7 +1,9 @@
 //! Typed host↔guest wire codecs for `BOOT` and `FORMAT` frames, shared
 //! between the host CLI and `pinfold-init`.
 
+#[cfg(target_os = "linux")]
 use std::ffi::{OsStr, OsString};
+#[cfg(target_os = "linux")]
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 #[cfg(target_os = "linux")]
@@ -11,17 +13,18 @@ use std::path::Component;
 use std::path::{Path, PathBuf};
 
 /// Append a length-prefixed byte slice (`u32` big-endian length + bytes).
-#[allow(dead_code)]
+// Unused only when compiled into `pinfold-init` (Linux guest binary).
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) fn put(payload: &mut Vec<u8>, bytes: &[u8]) {
     payload.extend((bytes.len() as u32).to_be_bytes());
     payload.extend(bytes);
 }
 
 /// A frame payload's fields, read in order.
-#[allow(dead_code)]
+#[cfg(target_os = "linux")]
 pub(crate) struct Fields<'a>(pub(crate) &'a [u8]);
 
-#[allow(dead_code)]
+#[cfg(target_os = "linux")]
 impl<'a> Fields<'a> {
     pub(crate) fn take(&mut self, count: usize) -> io::Result<&'a [u8]> {
         if self.0.len() < count {
@@ -59,7 +62,6 @@ impl<'a> Fields<'a> {
 }
 
 /// One attachment entry in a `BOOT` frame.
-#[allow(dead_code)]
 pub(crate) struct BootAttachment {
     /// Host side: block device name (`vdb`) or virtio-fs tag (`m0`).
     /// Guest side after decode: `/dev/<name>` or virtio-fs tag.
@@ -85,45 +87,50 @@ pub(crate) struct BootRequest {
     pub(crate) trust: Vec<u8>,
 }
 
-/// Encode a `BOOT` frame payload on the host.
-#[allow(dead_code, clippy::too_many_arguments)]
-pub(crate) fn encode_boot(
-    owner: (u32, u32),
-    relay: bool,
-    root: &str,
-    tmp: &str,
-    attachments: &[(String, &Path, bool, bool, bool, bool)],
-    fills: &[(PathBuf, bool)],
-    directories: &[(&Path, &Path)],
-    trust: &[u8],
-) -> Vec<u8> {
-    let mut payload = Vec::new();
-    payload.extend(owner.0.to_be_bytes());
-    payload.extend(owner.1.to_be_bytes());
-    payload.push(u8::from(relay));
-    put(&mut payload, root.as_bytes());
-    put(&mut payload, tmp.as_bytes());
-    payload.extend((attachments.len() as u32).to_be_bytes());
-    for (source, guest, writable, fresh, deferred, virtiofs) in attachments {
-        put(&mut payload, source.as_bytes());
-        put(&mut payload, guest.as_os_str().as_bytes());
-        payload.push(u8::from(*writable));
-        payload.push(u8::from(*fresh));
-        payload.push(u8::from(*deferred));
-        payload.push(u8::from(*virtiofs));
+/// Host-side fields for encoding a `BOOT` frame payload.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub(crate) struct BootFrame<'a> {
+    pub(crate) owner: (u32, u32),
+    pub(crate) relay: bool,
+    pub(crate) root: &'a str,
+    pub(crate) tmp: &'a str,
+    pub(crate) attachments: &'a [BootAttachment],
+    pub(crate) fills: &'a [(PathBuf, bool)],
+    pub(crate) directories: &'a [(&'a Path, &'a Path)],
+    pub(crate) trust: &'a [u8],
+}
+
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+impl BootFrame<'_> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        let mut payload = Vec::new();
+        payload.extend(self.owner.0.to_be_bytes());
+        payload.extend(self.owner.1.to_be_bytes());
+        payload.push(u8::from(self.relay));
+        put(&mut payload, self.root.as_bytes());
+        put(&mut payload, self.tmp.as_bytes());
+        payload.extend((self.attachments.len() as u32).to_be_bytes());
+        for attachment in self.attachments {
+            put(&mut payload, attachment.device.as_bytes());
+            put(&mut payload, attachment.guest.as_os_str().as_bytes());
+            payload.push(u8::from(attachment.writable));
+            payload.push(u8::from(attachment.fresh));
+            payload.push(u8::from(attachment.deferred));
+            payload.push(u8::from(attachment.virtiofs));
+        }
+        payload.extend((self.fills.len() as u32).to_be_bytes());
+        for (guest, missing) in self.fills {
+            put(&mut payload, guest.as_os_str().as_bytes());
+            payload.push(u8::from(*missing));
+        }
+        payload.extend((self.directories.len() as u32).to_be_bytes());
+        for (disk, relative) in self.directories {
+            put(&mut payload, disk.as_os_str().as_bytes());
+            put(&mut payload, relative.as_os_str().as_bytes());
+        }
+        put(&mut payload, self.trust);
+        payload
     }
-    payload.extend((fills.len() as u32).to_be_bytes());
-    for (guest, missing) in fills {
-        put(&mut payload, guest.as_os_str().as_bytes());
-        payload.push(u8::from(*missing));
-    }
-    payload.extend((directories.len() as u32).to_be_bytes());
-    for (disk, relative) in directories {
-        put(&mut payload, disk.as_os_str().as_bytes());
-        put(&mut payload, relative.as_os_str().as_bytes());
-    }
-    put(&mut payload, trust);
-    payload
 }
 
 #[cfg(target_os = "linux")]
@@ -195,7 +202,7 @@ pub(crate) struct FormatRequest {
 }
 
 /// Encode a `FORMAT` frame payload on the host.
-#[allow(dead_code)]
+#[cfg(target_os = "macos")]
 pub(crate) fn encode_format<'a>(
     device: &str,
     options: impl IntoIterator<Item = &'a str>,

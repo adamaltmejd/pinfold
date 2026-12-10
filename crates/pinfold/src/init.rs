@@ -2,9 +2,13 @@
 //! guest paths. The PID 1 verbs are in `init/pid1.rs`, built for Linux
 //! only; a macOS host embeds the Linux build (`build.rs`).
 
-use std::io;
+use std::io::{self, Write};
+use std::os::fd::{AsRawFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
 /// Image preparation's bounds on a converted root and an OCI export.
 pub(crate) const ROOT_BYTES: u64 = 8 << 30;
@@ -38,12 +42,68 @@ mod session;
 #[cfg(target_os = "linux")]
 #[path = "init/session_io.rs"]
 mod session_io;
+#[cfg(target_os = "linux")]
 #[path = "init/sys.rs"]
 pub(crate) mod sys;
 #[path = "init/wire.rs"]
 pub(crate) mod wire;
 
-pub(crate) use sys::Deadline;
+/// A blocking socket's writes, each failing with `TimedOut` after `timeout`
+/// without progress. `SO_SNDTIMEO` is not enough: Linux's timer wheel
+/// rounds a five-minute timeout up by up to half a minute, and a partial
+/// write returns only at the timeout, restarting it for the rest.
+pub(crate) struct Deadline<'a>(pub BorrowedFd<'a>, pub Duration);
+
+impl Write for Deadline<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let began = Instant::now();
+        let mut ready = [PollFd::new(self.0, PollFlags::POLLOUT)];
+        // Polling only after a refused send keeps Linux at a blocking
+        // send's throughput. Darwin ignores MSG_DONTWAIT on a blocking
+        // socket, so there every send waits for POLLOUT first.
+        let mut wait = cfg!(target_os = "macos");
+        loop {
+            if wait {
+                let remaining = self
+                    .1
+                    .checked_sub(began.elapsed())
+                    .ok_or(io::ErrorKind::TimedOut)?;
+                let timeout = PollTimeout::try_from(remaining.max(Duration::from_millis(1)))
+                    .expect("five-minute timeout fits poll");
+                match poll(&mut ready, timeout) {
+                    Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
+                    Err(nix::errno::Errno::EINTR) => continue,
+                    Ok(_) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            wait = true;
+            // Safety: the fd stays borrowed, and buf is readable for its length.
+            let sent = unsafe {
+                nix::libc::send(
+                    self.0.as_raw_fd(),
+                    buf.as_ptr().cast(),
+                    buf.len(),
+                    nix::libc::MSG_DONTWAIT | nix::libc::MSG_NOSIGNAL,
+                )
+            };
+            if sent >= 0 {
+                return Ok(sent as usize);
+            }
+            let error = io::Error::last_os_error();
+            if !matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) {
+                return Err(error);
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 #[cfg(target_os = "linux")]
 pub use pid1::run;

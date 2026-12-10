@@ -262,11 +262,13 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         if let Some(reason) = stopped {
             let mut box_ = owned_box.take().expect("owned box");
             let (drain_done, drain) = spawn_drain(
-                listener,
-                accept_open,
-                startup_tasks,
-                events,
-                &mut received,
+                ControlPlane {
+                    listener,
+                    accept_open,
+                    tasks: startup_tasks,
+                    events,
+                    received,
+                },
                 stop_waiters,
                 root.clone(),
                 run_id.clone(),
@@ -304,7 +306,14 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         };
         drop(launch.take());
         if !keep && acknowledged.is_err() { leases.remove(&0); }
-        serve(box_, &locator, &root, resolved.snapshot, listener, accept_open, startup_tasks, events, &mut received, leases, keep, relay, &mut signals).await
+        let control = ControlPlane {
+            listener,
+            accept_open,
+            tasks: startup_tasks,
+            events,
+            received,
+        };
+        serve(box_, &locator, &root, resolved.snapshot, control, leases, keep, relay, &mut signals).await
         }.await;
         initial.abort(); let _ = initial.await;
         if result.is_err() {
@@ -352,17 +361,21 @@ enum Event {
     },
 }
 
+struct ControlPlane {
+    listener: crate::core::process::Listener,
+    accept_open: bool,
+    tasks: tokio::task::JoinSet<()>,
+    events: mpsc::Sender<Event>,
+    received: mpsc::Receiver<Event>,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn serve(
     mut box_: Box,
     locator: &Locator,
     root: &Path,
     snapshot: Snapshot,
-    listener: crate::core::process::Listener,
-    mut accept_open: bool,
-    mut tasks: tokio::task::JoinSet<()>,
-    events: mpsc::Sender<Event>,
-    received: &mut mpsc::Receiver<Event>,
+    mut control: ControlPlane,
     mut leases: BTreeMap<u64, OwnedWriteHalf>,
     mut keep: bool,
     relay: rex::Rex,
@@ -383,7 +396,7 @@ async fn serve(
             biased;
             reason = box_.ended() => break reason.map(|reason| reason.terminal()),
             _ = signals.recv() => break Ok(Shutdown::Signal.terminal()),
-            Some(event) = received.recv() => match event {
+            Some(event) = control.received.recv() => match event {
                 Event::Depart { id, leave, bad } => {
                     if let Some(mut writer) = leases.remove(&id) {
                         if bad { let _ = wire::write::<Reply>(&mut writer, Reply::error("session-protocol")).await; }
@@ -428,7 +441,7 @@ async fn serve(
                         Request::Keep { rex: true, .. } => {
                             keep = true;
                             let (relay, name, generation) = (relay.clone(), locator.name.clone(), generation.clone());
-                            tasks.spawn(async move {
+                            control.tasks.spawn(async move {
                                 // Setup cancelled by shutdown answers as a draining owner does.
                                 let reply = match relay.request().await {
                                     Some(status) => Reply::Kept { name, generation, rex: Some(status) },
@@ -443,36 +456,32 @@ async fn serve(
                             leases.insert(id, writer);
                             let reply = wire::write::<Reply>(leases.get_mut(&id).expect("registered lease"), Reply::Admitted { name: locator.name.clone(), generation: generation.clone() }).await;
                             if reply.is_err() { leases.remove(&id); continue; }
-                            tasks.spawn(watch_departure(reader, id, events.clone()));
+                            control.tasks.spawn(watch_departure(reader, id, control.events.clone()));
                         }
                         _ => unreachable!(),
                     }
                 }
             },
-            accepted = listener.accept(), if accept_open => {
+            accepted = control.listener.accept(), if control.accept_open => {
                 match accepted {
                     Ok((stream, _)) => {
                         if wire::peer(&stream).is_ok() {
-                            tasks.spawn(read_first(stream, events.clone()));
+                            control.tasks.spawn(read_first(stream, control.events.clone()));
                         }
                     }
                     Err(error) if accept_fatal(&error) => {
-                        accept_open = false;
+                        control.accept_open = false;
                         break Err(error);
                     }
                     Err(_) => tokio::task::yield_now().await,
                 }
             },
-            Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
+            Some(_) = control.tasks.join_next(), if !control.tasks.is_empty() => {},
         }
     };
     relay.begin_close();
     let (drain_done, drain) = spawn_drain(
-        listener,
-        accept_open,
-        tasks,
-        events,
-        received,
+        control,
         stop_waiters,
         root.to_path_buf(),
         generation.clone(),
@@ -598,40 +607,39 @@ async fn handle_startup_request(
 
 /// Keep answering `c.sock` while teardown runs: `Request::Stop` waits for
 /// `Reply::Stopped`, other valid requests receive `Reply::Draining`.
-#[allow(clippy::too_many_arguments)]
 fn spawn_drain(
-    listener: crate::core::process::Listener,
-    mut accept_open: bool,
-    mut tasks: tokio::task::JoinSet<()>,
-    events: mpsc::Sender<Event>,
-    received: &mut mpsc::Receiver<Event>,
+    mut control: ControlPlane,
     mut stop_waiters: Vec<UnixStream>,
     root: PathBuf,
     generation: String,
 ) -> (watch::Sender<Option<bool>>, tokio::task::JoinHandle<()>) {
     let (drain_done, mut draining) = watch::channel(None::<bool>);
-    let (_, placeholder) = mpsc::channel(1);
-    let mut draining_received = std::mem::replace(received, placeholder);
     let drain = tokio::spawn(async move {
         loop {
             tokio::select! {
                 biased;
                 _ = draining.changed() => break,
-                Some(event) = draining_received.recv() => {
+                Some(event) = control.received.recv() => {
                     draining_reply(event, &root, &generation, &mut stop_waiters).await;
                 },
-                Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
-                accepted = listener.accept(), if accept_open => {
-                    queue_accepted(accepted, &mut accept_open, &mut tasks, &events).await;
+                Some(_) = control.tasks.join_next(), if !control.tasks.is_empty() => {},
+                accepted = control.listener.accept(), if control.accept_open => {
+                    queue_accepted(
+                        accepted,
+                        &mut control.accept_open,
+                        &mut control.tasks,
+                        &control.events,
+                    )
+                    .await;
                 },
             }
         }
         let teardown_ok = draining.borrow().unwrap_or(false);
-        tasks.abort_all();
-        while tasks.join_next().await.is_some() {}
+        control.tasks.abort_all();
+        while control.tasks.join_next().await.is_some() {}
         notify_stopped(
             &mut stop_waiters,
-            &mut draining_received,
+            &mut control.received,
             &root,
             &generation,
             teardown_ok,
