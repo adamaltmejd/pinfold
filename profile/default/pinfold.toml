@@ -6,6 +6,8 @@ allow = [
   "chatgpt.com",
   "openrouter.ai",
   "opencode.ai",
+  "oauth2.googleapis.com",
+  "generativelanguage.googleapis.com",
   "registry.npmjs.org",
   "pi.dev",
 ]

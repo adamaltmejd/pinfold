@@ -865,6 +865,40 @@ fn distinct_sources(plan: &Plan) -> BTreeSet<Source> {
         .collect()
 }
 
+/// Each distinct `op` reference `plan` names, in `box up`'s check order:
+/// env and injecting routes (`Spec` refusals), then login routes (`Login`
+/// refusals). Stopping on the first failure then always fails the exact
+/// reference that errored.
+fn op_sources(plan: &Plan) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut ordered = Vec::new();
+    let mut push = |source: Option<Result<Source, &'static str>>| {
+        if let Some(Ok(Source::Op(reference))) = source
+            && seen.insert(reference.clone())
+        {
+            ordered.push(reference);
+        }
+    };
+    for value in plan.env.values() {
+        push(value.source());
+    }
+    if let Some(egress) = &plan.egress {
+        for route in egress.routes.values() {
+            if let Route::Inject(inject) = route {
+                for header in inject.headers.values() {
+                    push(Some(header.source()));
+                }
+            }
+        }
+        for route in egress.routes.values() {
+            if let Route::Login(login) = route {
+                push(login.source());
+            }
+        }
+    }
+    ordered
+}
+
 impl Values {
     /// A table of values another process read and sent.
     pub(crate) fn received(values: BTreeMap<Source, OsString>) -> Values {
@@ -900,19 +934,19 @@ impl Values {
     }
 
     /// Read each distinct `op` reference `plan` names, once, with the `op`
-    /// on PATH. Only the process that starts a box calls this.
+    /// on PATH, stopping at the first failure so a failed or timed-out read
+    /// triggers no further `op` prompts. Only the process that starts a box
+    /// calls this.
     pub fn read_op(&mut self, plan: &Plan) {
         self.op_read = true;
-        for source in distinct_sources(plan) {
-            let Source::Op(reference) = source else {
-                continue;
-            };
+        for reference in op_sources(plan) {
             match login::op_read(&reference) {
                 Ok(value) => {
                     self.values.insert(Source::Op(reference), value.into());
                 }
                 Err(cause) => {
                     self.failed.insert(reference, cause);
+                    break;
                 }
             }
         }
