@@ -341,7 +341,7 @@ async fn run_transaction(
             include_bytes!("../../../../vmm.toml").as_slice(),
             include_bytes!("job.rs").as_slice(),
             include_bytes!("../../../../src/init/builder.rs").as_slice(),
-            include_bytes!("../../../../src/init/firecracker.rs").as_slice(),
+            include_bytes!("../../../../src/init/bootstrap.rs").as_slice(),
         ]
         .into_iter()
         .chain(vmm::SOURCES.iter().copied())

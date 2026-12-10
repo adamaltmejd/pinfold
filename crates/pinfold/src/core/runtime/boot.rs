@@ -1,5 +1,5 @@
 //! A box's boot, on both VMMs: the drives in device order, the BOOT
-//! request PID 1 reads (`init/firecracker.rs`), and the host's side of the
+//! request PID 1 reads (`init/bootstrap.rs`), and the host's side of the
 //! boot connection.
 
 use std::ffi::{OsStr, OsString};
@@ -63,7 +63,7 @@ pub(crate) struct Attachment {
     pub deferred: bool,
 }
 
-/// The BOOT request PID 1 parses (`init/firecracker.rs`). The default is
+/// The BOOT request PID 1 parses (`init/bootstrap.rs`). The default is
 /// a job VM's: root's ids, a tmpfs `/tmp`, nothing attached or filled,
 /// and no box CA.
 #[derive(Default)]

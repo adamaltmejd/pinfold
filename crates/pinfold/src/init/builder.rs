@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -12,11 +13,12 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
 use nix::libc;
+use nix::mount::MsFlags;
 use serde::Deserialize;
 
+use super::bootstrap;
 use super::exec_wire::{FAILED, read_frame, write_frame};
-use super::firecracker::{self, READY};
-use super::{OCI_BYTES, ROOT_BYTES};
+use super::{OCI_BYTES, READY, ROOT_BYTES};
 
 /// What BuildKit's garbage collection keeps of the 24 GiB cache disk when a
 /// builder starts. One build then adds at most a root and its OCI export on
@@ -63,7 +65,7 @@ struct Base {
 /// after its last frame it waits for the owner to stop the VM. A bare
 /// FAILED, with no end frame, first closes the connection.
 pub(super) fn boot() -> ! {
-    let (vz, mut host) = firecracker::start("builder");
+    let (vz, mut host) = bootstrap::start("builder");
     let result = run(&mut host);
     let code = match result {
         Ok(()) => 0,
@@ -84,13 +86,55 @@ pub(super) fn boot() -> ! {
     process::exit(code);
 }
 
+fn prepare_builder(host: &mut UnixStream) -> io::Result<(bool, Option<String>)> {
+    let (request, control, trims) = bootstrap::prepare(host, true)?;
+    drop((control, trims));
+    bootstrap::mount(
+        "tmpfs",
+        Path::new("/run"),
+        "tmpfs",
+        MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
+        Some("mode=0755"),
+    )?;
+    fs::write(
+        format!("{}/cgroup.subtree_control", bootstrap::WORK),
+        "+pids +memory",
+    )?;
+    fs::create_dir(format!("{}/service", bootstrap::WORK))?;
+    fs::create_dir(format!("{}/jobs", bootstrap::WORK))?;
+    let selected = request
+        .attachments
+        .iter()
+        .find(|attachment| attachment.guest == Path::new("/selected"))
+        .map(|attachment| attachment.device.clone());
+    Ok((request.relay, selected))
+}
+
+fn mount_builder_input(device: &str) -> io::Result<()> {
+    let file = File::open(device)?;
+    // BLKFLSBUF is permitted on a read-only FD with the trusted service's
+    // existing SYS_ADMIN. Init leaves this device unopened until host handoff.
+    // SAFETY: this no-argument block-device ioctl reads no userspace memory.
+    if unsafe { libc::ioctl(file.as_raw_fd(), 0x1261) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    drop(file);
+    bootstrap::mount(
+        device,
+        Path::new("/selected"),
+        "ext4",
+        MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_RDONLY,
+        Some("noinit_itable"),
+    )
+}
+
 fn run(host: &mut UnixStream) -> io::Result<()> {
-    let (relay, selected) = firecracker::prepare_builder(host)?;
+    let (relay, selected) = prepare_builder(host)?;
     let mut job = read_job("/input/job.json")?;
     if relay == (job.phase == Phase::Convert) {
         return Err(io::Error::other("invalid builder egress role"));
     }
-    firecracker::image_job_capabilities()?;
+    bootstrap::image_job_capabilities()?;
     if relay {
         let relay = std::net::TcpListener::bind(super::pid1::RELAY_LISTEN)?;
         super::pid1::serve_relay(relay)?;
@@ -116,7 +160,7 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
             if kind != b'G' || !payload.is_empty() {
                 return Err(io::Error::other("invalid builder handoff"));
             }
-            firecracker::mount_builder_input(
+            mount_builder_input(
                 selected
                     .as_deref()
                     .ok_or_else(|| io::Error::other("no selected input device"))?,
@@ -158,7 +202,7 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
         }
     };
     // No RUN descendant may keep changing an output after its daemon exited.
-    firecracker::stop_work(None)?;
+    bootstrap::stop_work(None)?;
     nix::unistd::sync();
     let (files, limit) = match job.phase {
         Phase::Convert => (vec![(b'D', output.to_path_buf())], ROOT_BYTES),
@@ -210,7 +254,7 @@ fn read_bounded(path: &str, what: &str) -> io::Result<Vec<u8>> {
 }
 
 fn finish(host: &mut UnixStream, failure: Option<&str>, selected_mounted: bool) -> io::Result<()> {
-    firecracker::stop_work(None)?;
+    bootstrap::stop_work(None)?;
     nix::unistd::sync();
     if selected_mounted {
         nix::mount::umount("/selected")?;
@@ -397,7 +441,7 @@ impl Daemon {
             Err(error) => return Err(error.into()),
         }
         self.child.wait()?;
-        firecracker::stop_work(None)?;
+        bootstrap::stop_work(None)?;
         if let Some(reader) = self.reader.take() {
             reader
                 .join()

@@ -42,7 +42,7 @@ fn host_uid() -> String {
 #[test]
 fn nothing_can_gain_privileges() {
     // Sabotage (run): drop `drop_bounding(0)` from `drop_to_user` in
-    // init/firecracker.rs: CapBnd is then PID 1's full set. Each block below names its own.
+    // init/bootstrap.rs: CapBnd is then PID 1's full set. Each block below names its own.
     // The plain child and unshare(0) are the positive controls.
     let image = base_image();
     let env = TestEnv::new("privilege");
@@ -78,13 +78,13 @@ fn nothing_can_gain_privileges() {
     // Control: a plain child runs, and unshare itself works without a new
     // user namespace; with one it fails on the namespace limit of 0.
     // Sabotage: drop the `user/max_user_namespaces` write from `prepare` in
-    // init/firecracker.rs. `unshare user` then returns 0.
+    // init/bootstrap.rs. `unshare user` then returns 0.
     assert_eq!(seen["plain"], "0", "{}", out.stdout);
     assert_eq!(seen["unshare 0"], "0", "{}", out.stdout);
     assert_eq!(seen["unshare user"], ENOSPC, "{}", out.stdout);
 
     // The root refuses a write as read-only; the scratch `/tmp` takes it.
-    // Sabotage: drop `MS_RDONLY` from the root's remount in init/firecracker.rs. The
+    // Sabotage: drop `MS_RDONLY` from the root's remount in init/bootstrap.rs. The
     // first write then fails with EACCES, not EROFS.
     let write = |path: &str| {
         let out = env.exec(

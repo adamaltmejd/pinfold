@@ -15,6 +15,9 @@ pub(crate) const ROOT_BYTES: u64 = 8 << 30;
 pub(crate) const OCI_BYTES: u64 = 4 << 30;
 
 #[cfg(target_os = "linux")]
+#[path = "init/bootstrap.rs"]
+pub(crate) mod bootstrap;
+#[cfg(target_os = "linux")]
 #[path = "init/builder.rs"]
 mod builder;
 #[path = "init/exec_wire.rs"]
@@ -25,6 +28,9 @@ mod export;
 #[cfg(target_os = "linux")]
 #[path = "init/firecracker.rs"]
 pub(crate) mod firecracker;
+#[cfg(target_os = "linux")]
+#[path = "init/formatter.rs"]
+mod formatter;
 #[path = "formatting.rs"]
 pub(crate) mod formatting;
 #[cfg(target_os = "linux")]
