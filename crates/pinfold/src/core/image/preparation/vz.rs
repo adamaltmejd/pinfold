@@ -14,11 +14,11 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
-pub(super) use super::{empty_disk, input_disk};
 use crate::core::artifacts;
 use crate::core::runtime::{
+    self,
     sockets::Sockets,
-    vz::{self, Config, Event},
+    vz::{self, Config, Event, formatter},
 };
 
 /// The files that shape a converted root here, beside the shared ones.
@@ -37,19 +37,57 @@ const COMMAND_LINE: &str = "console=hvc0 reboot=k panic=1 -- init builder";
 /// How often the watcher looks for a stop request.
 const POLL: Duration = Duration::from_millis(50);
 
+#[derive(Clone)]
 pub(super) struct Boot {
     kernel: PathBuf,
     root: PathBuf,
     initramfs: PathBuf,
+    template: PathBuf,
 }
 
 impl Boot {
-    pub(super) fn prepare(_state: &Path, cancel: &AtomicBool) -> io::Result<Self> {
+    pub(super) fn prepare(state: &Path, cancel: &AtomicBool) -> io::Result<Self> {
+        let cache = state.parent().unwrap_or(state);
         Ok(Self {
             kernel: artifacts::vmm(Some(cancel))?.kernel,
             root: artifacts::builder(Some(cancel))?,
             initramfs: artifacts::initramfs()?,
+            template: cache.join("work-template.ext4"),
         })
+    }
+
+    fn artifacts(&self) -> formatter::Artifacts<'_> {
+        formatter::Artifacts {
+            kernel: &self.kernel,
+            root: &self.root,
+            initramfs: &self.initramfs,
+        }
+    }
+
+    pub(super) fn empty_disk(
+        &self,
+        path: &Path,
+        bytes: u64,
+        cancel: &AtomicBool,
+    ) -> io::Result<()> {
+        formatter::work_image(&self.template, path, bytes, &self.artifacts(), Some(cancel))
+    }
+
+    pub(super) fn input_disk(
+        &self,
+        input: &Path,
+        disk: &Path,
+        cancel: &AtomicBool,
+    ) -> io::Result<()> {
+        let (options, kib) = runtime::input_image(input, Some(cancel))?;
+        formatter::new_image_with(
+            disk,
+            kib << 10,
+            &options,
+            Some(input),
+            &self.artifacts(),
+            Some(cancel),
+        )
     }
 }
 

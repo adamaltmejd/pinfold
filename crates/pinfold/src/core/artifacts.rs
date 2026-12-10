@@ -344,6 +344,7 @@ impl Artifact {
 }
 
 /// The installed VMM: on Linux the Firecracker binary, and the guest kernel.
+#[derive(Clone)]
 pub struct Vmm {
     #[cfg(target_os = "linux")]
     pub firecracker: PathBuf,
