@@ -166,16 +166,6 @@ fn locator_path(root: &Path) -> io::Result<PathBuf> {
     Ok(sockets::host()?.0.join(format!("{}.project", key(root))))
 }
 
-/// Recorded owners are consulted before box-written marker discovery for crossing.
-pub(crate) fn recorded_root(cwd: &Path) -> io::Result<Option<PathBuf>> {
-    for root in cwd.ancestors() {
-        if read_locator(root)?.is_some() {
-            return Ok(Some(root.to_path_buf()));
-        }
-    }
-    Ok(None)
-}
-
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Locator {
@@ -1192,10 +1182,20 @@ fn client(args: Option<&[String]>) -> io::Result<i32> {
         let candidate = Context::candidate(&cwd);
         let root = match &candidate {
             Ok(context) => context.root.clone(),
-            Err(error) => match recorded_root(&cwd)? {
-                Some(root) => root,
-                _ => return Err(io::Error::new(error.kind(), error.to_string())),
-            },
+            Err(error) => {
+                // Recorded owners are consulted before box-written marker discovery for crossing.
+                let mut recorded = None;
+                for ancestor in cwd.ancestors() {
+                    if read_locator(ancestor)?.is_some() {
+                        recorded = Some(ancestor.to_path_buf());
+                        break;
+                    }
+                }
+                match recorded {
+                    Some(root) => root,
+                    None => return Err(io::Error::new(error.kind(), error.to_string())),
+                }
+            }
         };
         launch::utf8(&root, "project root")?;
         let intent = if args.is_some() { Intent::Join } else if rex::wanted() { Intent::KeepRex } else { Intent::Keep };

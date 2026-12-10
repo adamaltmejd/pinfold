@@ -163,12 +163,6 @@ fn exec(args: &[String]) -> ! {
         );
         process::exit(125);
     }
-    if let Some((rows, cols)) = metadata.window
-        && let Err(error) = set_window(&io::stdin(), rows, cols)
-    {
-        eprintln!("pinfold init exec: terminal size: {error}");
-        process::exit(125);
-    }
     let mut command = process::Command::new(program);
     command.args(args).env_remove(EXEC_METADATA);
     let mut restored = Vec::new();

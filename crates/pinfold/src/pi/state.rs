@@ -66,14 +66,10 @@ fn home_record_path(id: &str) -> io::Result<PathBuf> {
 /// The home disk's file identity: device, inode and birth time in
 /// nanoseconds. `None` when the disk is missing or its birth time unknown.
 fn home_disk_identity(id: &str) -> io::Result<Option<(u64, u64, i128)>> {
+    use std::os::unix::fs::MetadataExt;
     let [home, _] = disk_names(id);
     let path = crate::core::runtime::disk_path(&home)?;
-    birth(&path)
-}
-
-fn birth(path: &Path) -> io::Result<Option<(u64, u64, i128)>> {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = match fs::metadata(path) {
+    let metadata = match fs::metadata(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         metadata => metadata?,
     };

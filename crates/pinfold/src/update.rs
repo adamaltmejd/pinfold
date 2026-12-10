@@ -277,8 +277,7 @@ pub(crate) fn link_remedy(exe: &Path) -> String {
 }
 
 fn install(release: &str, path: &Path, staging: &Path) -> io::Result<()> {
-    let target = "aarch64-apple-darwin";
-    let name = format!("pinfold-{release}-{target}");
+    let name = format!("pinfold-{release}-aarch64-apple-darwin");
     let base = format!("{DOWNLOADS}/v{release}");
     let sums = staging.join("SHA256SUMS");
     let binary = staging.join("pinfold");

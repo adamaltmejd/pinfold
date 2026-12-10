@@ -1,4 +1,4 @@
-//! Command frames shared by both runtime transports.
+//! Command frames shared by the host and guest exec transport.
 
 use std::io::{self, Read, Write};
 

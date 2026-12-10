@@ -1226,11 +1226,7 @@ fn config_edit() -> io::Result<i32> {
     let (path, created) = crate::pi::config::create(&project.root, None)?;
     let path_text = terminal_text(&path.to_string_lossy());
     if created {
-        let mount = match crate::pi::config::ProjectMount::default_kind() {
-            crate::pi::config::ProjectMount::Share => "shared folder",
-            crate::pi::config::ProjectMount::Disk => "isolated disk",
-        };
-        eprintln!("Created {path_text} with the default settings ({mount}).");
+        eprintln!("Created {path_text} with the default settings (shared folder).");
     } else {
         eprintln!("Opening {path_text}");
     }

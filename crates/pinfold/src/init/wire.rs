@@ -10,11 +10,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 #[cfg(target_os = "linux")]
 use std::path::Component;
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::path::Path;
+use std::path::PathBuf;
 
 /// Append a length-prefixed byte slice (`u32` big-endian length + bytes).
-// Unused only when compiled into `pinfold-init` (Linux guest binary).
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(target_os = "macos")]
 pub(crate) fn put(payload: &mut Vec<u8>, bytes: &[u8]) {
     payload.extend((bytes.len() as u32).to_be_bytes());
     payload.extend(bytes);
@@ -91,7 +92,7 @@ pub(crate) struct BootRequest {
 /// job VM's: root's ids, a tmpfs `/tmp`, nothing attached or filled, and no
 /// box CA.
 #[derive(Default)]
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(target_os = "macos")]
 pub(crate) struct BootFrame<'a> {
     pub(crate) owner: (u32, u32),
     pub(crate) relay: bool,
@@ -103,7 +104,7 @@ pub(crate) struct BootFrame<'a> {
     pub(crate) trust: &'a [u8],
 }
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg(target_os = "macos")]
 impl BootFrame<'_> {
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut payload = Vec::new();

@@ -88,27 +88,26 @@ pub(crate) fn run(root: &Path, config: &Config, image: &str, forced: bool) -> io
     // The profile's home/ files go in first, for the scripts to read. A
     // path that is not UTF-8 refuses in the step, after a running box
     // skips it.
-    let mut steps = Ok(Vec::new());
-    for seed in home {
-        let name = format!("home/{}", terminal_text(&seed.path.to_string_lossy()));
-        let Some(path) = seed.path.to_str() else {
-            steps = Err(name);
-            break;
-        };
-        let Ok(steps) = &mut steps else { break };
-        steps.push(Step {
-            name,
-            guest: format!("{PROFILE_HOME}/{path}"),
-            bytes: seed.contents.clone(),
-            then: match seed.executable {
-                true => r#"chmod 755 "$1""#,
-                false => r#"chmod 644 "$1""#,
-            },
+    let steps = home
+        .into_iter()
+        .map(|seed| {
+            let name = format!("home/{}", terminal_text(&seed.path.to_string_lossy()));
+            let path = seed.path.to_str().ok_or_else(|| name.clone())?;
+            Ok(Step {
+                name,
+                guest: format!("{PROFILE_HOME}/{path}"),
+                bytes: seed.contents.clone(),
+                then: match seed.executable {
+                    true => r#"chmod 755 "$1""#,
+                    false => r#"chmod 644 "$1""#,
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()
+        .map(|mut steps| {
+            steps.extend(scripts);
+            steps
         });
-    }
-    if let Ok(steps) = &mut steps {
-        steps.extend(scripts);
-    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
