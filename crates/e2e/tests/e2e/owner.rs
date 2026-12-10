@@ -9,7 +9,7 @@ use serde_json::json;
 
 #[test]
 fn losing_the_owner_fails_closed() {
-    // Sabotage (run): skip `clean::prune_boxes` in cli.rs's `prune`. The
+    // Sabotage (run): skip `core_clean::prune_boxes` in cli.rs's `prune`. The
     // other root then still lists the leftover. Sabotage (run):
     // in core/ownership.rs's `Claim::prepare`, retire an old record again
     // instead of refusing, and drop the record check before it in

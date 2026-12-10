@@ -343,6 +343,8 @@ async fn run_transaction(
             include_bytes!("job.rs").as_slice(),
             include_bytes!("../../../../src/init/builder.rs").as_slice(),
             include_bytes!("../../../../src/init/bootstrap.rs").as_slice(),
+            include_bytes!("../../../../src/init/sys.rs").as_slice(),
+            include_bytes!("../../../../src/init/wire.rs").as_slice(),
         ]
         .into_iter()
         .chain(vmm::SOURCES.iter().copied())
@@ -844,7 +846,7 @@ async fn run_job(
                 .iter()
                 .zip(vmm::ATTACHMENTS)
                 .map(|(&guest, device)| boot::Attachment {
-                    source: device.into(),
+                    device: device.into(),
                     virtiofs: false,
                     guest: guest.into(),
                     writable: guest == "/work",

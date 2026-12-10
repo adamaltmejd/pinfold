@@ -7,6 +7,7 @@ use crate::formatting::terminal_text;
 use crate::init::exec_wire::{
     EXEC, EXIT, FAILED, RESIZE, STDERR, STDIN, STDIN_END, STDOUT, write_frame,
 };
+use crate::init::wire::put;
 use nix::errno::Errno;
 use nix::libc;
 use nix::poll::{PollFd, PollFlags, poll};
@@ -15,11 +16,6 @@ use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
-
-pub(crate) fn put(payload: &mut Vec<u8>, bytes: &[u8]) {
-    payload.extend((bytes.len() as u32).to_be_bytes());
-    payload.extend(bytes);
-}
 
 /// Run `argv` in the box over `connection` and relay stdio until it exits:
 /// its exit code, or `128+n` for signal `n`. The client stays in pinfold's

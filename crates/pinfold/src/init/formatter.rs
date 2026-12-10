@@ -9,10 +9,9 @@ use std::process::{Command, Stdio};
 
 use nix::mount::MsFlags;
 
-use super::bootstrap::{
-    Fields, accept_host, device, image_job_capabilities, mount, prepare, start,
-};
+use super::bootstrap::{accept_host, image_job_capabilities, mount, prepare, start};
 use super::exec_wire::{FAILED, read_frame, write_frame};
+use super::wire::FormatRequest;
 use super::{CLEAN, FORMAT, READY};
 
 /// The most of the formatter's mkfs stderr its FAILED frame carries.
@@ -33,18 +32,11 @@ pub(super) fn format() -> ! {
                 "expected FORMAT, got frame {kind}"
             )));
         }
-        let mut fields = Fields(&payload);
-        let device = device(fields.bytes()?)?;
-        let mut options = Vec::new();
-        for _ in 0..fields.u32()? {
-            options.push(fields.os()?);
-        }
-        let input = fields.u8()? != 0;
-        fields.end()?;
+        let request = FormatRequest::decode(&payload)?;
         image_job_capabilities()?;
         let mut mkfs = Command::new("/usr/sbin/mkfs.ext4")
-            .args(options)
-            .arg(&device)
+            .args(request.options)
+            .arg(&request.device)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -60,7 +52,7 @@ pub(super) fn format() -> ! {
                 &text[text.ceil_char_boundary(text.len().saturating_sub(FORMAT_STDERR_BYTES))..];
             return Err(io::Error::other(format!("mkfs.ext4: {status}: {text}")));
         }
-        finish_image(&mut host, &control, &device, input)
+        finish_image(&mut host, &control, &request.device, request.input)
     });
     let _ = match answer {
         Ok(()) => write_frame(&mut host, CLEAN, &[]),

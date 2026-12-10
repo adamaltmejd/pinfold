@@ -1,5 +1,4 @@
 mod cli;
-mod config;
 mod core;
 mod dirs;
 use crate::init::formatting;

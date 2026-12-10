@@ -8,11 +8,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::config::{self, Config};
 use crate::core::r#box::{Box, Shutdown, Signals, UpError};
 use crate::core::runtime::{self, ExecContext};
 use crate::core::{disk, sha256_hex};
 use crate::formatting::terminal_text;
+use crate::pi::config::{self, Config};
 use crate::pi::{launch, session, state};
 
 /// The guest directory the profile's `home/` files are copied to.

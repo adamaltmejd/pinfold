@@ -1,0 +1,160 @@
+//! `pinfold build`: managed multi-stage image and home-script orchestration.
+
+use std::io;
+
+use super::{println, project_config, usage};
+use crate::core::clean;
+use crate::core::image::{self, Build, Context, Source};
+use crate::core::profile::Profile;
+
+pub fn build(args: &[String]) -> io::Result<i32> {
+    let mut cache = true;
+    let mut profile_name = None;
+    let mut forced = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--no-cache" => cache = false,
+            "--home" => forced = true,
+            "--profile" if profile_name.is_none() => {
+                profile_name = Some(
+                    args.next()
+                        .ok_or_else(|| usage("build", "--profile needs a name"))?,
+                );
+            }
+            option => {
+                return Err(usage("build", &format!("unknown build option {option:?}")));
+            }
+        }
+    }
+    if forced && profile_name.is_some() {
+        return Err(usage("build", "--home builds a project, not --profile"));
+    }
+    let (loaded, configured) = match profile_name {
+        Some(name) => (Some(Profile::load(name)?), None),
+        None => {
+            let (root, config) = project_config(&std::env::current_dir()?)?;
+            config.check_host_paths(&root)?;
+            if config.image.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "image-no-recipe: an explicit image is selected; there is nothing to build",
+                ));
+            }
+            (None, Some((root, config)))
+        }
+    };
+    let (profile, project) = match &configured {
+        None => (loaded.as_ref().expect("--profile loaded its profile"), None),
+        Some((root, config)) => (
+            &config.profile,
+            config
+                .containerfile
+                .as_ref()
+                .map(|(_, bytes)| (crate::pi::state::project_id(root), bytes.clone())),
+        ),
+    };
+    let project_selected = project.is_some();
+    if project.is_none() && profile.recipe().is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "image-no-recipe: profile has no Containerfile; there is nothing to build",
+        ));
+    }
+    // `base` first: each image records the identity of the one just built
+    // beneath it, and the build binds its source to it. Each is published
+    // on its own, so a later failure leaves the lower ones published. The
+    // agent stage, when the profile has a recipe for it, is last.
+    let recipes: Vec<_> = profile
+        .links()
+        .into_iter()
+        .filter_map(|link| {
+            Some((
+                Recipe::Profile,
+                link.name.clone(),
+                link.containerfile.clone()?,
+                link.share.as_slice(),
+            ))
+        })
+        .chain(project.map(|(id, bytes)| (Recipe::Project, id, bytes, &[][..])))
+        .chain(
+            profile
+                .agents
+                .clone()
+                .map(|bytes| (Recipe::Agents, String::new(), bytes, &[][..])),
+        )
+        .collect();
+    // The project's source is its opaque id, so progress names it in words.
+    let names: Vec<&str> = recipes
+        .iter()
+        .map(|(recipe, source, ..)| match recipe {
+            Recipe::Profile => source,
+            Recipe::Project => "the project image",
+            Recipe::Agents => "the agents",
+        })
+        .collect();
+    let count = names.len();
+    let selected = match project_selected {
+        true => "this project",
+        false => &profile.name,
+    };
+    if count > 1 {
+        let order = names.join(", ");
+        eprintln!("pinfold: {selected} needs {count} images, built in order: {order}");
+    }
+    let mut below: Option<image::Built> = None;
+    for (index, (recipe, source, bytes, share)) in recipes.iter().enumerate() {
+        let name = names[index];
+        match count {
+            1 if name == selected || *recipe == Recipe::Project => {
+                eprintln!("pinfold: building {name}")
+            }
+            1 => eprintln!("pinfold: building {name} for {selected}"),
+            _ => eprintln!("pinfold: building {name} ({}/{count})", index + 1),
+        }
+        let base = below.as_ref().and_then(|built| built.id.clone());
+        if below.is_some() && base.is_none() {
+            return Err(io::Error::other(
+                "image-base-changed: rebuilt image identity unavailable",
+            ));
+        }
+        let source = match recipe {
+            Recipe::Profile => Source::Profile(source),
+            Recipe::Project => Source::Project(source),
+            Recipe::Agents => {
+                Source::Agents(below.as_ref().expect("the agent stage builds on an image"))
+            }
+        };
+        let built = image::build(Build {
+            source,
+            context: Context::Alone {
+                containerfile: bytes,
+                share,
+            },
+            cache,
+            labels: base
+                .map(|digest| (clean::BASE_LABEL.to_string(), digest))
+                .into_iter()
+                .collect(),
+        })?
+        .map_err(|output| {
+            eprint!("{output}");
+            io::Error::other("the image build failed")
+        })?;
+        below = Some(built);
+    }
+    let built = below.expect("a build has a recipe");
+    println!("{}", built.latest);
+    match configured {
+        Some((root, config)) => crate::pi::home::run(&root, &config, &built.reference, forced),
+        None => Ok(0),
+    }
+}
+
+/// One step of a managed build, in [`build`]'s order.
+#[derive(PartialEq)]
+enum Recipe {
+    Profile,
+    Project,
+    Agents,
+}

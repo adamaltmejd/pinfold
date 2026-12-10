@@ -105,10 +105,10 @@ fn nothing_can_gain_privileges() {
     // PID 1 keeps only CAP_SYS_ADMIN (bit 21) and CAP_SYS_TIME (bit 25)
     // and has `no_new_privs`, and
     // the exec service, PID 1's child that started this command, holds
-    // nothing. Sabotage: in init/firecracker.rs, skip PID 1's own
+    // nothing. Sabotage: in init/guest.rs, skip PID 1's own
     // `no_new_privs`; PID 1 then shows `NoNewPrivs` 0.
     // Sabotage: drop the keep-only step from `boot` in
-    // init/firecracker.rs, and PID 1 keeps every set. For the service, set
+    // init/guest.rs, and PID 1 keeps every set. For the service, set
     // `PR_SET_KEEPCAPS` before `setresuid` in `drop_to_user` and drop
     // `set_capabilities(0)`: the service keeps CapPrm, which exec clears
     // for the grandchild above, so only this block sees it.

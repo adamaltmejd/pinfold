@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::runtime::Builder;
 
-use crate::config::{Config, ProjectMount};
 use crate::core::r#box::{Box, RefusalReason, Shutdown, Signals, UpError};
 use crate::core::clean;
 use crate::core::crossing::CrossingError;
@@ -17,6 +16,7 @@ use crate::core::image::ImageInfo;
 use crate::core::plan::{Disk, Egress, Env, Mount, MountKind, Plan};
 use crate::core::{disk, image};
 use crate::formatting::terminal_text;
+use crate::pi::config::{Config, ProjectMount};
 use crate::pi::context::Context;
 use crate::pi::state::{self, project_id};
 
