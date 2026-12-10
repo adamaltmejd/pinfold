@@ -1559,19 +1559,11 @@ async fn stop_target(
                 };
                 let exchange: io::Result<()> = match send {
                     Ok(()) => loop {
-                        let reply = if accepted {
-                            tokio::select! {
-                                biased;
-                                _ = signals.recv() => return Err(io::ErrorKind::Interrupted.into()),
-                                reply = wire::read::<Reply>(&mut stream, true) => reply,
-                            }
-                        } else {
-                            tokio::select! {
-                                biased;
-                                _ = signals.recv() => return Err(io::ErrorKind::Interrupted.into()),
-                                _ = tokio::time::sleep_until(deadline) => return Err(timed_out()),
-                                reply = wire::read::<Reply>(&mut stream, true) => reply,
-                            }
+                        let reply = tokio::select! {
+                            biased;
+                            _ = signals.recv() => return Err(io::ErrorKind::Interrupted.into()),
+                            _ = tokio::time::sleep_until(deadline), if !accepted => return Err(timed_out()),
+                            reply = wire::read::<Reply>(&mut stream, true) => reply,
                         };
                         match reply {
                             Ok(Reply::Stopping { generation })

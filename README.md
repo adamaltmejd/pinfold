@@ -12,11 +12,9 @@ Network egress goes through an allowlisting proxy.
 
 With a share, the box can delete or corrupt shared files and Git history,
 and host tools can run box-written content, Git hooks and configuration
-included. See
-[Mounts](docs/ARCHITECTURE.md#mounts) and the
-[threat model](docs/ARCHITECTURE.md#threat-model). A linked worktree under
-a shared main root uses that root's configuration; external worktrees and
-separate Git directories refuse.
+included. See [Mounts](docs/ARCHITECTURE.md#mounts),
+[Terms](docs/ARCHITECTURE.md#terms) and the
+[threat model](docs/ARCHITECTURE.md#threat-model).
 
 ## Requirements
 
@@ -105,7 +103,7 @@ choose the profile and confirm the settings. If your shell sets
 different one. On macOS you also choose how the box sees the folder:
 share it (the default), so the box edits it and its Git metadata, or use
 an isolated project disk, which starts empty. Linux always uses a project
-disk. A project with a settings file gets no setup questions. If
+disk. If
 the selected managed image is missing, pinfold offers to run `pinfold
 build`, which needs network access, and then starts your command. An explicit `image`
 must already be available locally. Rebuild with `pinfold build` if a later
@@ -122,7 +120,7 @@ For scripts, prepare the project first with `pinfold config edit` and
 mount and commented examples when missing. A project recipe is a
 `Containerfile` beside it.
 
-Box work runs as your host uid. The project home, `/home/pinfold`, is a
+The project home, `/home/pinfold`, is a
 disk that persists; a disk project also keeps a project disk. Each is
 created at 64G. Set `home_disk_size = "128G"` or `project_disk_size` (a
 whole number and `G`, at least 1G) in the project's configuration before
@@ -171,12 +169,11 @@ adds the host credential, so a key the box sends to that host is
 replaced. A box with a login route or an `https` injecting route starts
 only if its image has a regular file at
 `/etc/ssl/certs/ca-certificates.crt`, which Debian's `ca-certificates`
-package provides. Codex uses HTTP, not WebSockets. Launch agents through PATH.
-An explicit project `routes` table replaces the profile's routes.
+package provides. An explicit project `routes` table replaces the profile's routes.
 
-A route grants every process in the box the credential's authority over
-its origin, narrowed by optional `methods` and `paths`
-([Egress proxy](docs/ARCHITECTURE.md#egress-proxy)).
+A login or injecting route grants every process in the box the credential's
+authority over its origin, narrowed by optional `methods` and `paths` (`paths`
+is refused for `github`; [Egress proxy](docs/ARCHITECTURE.md#egress-proxy)).
 
 Each `pinfold -- CMD` starts or joins a session; the box ends when no session, Git crossing or `start`
 keep remains, and `pinfold stop` ends everything. Joining keeps the running
@@ -382,9 +379,6 @@ GIT_AUTHOR_NAME = "my-agent"
 GIT_AUTHOR_EMAIL = { from = "MY_AGENT_EMAIL" }
 ```
 
-Layers replace `env` name by name: the project over the profile. A
-missing `from` variable refuses the start.
-
 When the box starts, forward host variables with `PINFOLD_ENV_<NAME>`.
 It wins over `env`; a session joining the box must hold the same values.
 
@@ -437,7 +431,6 @@ token scoped to the one repository the box works on, with only the permissions i
 
 Release download (public and private repositories), upload and
 `--archive`, and `gh api --paginate` work. `gh run download` does not.
-A Java client fails at these hosts.
 
 ## Limits
 

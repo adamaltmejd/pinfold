@@ -293,17 +293,11 @@ pub fn events(
     }
     let (mut events, mut bytes, mut more) = (Vec::new(), 0, false);
     loop {
-        let line = match next_line(&mut reader) {
-            Ok(Some(line)) => line,
+        let (event, consumed) = match next_event(&mut reader) {
+            Ok(Some(item)) => item,
             Ok(None) => break,
             Err(_) => return Ok(Some(page("unavailable", Vec::new(), None, false))),
         };
-        let event = line
-            .text
-            .as_deref()
-            .and_then(|text| serde_json::from_slice::<serde_json::Value>(text).ok())
-            .filter(serde_json::Value::is_object)
-            .unwrap_or_else(|| serde_json::json!({ "unreadable": true }));
         let size = event.to_string().len();
         if events.len() == limit || (!events.is_empty() && bytes + size > LIMIT_BYTES) {
             more = true;
@@ -311,7 +305,7 @@ pub fn events(
         }
         events.push(event);
         bytes += size;
-        offset += line.consumed;
+        offset += consumed;
     }
     let next = (!events.is_empty()).then_some(offset);
     Ok(Some(page("available", events, next, more)))
@@ -342,14 +336,8 @@ pub fn follow_events(run_id: &str, after: Option<Cursor>) -> io::Result<Option<(
     let mut done_once = false;
     loop {
         reader.seek(SeekFrom::Start(offset))?;
-        while let Some(line) = next_line(&mut reader)? {
-            let event = line
-                .text
-                .as_deref()
-                .and_then(|text| serde_json::from_slice::<serde_json::Value>(text).ok())
-                .filter(serde_json::Value::is_object)
-                .unwrap_or_else(|| serde_json::json!({ "unreadable": true }));
-            offset += line.consumed;
+        while let Some((event, consumed)) = next_event(&mut reader)? {
+            offset += consumed;
             let record = serde_json::json!({
                 "next": Cursor(offset).format(run_id),
                 "event": event,
@@ -386,16 +374,10 @@ pub fn follow_events(run_id: &str, after: Option<Cursor>) -> io::Result<Option<(
     }
 }
 
-/// One complete line: its text without the newline (`None` when over
-/// [`LIMIT_BYTES`]) and the bytes it took.
-struct Line {
-    text: Option<Vec<u8>>,
-    consumed: u64,
-}
-
-/// The next complete line, or `None` at the end or before an incomplete
-/// final line. An oversized line is read through to its newline.
-fn next_line(reader: &mut impl BufRead) -> io::Result<Option<Line>> {
+/// The next complete event line as `(event, bytes_consumed)`, or `None` at
+/// EOF or before an incomplete final line. An oversized or non-object line is
+/// read through to its newline and returned as `{"unreadable":true}`.
+fn next_event(reader: &mut impl BufRead) -> io::Result<Option<(serde_json::Value, u64)>> {
     let mut text = Vec::new();
     let mut consumed = 0u64;
     let mut oversized = false;
@@ -419,10 +401,12 @@ fn next_line(reader: &mut impl BufRead) -> io::Result<Option<Line>> {
         consumed += used as u64;
         reader.consume(used);
         if done.is_some() {
-            return Ok(Some(Line {
-                text: (!oversized).then_some(text),
-                consumed,
-            }));
+            let event = (!oversized)
+                .then(|| serde_json::from_slice::<serde_json::Value>(&text).ok())
+                .flatten()
+                .filter(serde_json::Value::is_object)
+                .unwrap_or_else(|| serde_json::json!({ "unreadable": true }));
+            return Ok(Some((event, consumed)));
         }
     }
 }

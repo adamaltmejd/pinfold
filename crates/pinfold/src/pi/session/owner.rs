@@ -129,14 +129,10 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 Event::Depart { .. } if !disconnected => { let _ = cancel.send(true); disconnected = true; }
                 Event::Depart { .. } => {}
                 Event::Request { stream, request } => {
-                    if let Some((generation, _)) = control.as_ref() {
-                        if handle_startup_request(stream, *request, &root, generation, stop_requested, &mut stop_waiters).await {
-                            stop_requested = true;
-                            let _ = cancel.send(true);
-                        }
-                    } else {
-                        let mut stream = stream;
-                        let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await;
+                    let (generation, _) = control.as_ref().expect("control socket bound before requests");
+                    if handle_startup_request(stream, *request, &root, generation, stop_requested, &mut stop_waiters).await {
+                        stop_requested = true;
+                        let _ = cancel.send(true);
                     }
                 }
             },
@@ -620,7 +616,9 @@ fn spawn_drain(
                 biased;
                 _ = draining.changed() => break,
                 Some(event) = control.received.recv() => {
-                    draining_reply(event, &root, &generation, &mut stop_waiters).await;
+                    if let Event::Request { stream, request } = event {
+                        handle_startup_request(stream, *request, &root, &generation, true, &mut stop_waiters).await;
+                    }
                 },
                 Some(_) = control.tasks.join_next(), if !control.tasks.is_empty() => {},
                 accepted = control.listener.accept(), if control.accept_open => {
@@ -690,36 +688,6 @@ async fn watch_departure(
     let _ = events.send(Event::Depart { id, leave, bad }).await;
 }
 
-async fn draining_reply(
-    event: Event,
-    root: &Path,
-    generation: &str,
-    stop_waiters: &mut Vec<UnixStream>,
-) {
-    let Event::Request {
-        mut stream,
-        request,
-    } = event
-    else {
-        return;
-    };
-    if !request.addresses(root, generation) {
-        let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await;
-        return;
-    }
-    if matches!(*request, Request::Stop { .. }) {
-        accept_stop(stream, generation, stop_waiters).await;
-        return;
-    }
-    let _ = wire::write::<Reply>(
-        &mut stream,
-        Reply::Draining {
-            generation: generation.into(),
-        },
-    )
-    .await;
-}
-
 /// Complete every waiting `Request::Stop` client (and any queued requests)
 /// once teardown has finished.
 async fn notify_stopped(
@@ -730,7 +698,9 @@ async fn notify_stopped(
     teardown_ok: bool,
 ) {
     while let Ok(event) = received.try_recv() {
-        draining_reply(event, root, generation, stop_waiters).await;
+        if let Event::Request { stream, request } = event {
+            handle_startup_request(stream, *request, root, generation, true, stop_waiters).await;
+        }
     }
     for mut waiter in stop_waiters.drain(..) {
         let _ = wire::write::<Reply>(

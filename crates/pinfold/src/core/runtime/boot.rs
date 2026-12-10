@@ -49,47 +49,7 @@ pub(crate) struct Drives {
     attachments: Vec<Attachment>,
 }
 
-pub(crate) use wire::BootAttachment as Attachment;
-
-/// The BOOT request PID 1 parses (`init/wire.rs`). The default is
-/// a job VM's: root's ids, a tmpfs `/tmp`, nothing attached or filled,
-/// and no box CA.
-#[derive(Default)]
-pub(crate) struct Request<'a> {
-    /// The workload's uid and gid.
-    pub owner: (u32, u32),
-    pub relay: bool,
-    pub root: &'a str,
-    /// The `/tmp` image's device; empty for a tmpfs.
-    pub tmp: &'a str,
-    pub attachments: &'a [Attachment],
-    /// Each filled guest path, and whether it is the seeding's.
-    pub filled: &'a [(PathBuf, bool)],
-    pub directories: &'a [Directory],
-    /// The box CA's PEM; empty for none.
-    pub trust: &'a [u8],
-}
-
-impl Request<'_> {
-    pub(crate) fn encode(&self) -> Vec<u8> {
-        let directories: Vec<_> = self
-            .directories
-            .iter()
-            .map(|d| (d.disk.as_path(), d.relative.as_path()))
-            .collect();
-        wire::BootFrame {
-            owner: self.owner,
-            relay: self.relay,
-            root: self.root,
-            tmp: self.tmp,
-            attachments: self.attachments,
-            fills: self.filled,
-            directories: &directories,
-            trust: self.trust,
-        }
-        .encode()
-    }
-}
+pub(crate) use wire::{BootAttachment as Attachment, BootFrame};
 
 impl Drives {
     /// `mount_images` holds a read-only ext4 image of each mount, in the
@@ -184,7 +144,11 @@ impl Boot {
             .map(|fill| (fill.guest.clone(), false))
             .chain(seeding.map(|seeding| (crate::core::plan::guest_path(&seeding.guest), true)));
         let filled: Vec<_> = filled.collect();
-        let request = Request {
+        let dir_pairs: Vec<_> = directories
+            .iter()
+            .map(|d| (d.disk.as_path(), d.relative.as_path()))
+            .collect();
+        let request = BootFrame {
             owner: (
                 nix::unistd::getuid().as_raw(),
                 nix::unistd::getgid().as_raw(),
@@ -193,8 +157,8 @@ impl Boot {
             root: &device(drives.root),
             tmp: &device(drives.root + drives.images.len()),
             attachments: &drives.attachments,
-            filled: &filled,
-            directories,
+            fills: &filled,
+            directories: &dir_pairs,
             trust: plan.trust.as_deref().unwrap_or_default().as_bytes(),
         };
         Ok(Boot {
