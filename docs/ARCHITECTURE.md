@@ -227,7 +227,7 @@ Where AppArmor restricts unprivileged user namespaces
 default), the jail needs pinfold's AppArmor profile. It is unconfined
 except that it grants `userns`, and it attaches to pinfold's installed
 executable path. `pinfold apparmor-profile` prints it; loading it needs
-root once, and pinfold never runs as root. Without it, `up` is refused
+root once. Without it, `up` is refused
 as `runtime` with its own token, `userns-apparmor`, chosen from the
 sysctl rather than the failing call.
 
@@ -590,10 +590,9 @@ The box spec `up` reads from stdin:
   disks.
 - A guest `chown` changes nothing on the host; every file the box
   creates in a share is the host user's.
-- macOS supplies Git an exact-path `safe.directory` exception for each
-  share's guest root, never `safe.directory=*`. A share destination that Git
-  would interpret as a pattern or otherwise not literally, including a
-  trailing `/*`, refuses as `spec`.
+- A share destination that Git would interpret as a `safe.directory`
+  pattern or otherwise not literally, including a trailing `/*`, refuses
+  as `spec` (Always applied).
 - Mount hosts must resolve to existing directories (read-only mounts accept
   symlinks to directories); a host path that cannot be read or is not a directory is
   refused as `spec`, naming it. A mount or disk nested in another, other
@@ -615,11 +614,9 @@ The box spec `up` reads from stdin:
   permission bits, and symlinks as links. Other file types are skipped. A
   tree whose file sizes sum past the disk's `size` is refused as `limit`
   before anything is copied. `from` with `readonly` is refused as `spec`.
-- A mount or disk guest path at or below `/proc`, `/sys` or `/dev`, after
-  resolving `.` and `..`, is refused as `spec`, naming it: the guest
-  kernel's filesystems hold the box's controls. So is one at or below
-  `/tmp`, or at `/`, `/etc` or `/etc/resolv.conf`, which would hide or
-  fill Always applied's `/tmp` or empty `/etc/resolv.conf`.
+- A mount or disk guest path at or below `/proc`, `/sys`, `/dev` or
+  `/tmp`, or at `/`, `/etc` or `/etc/resolv.conf`, after resolving `.`
+  and `..`, is refused as `spec`, naming it.
 - A mount or disk path holding an ASCII control character is refused as
   `spec`, naming the path.
 
@@ -633,7 +630,7 @@ The box spec `up` reads from stdin:
   1–65535; anything else is refused as `spec`, naming the route.
 - A suffix entry `.X` in `egress.allow` is refused as `spec`, naming it,
   when X is a public suffix or has one below it (`.com`, `.github.io`,
-  `.amazonaws.com`): anyone can get a name there. A `*.` or `!` rule
+  `.amazonaws.com`). A `*.` or `!` rule
   counts as the name after it. The list is the Public Suffix List pinned
   in the repository. Exact names are not checked. A suffix entry with an
   `xn--` label is refused the same way: the list spells such suffixes in
@@ -654,7 +651,7 @@ The launch record is written once, atomically, after startup completes
 cleanup removes the run's directory:
 
 ```json
-{"run_id":ID,"box":NAME,"time":RFC3339,"pinfold":VERSION,"runtime":{"name":"vz"|"firecracker","version":V},"image":{"id":ID,"ref":REF},"profile":NAME|null,"labels":{…},"mounts":[{"host":PATH,"guest":PATH,"kind":"readonly"|"share"}],"disks":[{"name":NAME,"guest":PATH,"readonly":BOOL}],"env":[NAME,…],"egress":{"allow":[…],"routes":{NAME:{"kind":"host-service"|"injecting"|"login","to":TARGET,"methods":[…],"paths":[…]}}}|null,"cpus":N,"memory":M}
+{"run_id":ID,"box":NAME,"time":RFC3339,"pinfold":VERSION,"runtime":{"name":"vz"|"firecracker","version":V|null},"image":{"id":ID,"ref":REF},"profile":NAME|null,"labels":{…},"mounts":[{"host":PATH,"guest":PATH,"kind":"readonly"|"share"}],"disks":[{"name":NAME,"guest":PATH,"readonly":BOOL}],"env":[NAME,…],"egress":{"allow":[…],"routes":{NAME:{"kind":"host-service"|"injecting"|"login","to":TARGET,"methods":[…],"paths":[…]}}}|null,"cpus":N|null,"memory":M|null}
 ```
 
 `methods` and `paths` appear on a route entry only when set.
@@ -719,8 +716,10 @@ incomplete final line is not returned. With `--follow` (mutually exclusive
 with `--limit`), `events` streams each complete line from `--after` as a
 JSON line `{"next":CURSOR,"event":{…}}` until `terminal.json` appears, the
 run's box is no longer live, or stdout closes. Unlike paged `events`, `--follow` errors instead of returning
-`"state":"unavailable"` when the egress log cannot be read (and drains
-once and exits if the launch record is absent).
+`"state":"unavailable"` when the egress log cannot be read; a run without
+egress exits 0 with no output, an absent launch record with an existing
+egress log drains once and exits 0, and an absent launch record with no
+egress log exits 3.
 
 `STATE` is `available`, `not-observed` (no terminal record: the run is live,
 or its owner died without one), `not-applicable` (no egress), or
@@ -1342,8 +1341,7 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   | agent | `localhost/pinfold/agents-<stem>`, `<stem>` the image beneath's repo after `localhost/pinfold/` | that image's | that image's | that image's id |
   | caller | `localhost/pinfold/image-<NAME>` | | | |
 
-- A profile build's stable ref is what a project Containerfile `FROM`s
-  and what `doctor` compares against.
+- A profile build's stable ref is what a project Containerfile `FROM`s.
 - A caller image is built by `pinfold image build NAME` from a context
   directory the caller vouches for, as it vouches for its mounts: no
   project and no project configuration. The Containerfile may lie outside
@@ -1356,7 +1354,7 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   runs, the recipe's with the steps pinfold appends, or for a profile
   with `share/` files, that of it and those files together. Before a project-command launch, and in doctor,
   changed or unrecorded recipe inputs produce an `image-outdated`
-  hint naming `pinfold build`. A launch checks each image beneath the
+  hint naming `pinfold build`. Both check each image beneath the
   agent image the same way, even before it is rebuilt. An image whose
   recorded base is not the id of the image it now builds on, or that
   records a base when there is none, also names `image-outdated`. Explicit
