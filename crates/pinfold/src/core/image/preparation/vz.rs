@@ -17,7 +17,6 @@ use tokio::sync::oneshot;
 use crate::core::artifacts;
 use crate::core::runtime::{
     self,
-    sockets::Sockets,
     vz::{self, Config, Event, formatter},
 };
 
@@ -49,7 +48,7 @@ impl Boot {
     pub(super) fn prepare(state: &Path, cancel: &AtomicBool) -> io::Result<Self> {
         let cache = state.parent().unwrap_or(state);
         Ok(Self {
-            kernel: artifacts::vmm(Some(cancel))?.kernel,
+            kernel: artifacts::kernel(Some(cancel))?,
             root: artifacts::builder(Some(cancel))?,
             initramfs: artifacts::initramfs()?,
             template: cache.join("work-template.ext4"),
@@ -104,7 +103,6 @@ impl Vm {
     pub(super) fn start(
         boot: &Boot,
         state: &Path,
-        _sockets: &Sockets,
         proxy: Option<&Proxy>,
         drives: &[(PathBuf, bool)],
     ) -> io::Result<Self> {

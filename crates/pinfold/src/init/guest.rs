@@ -13,8 +13,7 @@
 //!
 //! Every connection carries frames: a kind byte, a u32 big-endian payload
 //! length, the payload. A payload's strings are a u32 length and bytes.
-//! Firecracker ends a host-initiated stream once the host half-closes it,
-//! so the host never does; stdin's end is the STDIN_END frame.
+//! The host never half-closes a stream; stdin's end is the STDIN_END frame.
 //!
 //! - Boot (guest dials host port [`BOOT_PORT`]): host sends BOOT (uid u32,
 //!   gid u32, relay u8 for a box with a proxy, root device, `/tmp` device
@@ -78,7 +77,7 @@ const CAP_SYS_TIME: u32 = 25;
 /// Run as PID 1 of a box VM. Any failure before ready ends PID 1,
 /// which ends the VM.
 pub fn boot() -> ! {
-    let (_, mut host) = start("boot");
+    let mut host = start("boot");
     if let Err(error) = nix::sys::prctl::set_no_new_privs() {
         fail(&mut host, &io::Error::from(error))
     }

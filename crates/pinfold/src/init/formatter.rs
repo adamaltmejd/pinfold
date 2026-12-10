@@ -23,7 +23,7 @@ const FORMAT_STDERR_BYTES: usize = 64 * 1024;
 /// answer, then wait for the host to stop the VM. PID 1 never exits after
 /// BOOT: its exit would restart the guest.
 pub(super) fn format() -> ! {
-    let (_, mut host) = start("format");
+    let mut host = start("format");
     let answer = prepare(&mut host, false).and_then(|(_, control, trims)| {
         drop(trims);
         let (kind, payload) = read_frame(&mut host)?;

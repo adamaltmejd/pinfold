@@ -334,18 +334,11 @@ impl Artifact {
     }
 }
 
-/// The installed guest kernel.
-#[derive(Clone)]
-pub struct Vmm {
-    pub kernel: PathBuf,
-}
-
-/// Install [`VMM`] for this host if the cache lacks it.
-pub fn vmm(cancel: Option<&AtomicBool>) -> io::Result<Vmm> {
+/// Install [`VMM`] for this host if the cache lacks it, returning the guest
+/// kernel path.
+pub fn kernel(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
     let dir = VMM.install_os_arch(OS_ARCH, cancel)?;
-    Ok(Vmm {
-        kernel: dir.join("Image"),
-    })
+    Ok(dir.join("Image"))
 }
 
 /// The `os-arch` of a host helper on this host, as its rows name it.

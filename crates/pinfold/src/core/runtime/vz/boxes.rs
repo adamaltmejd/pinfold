@@ -220,7 +220,7 @@ pub fn prepare(
     generated: &[PathBuf],
 ) -> io::Result<Prepared> {
     sockets.validate()?;
-    let kernel = artifacts::vmm(Some(cancel))?.kernel;
+    let kernel = artifacts::kernel(Some(cancel))?;
     let initramfs = artifacts::initramfs()?;
     pipe::check_cancel(cancel)?;
     let (root_disk, image_env) = preparation::catalog::root(image_id)?;
@@ -295,7 +295,7 @@ impl Box {
         directories: &[Directory],
     ) -> io::Result<Box> {
         // vda is the root disk, then the box's disks and the `/tmp` image.
-        let drives = Drives::new(plan, &prepared.generated, &prepared.tmp, 0)?;
+        let drives = Drives::new(plan, &prepared.generated, &prepared.tmp)?;
         let boot = Boot::new(
             plan,
             values,

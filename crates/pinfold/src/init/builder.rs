@@ -8,7 +8,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{self, Child, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 
@@ -30,11 +30,7 @@ const SOCKET: &str = "unix:///run/buildkit/buildkitd.sock";
 const LOG_BYTES: usize = 64 * 1024;
 const JSON_BYTES: u64 = 1024 * 1024;
 /// The guest's own architecture, which every image it builds targets.
-const ARCH: &str = if cfg!(target_arch = "aarch64") {
-    "arm64"
-} else {
-    "amd64"
-};
+const ARCH: &str = "arm64";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,29 +57,21 @@ struct Base {
     directory: String,
 }
 
-/// Under VZ (an initramfs init), PID 1's exit would restart the guest, so
-/// after its last frame it waits for the owner to stop the VM. A bare
-/// FAILED, with no end frame, first closes the connection.
+/// PID 1's exit would restart the guest, so after its last frame it waits
+/// for the owner to stop the VM. A bare FAILED, with no end frame, first
+/// closes the connection.
 pub(super) fn boot() -> ! {
-    let (vz, mut host) = bootstrap::start("builder");
-    let result = run(&mut host);
-    let code = match result {
-        Ok(()) => 0,
-        Err(error) => {
-            let _ = fs::write("/sys/fs/cgroup/work/cgroup.kill", "1");
-            nix::unistd::sync();
-            let detail = last_log_bytes(error.to_string());
-            let _ = write_frame(&mut host, FAILED, detail.as_bytes());
-            drop(host);
-            1
-        }
-    };
-    if vz {
-        loop {
-            nix::unistd::pause();
-        }
+    let mut host = bootstrap::start("builder");
+    if let Err(error) = run(&mut host) {
+        let _ = fs::write("/sys/fs/cgroup/work/cgroup.kill", "1");
+        nix::unistd::sync();
+        let detail = last_log_bytes(error.to_string());
+        let _ = write_frame(&mut host, FAILED, detail.as_bytes());
+        drop(host);
     }
-    process::exit(code);
+    loop {
+        nix::unistd::pause();
+    }
 }
 
 fn prepare_builder(host: &mut UnixStream) -> io::Result<(bool, Option<String>)> {

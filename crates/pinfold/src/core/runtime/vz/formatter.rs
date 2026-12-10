@@ -46,7 +46,7 @@ pub(crate) fn new_image(
     input: Option<&Path>,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<()> {
-    let kernel = artifacts::vmm(cancel)?.kernel;
+    let kernel = artifacts::kernel(cancel)?;
     let root = artifacts::builder(cancel)?;
     let initramfs = artifacts::initramfs()?;
     new_image_with(
