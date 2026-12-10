@@ -35,12 +35,13 @@ use crate::init::{BOOT, READY};
 const CACHE_BYTES: u64 = 24 << 30;
 /// The build phase's work disk, in the cache directory.
 const CACHE_DISK: &str = "cache.ext4";
-/// The conversion's work disk, in the job's state directory.
+/// The conversion's work disk, in the job's state directory. Shares the
+/// 24 GiB macOS work-disk template with [`CACHE_DISK`].
 const CONVERTER_DISK: &str = "converter.ext4";
 /// A job's input disk and selected-bases staging, in its phase directory.
 const INPUT_DISK: &str = "input.ext4";
 const STAGING_DISK: &str = "selected.staging.ext4";
-const WORK_BYTES: u64 = 24 << 30;
+const WORK_BYTES: u64 = CACHE_BYTES;
 pub(super) const JOB_TIME: Duration = Duration::from_secs(300);
 const INPUT_BYTES: u64 = 512 << 20;
 // Context and selected bases have independent limits. Each charged entry
@@ -352,12 +353,13 @@ async fn run_transaction(
         let state = state.clone();
         let cancel = cancel.clone();
         let recipe = recipe.clone();
+        let boot = prepared.boot.clone();
         tokio::task::spawn_blocking(move || {
             check_cancel(&cancel)?;
             let cached = catalog::complete_root(&verified.id, &recipe)?;
             check_cancel(&cancel)?;
             if cached.is_none() {
-                prepare_conversion(&verified, &state, &cancel)?;
+                prepare_conversion(&verified, &state, &boot, &cancel)?;
             }
             Ok::<_, io::Error>((verified, cached))
         })
@@ -412,10 +414,11 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
     let dirty = cache.join("unclean");
     if dirty.exists() {
         crate::core::absent_ok(fs::remove_file(&cache_disk))?;
+        crate::core::absent_ok(fs::remove_file(cache.join("work-template.ext4")))?;
     }
     mark_unclean(&dirty)?;
     if !cache_disk.exists() {
-        vmm::empty_disk(&cache_disk, CACHE_BYTES, cancel)?;
+        boot.empty_disk(&cache_disk, CACHE_BYTES, cancel)?;
     }
     let bases = catalog::base_metadata(cancel)?;
     let input = state.join("input");
@@ -657,7 +660,12 @@ fn select_bases(
     Ok(())
 }
 
-fn prepare_conversion(verified: &Verified, state: &Path, cancel: &AtomicBool) -> io::Result<()> {
+fn prepare_conversion(
+    verified: &Verified,
+    state: &Path,
+    boot: &vmm::Boot,
+    cancel: &AtomicBool,
+) -> io::Result<()> {
     let input = state.join("conversion-input");
     let mut base_budget = InputBudget::new(OCI_BYTES);
     for path in ["context", "recipe", "bases/0"] {
@@ -697,7 +705,7 @@ fn prepare_conversion(verified: &Verified, state: &Path, cancel: &AtomicBool) ->
         &mut budget,
     )?;
     source_policy(&input, "docker-image://*", &BTreeMap::new(), &mut budget)?;
-    vmm::empty_disk(&state.join(CONVERTER_DISK), WORK_BYTES, cancel)
+    boot.empty_disk(&state.join(CONVERTER_DISK), WORK_BYTES, cancel)
 }
 
 fn conversion_base(
@@ -782,8 +790,9 @@ async fn run_job(
         let disk = disk.clone();
         let selected_disk = selected_disk.clone();
         let cancel = cancel.clone();
+        let boot = prepared.boot.clone();
         tokio::task::spawn_blocking(move || {
-            vmm::input_disk(&input, &disk, &cancel)?;
+            boot.input_disk(&input, &disk, &cancel)?;
             if phase.egress() {
                 let file = catalog::new_file(&selected_disk)?;
                 file.set_len(SELECTED_BYTES)?;
@@ -826,6 +835,7 @@ async fn run_job(
         let inputs = prepared.inputs.clone();
         let input_bytes = prepared.input_bytes;
         let cache = prepared.cache;
+        let boot = prepared.boot.clone();
         let reader = tokio::task::spawn_blocking(move || {
             let mut reader = JobReader { stream, deadline, cancel: cancellation };
             // The phase with egress also reads the selected bases.
@@ -872,7 +882,7 @@ async fn run_job(
                     let resolutions = catalog::discovery(&payload)?;
                     let mut inputs = inputs.lock().map_err(|_| io::Error::other("builder inputs poisoned"))?;
                     select_bases(&mut inputs, &selected, input_bytes, resolutions, &expected, cache, &reader.cancel)?;
-                    vmm::input_disk(&selected, &staging, &reader.cancel)?;
+                    boot.input_disk(&selected, &staging, &reader.cancel)?;
                     populate(handoff.take().ok_or_else(|| io::Error::other("image-output: missing input slot"))?,
                         &staging, &selected_disk, deadline, &reader.cancel)?;
                     write_frame(&mut reader, b'G', &[])?;

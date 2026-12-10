@@ -18,7 +18,7 @@ use nix::fcntl::FlockArg;
 
 use super::{Config, Event, Vm};
 use crate::core::runtime::exec_transport::put;
-use crate::core::runtime::{MKFS_BASE, TMP_BYTES, TMP_MKFS_OPTIONS, boot, new_image};
+use crate::core::runtime::{MKFS_BASE, TMP_BYTES, TMP_MKFS_OPTIONS, boot};
 use crate::core::{artifacts, disk, ownership, pipe};
 use crate::init::exec_wire::{FAILED, FrameReader, write_frame};
 use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY};
@@ -32,10 +32,17 @@ const POLL: Duration = Duration::from_millis(50);
 /// The most of the guest's console a failure reports.
 const CONSOLE_TAIL: u64 = 64 * 1024;
 
-/// Format `image`, an empty file, as ext4 with `mkfs.ext4`, [`MKFS_BASE`]
-/// and `options`, then copy `input`, a tree pinfold made, onto it.
-pub(crate) fn format(
-    image: &Path,
+/// Already-verified VM artifacts for a formatter run inside a build transaction.
+pub(crate) struct Artifacts<'a> {
+    pub kernel: &'a Path,
+    pub root: &'a Path,
+    pub initramfs: &'a Path,
+}
+
+/// Create and format a sparse 0600 ext4 image, verifying artifacts first.
+pub(crate) fn new_image(
+    path: &Path,
+    bytes: u64,
     options: &[impl AsRef<str>],
     input: Option<&Path>,
     cancel: Option<&AtomicBool>,
@@ -43,15 +50,37 @@ pub(crate) fn format(
     let kernel = artifacts::vmm(cancel)?.kernel;
     let root = artifacts::builder(cancel)?;
     let initramfs = artifacts::initramfs()?;
+    new_image_with(
+        path,
+        bytes,
+        options,
+        input,
+        &Artifacts {
+            kernel: &kernel,
+            root: &root,
+            initramfs: &initramfs,
+        },
+        cancel,
+    )
+}
+
+/// Format `image` using `artifacts` already verified for this build transaction.
+pub(crate) fn format_with(
+    image: &Path,
+    options: &[impl AsRef<str>],
+    input: Option<&Path>,
+    artifacts: &Artifacts<'_>,
+    cancel: Option<&AtomicBool>,
+) -> io::Result<()> {
     let console = PathBuf::from(format!("{}.console", image.display()));
     let deadline = Instant::now() + DEADLINE;
     let result = Vm::start(&Config {
-        kernel: &kernel,
-        initramfs: &initramfs,
+        kernel: artifacts.kernel,
+        initramfs: artifacts.initramfs,
         command_line: COMMAND_LINE,
         cpus: 1,
         memory_mib: MEMORY_MIB,
-        root: &root,
+        root: artifacts.root,
         drives: &[(image.to_path_buf(), true)],
         console: &console,
         proxy: None,
@@ -75,6 +104,73 @@ pub(crate) fn format(
     });
     let _ = fs::remove_file(&console);
     result
+}
+
+/// Create and format a sparse 0600 ext4 image using pre-verified `artifacts`.
+pub(crate) fn new_image_with(
+    path: &Path,
+    bytes: u64,
+    options: &[impl AsRef<str>],
+    input: Option<&Path>,
+    artifacts: &Artifacts<'_>,
+    cancel: Option<&AtomicBool>,
+) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    cancel.map_or(Ok(()), pipe::check_cancel)?;
+    let sized = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(path)?
+        .set_len(bytes);
+    let made = sized.and_then(|()| format_with(path, options, input, artifacts, cancel));
+    if made.is_err() {
+        let _ = fs::remove_file(path);
+    }
+    made
+}
+
+/// Make `image`, an empty build cache or converter work disk of `bytes`, an
+/// APFS clone of `template` when present. On first use under the build's
+/// claim, formats `image` itself (which the claim records for orphan
+/// recovery), syncs it, and best-effort publishes its clone at `template` by
+/// atomic rename.
+pub(crate) fn work_image(
+    template: &Path,
+    image: &Path,
+    bytes: u64,
+    artifacts: &Artifacts<'_>,
+    cancel: Option<&AtomicBool>,
+) -> io::Result<()> {
+    if let Ok(metadata) = fs::symlink_metadata(template)
+        && metadata.is_file()
+        && metadata.len() == bytes
+        && clone(template, image).is_ok()
+    {
+        return Ok(());
+    }
+    new_image_with(image, bytes, &[] as &[&str], None, artifacts, cancel)?;
+    // Publishing the template is a best-effort cache optimization; `image` is
+    // already formatted and valid even if caching fails (e.g. non-APFS cache).
+    let staging = template.with_extension("ext4.staging");
+    let _ = fs::remove_file(&staging);
+    let published = (|| -> io::Result<()> {
+        fs::File::open(image)?.sync_all()?;
+        if let Some(parent) = template.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        clone(image, &staging)?;
+        fs::rename(&staging, template)?;
+        if let Some(parent) = template.parent() {
+            let _ = fs::File::open(parent).and_then(|dir| dir.sync_all());
+        }
+        Ok(())
+    })();
+    if published.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    Ok(())
 }
 
 /// Make `image`, a box's `/tmp` image, an APFS clone of the state root's
@@ -101,7 +197,8 @@ pub(crate) fn tmp_image(image: &Path, cancel: Option<&AtomicBool>) -> io::Result
     if template.is_file() {
         return clone(&template, image);
     }
-    new_image(image, TMP_BYTES, &TMP_MKFS_OPTIONS, None, cancel, None)?;
+    new_image(image, TMP_BYTES, &TMP_MKFS_OPTIONS, None, cancel)?;
+    fs::File::open(image)?.sync_all()?;
     fs::create_dir_all(template.parent().expect("the template has a directory"))?;
     let staging = template.with_extension(format!("ext4.{}", std::process::id()));
     let _ = fs::remove_file(&staging);

@@ -11,10 +11,10 @@ use std::time::Instant;
 
 use super::catalog;
 use super::job::JOB_TIME;
-pub(super) use super::{empty_disk, input_disk};
 use crate::core::artifacts;
 use crate::core::plan::Plan;
 use crate::core::process::Listener as UnixListener;
+use crate::core::runtime;
 use crate::core::runtime::firecracker::{jail, vm};
 use crate::core::runtime::sockets::Sockets;
 
@@ -26,6 +26,7 @@ pub(super) const ATTACHMENTS: [&str; 3] = ["vdc", "vdd", "vde"];
 
 /// The bootstrap a job VM boots: the builder root, the VMM and kernel, and
 /// an init disk holding this executable.
+#[derive(Clone)]
 pub(super) struct Boot {
     root: PathBuf,
     vmm: artifacts::Vmm,
@@ -39,6 +40,34 @@ impl Boot {
         let init = state.join("init.ext4");
         vm::write_init_disk(&init, Some(cancel), Some(Instant::now() + JOB_TIME))?;
         Ok(Self { root, vmm, init })
+    }
+
+    pub(super) fn empty_disk(
+        &self,
+        path: &Path,
+        bytes: u64,
+        cancel: &AtomicBool,
+    ) -> io::Result<()> {
+        let deadline = Some(Instant::now() + JOB_TIME);
+        runtime::new_image(path, bytes, &[] as &[&str], None, Some(cancel), deadline)
+    }
+
+    pub(super) fn input_disk(
+        &self,
+        input: &Path,
+        disk: &Path,
+        cancel: &AtomicBool,
+    ) -> io::Result<()> {
+        let deadline = Some(Instant::now() + JOB_TIME);
+        let (options, kib) = runtime::input_image(input, Some(cancel))?;
+        runtime::new_image(
+            disk,
+            kib << 10,
+            &options,
+            Some(input),
+            Some(cancel),
+            deadline,
+        )
     }
 }
 

@@ -5,7 +5,6 @@ use std::io::{self, Read};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use nix::fcntl::{Flock, FlockArg};
@@ -347,10 +346,18 @@ impl Claim {
             reading: None,
             generation: self.generation().to_string(),
         });
+        // Publish before creating the generation directory so concurrent
+        // `sweep_sockets` maintenance never treats it as unreferenced.
         self.publish()?;
         self.startup_gate.take();
         self.sockets = Some(Sockets::create(self.generation())?);
         Ok(())
+    }
+
+    /// Bind this claim's project control socket (`c.sock`) inside its
+    /// prepared generation directory.
+    pub(crate) fn bind_control(&self) -> io::Result<UnixListener> {
+        UnixListener::from_std(self.sockets().bind_control()?)
     }
 
     /// Admit public work only after every startup operation completed.
@@ -460,20 +467,14 @@ impl StartupControl {
 }
 
 /// A stop connection and the request bytes read from it so far.
-/// `acknowledged` counts the bytes of `stopping\n` written once the request
-/// matched.
 struct Reading {
     stream: UnixStream,
     bytes: Vec<u8>,
     deadline: tokio::time::Instant,
-    acknowledged: Option<usize>,
 }
 
-const STOPPING: &[u8] = b"stopping\n";
-
-/// Every await is cancel safe: the accepted connection, the bytes read and
-/// the acknowledgement written live in `reading`, so a dropped wait loses
-/// no request.
+/// Every await is cancel safe: the accepted connection and the bytes read so
+/// far live in `reading`, so a dropped wait loses no request.
 async fn receive_stop(
     listener: &UnixListener,
     generation: &str,
@@ -486,33 +487,14 @@ async fn receive_stop(
                 let (stream, _) = listener.accept().await?;
                 reading.insert(Reading {
                     stream,
-                    bytes: Vec::with_capacity(65),
+                    bytes: Vec::with_capacity(64),
                     deadline: tokio::time::Instant::now() + REQUEST_TIMEOUT,
-                    acknowledged: None,
                 })
             }
         };
-        if let Some(written) = current.acknowledged {
-            if written < STOPPING.len()
-                && let Ok(Ok(sent @ 1..)) = tokio::time::timeout_at(
-                    current.deadline,
-                    current.stream.write(&STOPPING[written..]),
-                )
-                .await
-            {
-                current.acknowledged = Some(written + sent);
-                continue;
-            }
-            // Written, or failed within the bound: stopping proceeds either way.
-            return Ok(reading.take().expect("matched request").stream);
-        }
-        // The private project prefix asks for acceptance before the final
-        // reply. Public box down keeps its existing 64-byte request.
-        let project = current.bytes.first() == Some(&b'P');
-        let wanted = if project { 65 } else { 64 };
-        if current.bytes.len() < wanted {
-            let mut chunk = [0; 65];
-            let free = wanted - current.bytes.len();
+        if current.bytes.len() < 64 {
+            let mut chunk = [0; 64];
+            let free = 64 - current.bytes.len();
             match tokio::time::timeout_at(current.deadline, current.stream.read(&mut chunk[..free]))
                 .await
             {
@@ -521,12 +503,7 @@ async fn receive_stop(
             }
             continue;
         }
-        if &current.bytes[usize::from(project)..] == generation.as_bytes() {
-            if project {
-                current.acknowledged = Some(0);
-                current.deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
-                continue;
-            }
+        if current.bytes.as_slice() == generation.as_bytes() {
             return Ok(reading.take().expect("matched request").stream);
         }
         let mut stream = reading.take().expect("complete request").stream;
@@ -555,24 +532,17 @@ impl Drop for Claim {
 /// Ask only the generation observed before connecting. A replacement's
 /// listener refuses the old token instead of stopping its own box.
 /// Return true only when the owner acknowledges completed teardown.
-/// `project` is a project stop's cancel and acceptance flags.
 pub(crate) fn request_stop(
     name: &str,
     observed: Option<&Record>,
     deadline: Instant,
-    project: Option<(&AtomicBool, &AtomicBool)>,
 ) -> io::Result<bool> {
     // An unpublished claim is absent to this request. Adopting a record
     // later could target a replacement after an old owner removed its record.
     let Some(observed) = observed else {
         return Ok(false);
     };
-    let cancel = project.map(|(cancel, _)| cancel);
-    let accepted = || project.is_some_and(|(_, accepted)| accepted.load(Ordering::Acquire));
     loop {
-        if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
         if try_name_lock(name)?.is_some() {
             return Ok(false);
         }
@@ -584,52 +554,32 @@ pub(crate) fn request_stop(
             Ok(mut stream) => {
                 let exchange: io::Result<bool> = (|| {
                     stream.set_nonblocking(true)?;
-                    let mut request = Vec::with_capacity(65);
-                    if project.is_some() {
-                        request.push(b'P');
-                    }
-                    request.extend(observed.generation.as_bytes());
                     crate::core::pipe::write_all(
                         &mut stream,
-                        &request,
+                        observed.generation.as_bytes(),
                         deadline,
-                        cancel,
+                        None,
                         "box teardown",
                     )?;
-                    loop {
-                        let answer = stop_reply(&mut stream, deadline, cancel, accepted())?;
-                        match answer.as_slice() {
-                            b"stopping\n" if project.is_some() && !accepted() => {
-                                project
-                                    .expect("project stop")
-                                    .1
-                                    .store(true, Ordering::Release);
-                            }
-                            b"done\n" => return Ok(true),
-                            b"gone\n" => return Ok(false),
-                            b"failed\n" => return Err(io::Error::other("box teardown failed")),
-                            _ => return Err(io::Error::other("invalid box teardown reply")),
-                        }
+                    match stop_reply(&mut stream, deadline)?.as_slice() {
+                        b"done\n" => Ok(true),
+                        b"gone\n" => Ok(false),
+                        b"failed\n" => Err(io::Error::other("box teardown failed")),
+                        _ => Err(io::Error::other("invalid box teardown reply")),
                     }
                 })();
                 match exchange {
                     Ok(answer) => return Ok(answer),
                     // Startup can finish while its select is reading this
-                    // request. Reconnect only before acceptance, and only to
-                    // the generation already observed.
+                    // request. Reconnect only to the generation already observed.
                     Err(error)
-                        if !accepted()
-                            && matches!(
-                                error.kind(),
-                                io::ErrorKind::UnexpectedEof
-                                    | io::ErrorKind::ConnectionReset
-                                    | io::ErrorKind::BrokenPipe
-                            ) => {}
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::UnexpectedEof
+                                | io::ErrorKind::ConnectionReset
+                                | io::ErrorKind::BrokenPipe
+                        ) => {}
                     Err(error) => {
-                        // Removal evidence does not erase an acknowledged cleanup failure.
-                        if accepted() {
-                            return Err(error);
-                        }
                         if record(name)?
                             .is_none_or(|current| current.generation != observed.generation)
                         {
@@ -650,7 +600,7 @@ pub(crate) fn request_stop(
                 ) || error.raw_os_error() == Some(nix::libc::EINPROGRESS) => {}
             Err(error) => return Err(error),
         }
-        remaining(deadline, cancel, "box teardown")?;
+        remaining(deadline, None, "box teardown")?;
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -658,18 +608,11 @@ pub(crate) fn request_stop(
 fn stop_reply(
     stream: &mut std::os::unix::net::UnixStream,
     deadline: Instant,
-    cancel: Option<&AtomicBool>,
-    accepted: bool,
 ) -> io::Result<Vec<u8>> {
-    let mut answer = Vec::with_capacity(9);
+    let mut answer = Vec::with_capacity(8);
     let mut byte = [0];
-    while answer.len() < 9 {
-        if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        if !accepted {
-            remaining(deadline, cancel, "box teardown")?;
-        }
+    while answer.len() < 8 {
+        remaining(deadline, None, "box teardown")?;
         match stream.read(&mut byte) {
             Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(_) => {
@@ -679,21 +622,13 @@ fn stop_reply(
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                let until = if accepted {
-                    Instant::now() + Duration::from_millis(100)
-                } else {
-                    deadline
-                };
-                match crate::core::pipe::wait_ready(
+                crate::core::pipe::wait_ready(
                     Some(stream.as_fd()),
                     nix::poll::PollFlags::POLLIN,
-                    until,
-                    cancel,
+                    deadline,
+                    None,
                     "box teardown",
-                ) {
-                    Err(error) if accepted && error.kind() == io::ErrorKind::TimedOut => {}
-                    result => result?,
-                }
+                )?;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),

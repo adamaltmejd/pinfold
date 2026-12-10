@@ -16,13 +16,11 @@ use vz as vmm;
 
 use std::fs::{self, File};
 use std::io;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-use std::time::Instant;
+use std::path::PathBuf;
 
 use nix::fcntl::Flock;
 
-use crate::core::{artifacts, clean, ownership, runtime, sha256_hex};
+use crate::core::{artifacts, clean, ownership, sha256_hex};
 use crate::dirs;
 
 pub use catalog::{list as list_images, remove as remove_image, resolve as resolve_image};
@@ -69,25 +67,6 @@ pub(crate) fn retire_orphan_job(name: &str, lock: &Flock<File>) -> io::Result<()
     }
     Ok(())
 }
-// Each mkfs run has the job's time from its start.
-fn empty_disk(path: &Path, bytes: u64, cancel: &AtomicBool) -> io::Result<()> {
-    let deadline = Some(Instant::now() + job::JOB_TIME);
-    runtime::new_image(path, bytes, &[] as &[&str], None, Some(cancel), deadline)
-}
-
-fn input_disk(input: &Path, disk: &Path, cancel: &AtomicBool) -> io::Result<()> {
-    let deadline = Some(Instant::now() + job::JOB_TIME);
-    let (options, kib) = runtime::input_image(input, Some(cancel))?;
-    runtime::new_image(
-        disk,
-        kib << 10,
-        &options,
-        Some(input),
-        Some(cancel),
-        deadline,
-    )
-}
-
 pub fn build_cache_bytes() -> io::Result<u64> {
     Ok(clean::path_bytes(&cache()?.1))
 }

@@ -1546,8 +1546,8 @@ verification and installation share one cancellable 300-second deadline.
 Installation verifies the staged archive's pinned size and SHA-256 before
 streaming only `root.ext4` and atomically publishing
 the complete `<os-arch>/` install. The raw-root size and SHA-256 are verified
-before publication and on every use; a mismatch fails with
-`builder-integrity`.
+before publication and before use (once per build transaction or
+standalone formatter run); a mismatch fails with `builder-integrity`.
 
 The init is not an artifact: it always comes from the CLI's own build
 (Code). A Linux CLI writes its own executable into a read-only init
@@ -1635,10 +1635,14 @@ otherwise returns nothing until a later requested stop.
 pinfold makes ext4 with `mkfs.ext4`. The converter formats the raw
 root in its guest on both platforms. Linux formats every other image on
 the host. macOS formats in the formatter VM (Image preparation): a new
-disk, whatever its `size`, when it is created; the `/tmp` template; and
-image preparation's cache, work and input disks. Each macOS start's
-`/tmp` is an APFS clone of that 64 GiB template, kept in the state root,
-in the generation's state directory.
+disk, whatever its `size`, when it is created; the `/tmp` template; the
+24 GiB build work-disk template; and image preparation's input disks. Each
+macOS start's `/tmp` is an APFS clone of that 64 GiB template, kept in the
+state root, in the generation's state directory. Each empty 24 GiB build
+cache or converter work disk is an APFS clone of the 24 GiB work-disk
+template kept in the builder cache directory (formatted once per builder
+identity when absent, or formatted directly when the cache root is not on
+APFS).
 
 - **Attachment:** at `up`, after the claim. One box may attach a disk writable; while it does,
   another `up` naming that disk is refused as `disk-in-use`. Boxes may
