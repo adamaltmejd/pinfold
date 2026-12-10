@@ -640,6 +640,7 @@ pub(crate) fn project_status(root: &Path) -> io::Result<ProjectStatus> {
         Ok(Reply::Compatible { mount }) => mount,
         // The probe compares this caller's settings; the box still runs its own mount.
         Ok(Reply::Error { reason, .. }) if reason == "config-changed" => locator.mount,
+        Ok(Reply::Starting {}) => return Ok(ProjectStatus::Starting),
         Ok(Reply::Draining { generation }) if Some(&generation) == locator.generation.as_ref() => {
             return Ok(ProjectStatus::Stopping);
         }
@@ -1666,19 +1667,53 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         owned_name = Some(locator.name.clone());
         locator.publish()?;
         let (cancel, cancelled) = watch::channel(false);
+        let (control_tx, mut control_rx) = tokio::sync::oneshot::channel();
+        let mut control_open = true;
+        let mut accept_open = true;
+        let mut control: Option<(String, crate::core::process::Listener)> = None;
+        let mut startup_tasks = tokio::task::JoinSet::new();
+        let mut stop_waiters: Vec<UnixStream> = Vec::new();
+        let mut stop_requested = false;
+        let mut disconnected = false;
         let image_id = resolved.snapshot.image_id().ok_or_else(unavailable)?.to_string();
         let values = resolved.values;
         let started = {
-        let startup = Box::up_project(&plan, &values, resolved.config.profile, &image_id, &mut signals, cancelled);
+        let startup = Box::up_project(&plan, &values, resolved.config.profile, &image_id, &mut signals, cancelled, control_tx);
         tokio::pin!(startup);
-        let mut disconnected = false;
         loop { tokio::select! {
             biased;
-            _ = received.recv(), if !disconnected => { let _ = cancel.send(true); disconnected = true; },
-            _ = heartbeat.tick() => { let _ = wire::write::<Reply>(&mut writer, Reply::Starting {}).await; },
             result = &mut startup => break result,
+            bound = &mut control_rx, if control_open => {
+                control_open = false;
+                if let Ok(bound) = bound { control = Some(bound); }
+            },
+            Some(event) = received.recv() => match event {
+                Event::Depart { .. } if !disconnected => { let _ = cancel.send(true); disconnected = true; }
+                Event::Depart { .. } => {}
+                Event::Request { stream, request } => {
+                    if let Some((generation, _)) = control.as_ref() {
+                        if handle_startup_request(stream, *request, &root, generation, stop_requested, &mut stop_waiters).await {
+                            stop_requested = true;
+                            let _ = cancel.send(true);
+                        }
+                    } else {
+                        let mut stream = stream;
+                        let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await;
+                    }
+                }
+            },
+            Some(_) = startup_tasks.join_next(), if !startup_tasks.is_empty() => {},
+            _ = heartbeat.tick() => { let _ = wire::write::<Reply>(&mut writer, Reply::Starting {}).await; },
+            accepted = accept_control(control.as_ref().map(|(_, listener)| listener)), if control.is_some() && accept_open => {
+                queue_accepted(accepted, &mut accept_open, &mut startup_tasks, &events).await;
+            },
         }}
         };
+        if control.is_none() && control_open
+            && let Ok(bound) = control_rx.try_recv()
+        {
+            control = Some(bound);
+        }
         // Admission compares the encoded snapshot; the started proxy holds its own headers.
         drop(values);
         let box_ = match started {
@@ -1699,7 +1734,18 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 drop(own_maintenance);
                 // The locator is bootstrap evidence only; failed core cleanup
                 // keeps the durable claim for checked recovery.
-                if ownership::record(&plan.name)?.is_none() { locator.remove()?; }
+                let cleanup = ownership::record(&plan.name).and_then(|record| {
+                    let clean = record.is_none();
+                    if clean { locator.remove()?; }
+                    Ok(clean)
+                });
+                let teardown_ok = matches!(cleanup, Ok(true));
+                startup_tasks.abort_all();
+                while startup_tasks.join_next().await.is_some() {}
+                if let Some((generation, _)) = control.as_ref() {
+                    notify_stopped(&mut stop_waiters, &mut received, &root, generation, teardown_ok).await;
+                }
+                cleanup?;
                 use crate::core::r#box::UpError;
                 // A refusal whose detail pinfold wrote travels as `box up`
                 // would print it; any other, which can carry a tool's
@@ -1717,19 +1763,37 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 return Err(error.into());
             }
         };
+        let (_, listener) = control.expect("up_project binds control socket");
         let box_ = owned_box.insert(box_);
-        state::record_run(&root)?;
-        locator.generation = Some(box_.run_id.clone());
-        locator.publish()?;
-        let stopped = {
+        let run_id = box_.run_id.clone();
+        let recorded = state::record_run(&root).and_then(|()| {
+            locator.generation = Some(run_id.clone());
+            locator.publish()
+        });
+        let stopped = if let Err(error) = recorded {
+            Some(Err(error))
+        } else if stop_requested || disconnected {
+            Some(Ok(Shutdown::Signal))
+        } else {
             let checking = timeout_at(Instant::now() + CONTROL, box_.ended_if_ready());
             tokio::pin!(checking);
             loop { tokio::select! {
                 biased;
-                _ = received.recv() => break Some(Ok(Shutdown::Signal)),
                 _ = signals.recv() => break Some(Ok(Shutdown::Signal)),
-                _ = heartbeat.tick() => { let _ = wire::write::<Reply>(&mut writer, Reply::Starting {}).await; },
+                Some(event) = received.recv() => match event {
+                    Event::Depart { .. } => break Some(Ok(Shutdown::Signal)),
+                    Event::Request { stream, request } => {
+                        if handle_startup_request(stream, *request, &root, &run_id, false, &mut stop_waiters).await {
+                            break Some(Ok(Shutdown::Signal));
+                        }
+                    }
+                },
                 result = &mut checking => break result.map_err(|_| timed_out()).and_then(|result| result).transpose(),
+                Some(_) = startup_tasks.join_next(), if !startup_tasks.is_empty() => {},
+                _ = heartbeat.tick() => { let _ = wire::write::<Reply>(&mut writer, Reply::Starting {}).await; },
+                accepted = listener.accept(), if accept_open => {
+                    queue_accepted(accepted, &mut accept_open, &mut startup_tasks, &events).await;
+                },
             }}
         };
         let relay = rex::Rex::new(&plan.name, &state::project_id(&root));
@@ -1739,39 +1803,63 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
             tokio::pin!(request);
             loop { tokio::select! {
                 biased;
-                _ = received.recv() => break (Some(Ok(Shutdown::Signal)), None),
                 reason = box_.ended() => break (Some(reason), None),
                 _ = signals.recv() => break (Some(Ok(Shutdown::Signal)), None),
-                _ = heartbeat.tick() => { let _ = wire::write::<Reply>(&mut writer, Reply::Starting {}).await; },
+                Some(event) = received.recv() => match event {
+                    Event::Depart { .. } => break (Some(Ok(Shutdown::Signal)), None),
+                    Event::Request { stream, request } => {
+                        if handle_startup_request(stream, *request, &root, &run_id, false, &mut stop_waiters).await {
+                            break (Some(Ok(Shutdown::Signal)), None);
+                        }
+                    }
+                },
                 status = &mut request => break (None, status),
+                Some(_) = startup_tasks.join_next(), if !startup_tasks.is_empty() => {},
+                _ = heartbeat.tick() => { let _ = wire::write::<Reply>(&mut writer, Reply::Starting {}).await; },
+                accepted = listener.accept(), if accept_open => {
+                    queue_accepted(accepted, &mut accept_open, &mut startup_tasks, &events).await;
+                },
             }}
         } else { (stopped, None) };
         if let Some(reason) = stopped {
             let mut box_ = owned_box.take().expect("owned box");
+            let (drain_done, drain) = spawn_drain(
+                listener,
+                accept_open,
+                startup_tasks,
+                events,
+                &mut received,
+                root.clone(),
+                run_id.clone(),
+            );
             relay.close().await;
-            let _ = wire::write::<Reply>(&mut writer, Reply::Draining { generation: box_.run_id.clone() }).await;
+            let _ = wire::write::<Reply>(&mut writer, Reply::Draining { generation: run_id.clone() }).await;
             let reason_name = reason.as_ref().map_or("owner-unavailable", |reason| {
                 if *reason == Shutdown::Signal { "stopped" } else { reason.as_str() }
             });
             let down = box_.down(reason.as_ref().ok().map(Shutdown::terminal)).await
                 .and_then(|()| locator.remove());
-            if down.is_err() { runs::write_teardown_failure(&box_.run_id); }
+            if down.is_err() { runs::write_teardown_failure(&run_id); }
+            for mut waiter in stop_waiters {
+                let _ = wire::write::<Reply>(&mut waiter, Reply::Stopped { generation: run_id.clone(), teardown_ok: down.is_ok() }).await;
+            }
+            let _ = drain_done.send(Some(down.is_ok()));
+            let _ = drain.await;
             let reason_name = if box_.audit_failed() { "audit-log" } else { reason_name };
             let _ = wire::write::<Reply>(&mut writer, Reply::Ended {
-                generation: box_.run_id.clone(), reason: reason_name.into(), teardown_ok: down.is_ok(),
+                generation: run_id.clone(), reason: reason_name.into(), teardown_ok: down.is_ok(),
             }).await;
             reason?;
             down?;
             return Ok(125);
         }
-        let listener = crate::core::process::Listener::from_std(sockets::Sockets::open(&box_.run_id)?.bind_control()?)?;
         let mut leases = BTreeMap::new();
         let keep = !matches!(intent, Intent::Join);
         nix::unistd::dup2_stderr(File::options().write(true).open("/dev/null")?)?;
         let box_ = owned_box.take().expect("owned box");
         // Commit before acknowledgement, including when that acknowledgement is lost.
-        let reply = if keep { Reply::Kept { name: plan.name.clone(), generation: box_.run_id.clone(), rex: status } }
-            else { Reply::Admitted { name: plan.name.clone(), generation: box_.run_id.clone() } };
+        let reply = if keep { Reply::Kept { name: plan.name.clone(), generation: run_id.clone(), rex: status } }
+            else { Reply::Admitted { name: plan.name.clone(), generation: run_id.clone() } };
         let acknowledged = if keep {
             wire::write::<Reply>(&mut writer, reply).await
         } else {
@@ -1780,7 +1868,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         };
         drop(launch.take());
         if !keep && acknowledged.is_err() { leases.remove(&0); }
-        serve(box_, &locator, &root, resolved.snapshot, listener, events, &mut received, leases, keep, relay, &mut signals).await
+        serve(box_, &locator, &root, resolved.snapshot, listener, accept_open, startup_tasks, events, &mut received, leases, keep, relay, &mut signals).await
         }.await;
         initial.abort(); let _ = initial.await;
         if result.is_err() {
@@ -1834,6 +1922,8 @@ async fn serve(
     root: &Path,
     snapshot: Snapshot,
     listener: crate::core::process::Listener,
+    mut accept_open: bool,
+    mut tasks: tokio::task::JoinSet<()>,
     events: mpsc::Sender<Event>,
     received: &mut mpsc::Receiver<Event>,
     mut leases: BTreeMap<u64, OwnedWriteHalf>,
@@ -1842,9 +1932,9 @@ async fn serve(
     signals: &mut Signals,
 ) -> io::Result<i32> {
     let generation = box_.run_id.clone();
-    let mut tasks = tokio::task::JoinSet::new();
     let mut next = 1u64;
     let mut final_leave = None;
+    let mut stop_waiters: Vec<UnixStream> = Vec::new();
     let terminal = loop {
         if leases.is_empty() && !keep {
             break Ok(runs::Terminal {
@@ -1870,6 +1960,11 @@ async fn serve(
                     let request = *request;
                     if !request.addresses(root, &generation) {
                         let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await; continue;
+                    }
+                    if matches!(request, Request::Stop { .. }) {
+                        let _ = wire::write::<Reply>(&mut stream, Reply::Stopping { generation: generation.clone() }).await;
+                        stop_waiters.push(stream);
+                        break Ok(Shutdown::Signal.terminal());
                     }
                     if matches!(request, Request::Borrow { share_only: true, .. }) && !snapshot.is_share() {
                         let _ = wire::write::<Reply>(&mut stream, Reply::Compatible { mount: snapshot.project_mount() }).await;
@@ -1918,47 +2013,33 @@ async fn serve(
                     }
                 }
             },
-            accepted = listener.accept() => {
-                let stream = match accepted {
-                    Ok((stream, _)) => stream,
-                    Err(error) => { if accept_fatal(&error) { break Err(error); } tokio::task::yield_now().await; continue; },
-                };
-                if wire::peer(&stream).is_err() { continue; }
-                tasks.spawn(read_first(stream, events.clone()));
+            accepted = listener.accept(), if accept_open => {
+                match accepted {
+                    Ok((stream, _)) => {
+                        if wire::peer(&stream).is_ok() {
+                            tasks.spawn(read_first(stream, events.clone()));
+                        }
+                    }
+                    Err(error) if accept_fatal(&error) => {
+                        accept_open = false;
+                        break Err(error);
+                    }
+                    Err(_) => tokio::task::yield_now().await,
+                }
             },
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
         }
     };
     relay.begin_close();
-    let (drain_done, mut draining) = watch::channel(false);
-    let drain_generation = generation.clone();
-    let drain_root = root.to_path_buf();
-    let (_, placeholder) = mpsc::channel(1);
-    let mut draining_received = std::mem::replace(received, placeholder);
-    let drain = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = draining.changed() => break,
-                Some(event) = draining_received.recv() => {
-                    draining_reply(event, &drain_root, &drain_generation).await;
-                },
-                accepted = listener.accept() => {
-                    let stream = match accepted {
-                        Ok((stream, _)) => stream,
-                        Err(error) => { if accept_fatal(&error) { break; } continue; },
-                    };
-                    if wire::peer(&stream).is_err() { continue; }
-                    tasks.spawn(read_first(stream, events.clone()));
-                },
-                Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
-            }
-        }
-        tasks.abort_all();
-        while tasks.join_next().await.is_some() {}
-        while let Ok(event) = draining_received.try_recv() {
-            draining_reply(event, &drain_root, &drain_generation).await;
-        }
-    });
+    let (drain_done, drain) = spawn_drain(
+        listener,
+        accept_open,
+        tasks,
+        events,
+        received,
+        root.to_path_buf(),
+        generation.clone(),
+    );
     let finish = async {
         for writer in final_leave.iter_mut().chain(leases.values_mut()) {
             let _ = wire::write::<Reply>(
@@ -2003,12 +2084,128 @@ async fn serve(
         for (_, mut writer) in leases {
             let _ = wire::write::<Reply>(&mut writer, ended()).await;
         }
-        let _ = drain_done.send(true);
+        for mut waiter in stop_waiters {
+            let _ = wire::write::<Reply>(
+                &mut waiter,
+                Reply::Stopped {
+                    generation: generation.clone(),
+                    teardown_ok: teardown.is_ok(),
+                },
+            )
+            .await;
+        }
+        let _ = drain_done.send(Some(teardown.is_ok()));
         teardown.and_then(|()| serving_error.map_or(Ok(0), Err))
     };
     let result = finish.await;
     let _ = drain.await;
     result
+}
+
+async fn accept_control(
+    listener: Option<&crate::core::process::Listener>,
+) -> io::Result<(UnixStream, std::os::unix::net::SocketAddr)> {
+    match listener {
+        Some(listener) => listener.accept().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn queue_accepted(
+    accepted: io::Result<(UnixStream, std::os::unix::net::SocketAddr)>,
+    accept_open: &mut bool,
+    tasks: &mut tokio::task::JoinSet<()>,
+    events: &mpsc::Sender<Event>,
+) {
+    match accepted {
+        Ok((stream, _)) => {
+            if wire::peer(&stream).is_ok() {
+                tasks.spawn(read_first(stream, events.clone()));
+            }
+        }
+        Err(error) if accept_fatal(&error) => *accept_open = false,
+        Err(_) => tokio::task::yield_now().await,
+    }
+}
+
+/// Handle a `c.sock` request arriving before `serve()` begins. Returns `true`
+/// when `Request::Stop` was accepted.
+async fn handle_startup_request(
+    mut stream: UnixStream,
+    request: Request,
+    root: &Path,
+    generation: &str,
+    draining: bool,
+    stop_waiters: &mut Vec<UnixStream>,
+) -> bool {
+    if !request.addresses(root, generation) {
+        let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await;
+        return false;
+    }
+    if matches!(request, Request::Stop { .. }) {
+        let _ = wire::write::<Reply>(
+            &mut stream,
+            Reply::Stopping {
+                generation: generation.into(),
+            },
+        )
+        .await;
+        stop_waiters.push(stream);
+        return true;
+    }
+    let reply = if draining {
+        Reply::Draining {
+            generation: generation.into(),
+        }
+    } else {
+        Reply::Starting {}
+    };
+    let _ = wire::write::<Reply>(&mut stream, reply).await;
+    false
+}
+
+/// Keep answering `c.sock` while teardown runs: `Request::Stop` waits for
+/// `Reply::Stopped`, other valid requests receive `Reply::Draining`.
+fn spawn_drain(
+    listener: crate::core::process::Listener,
+    mut accept_open: bool,
+    mut tasks: tokio::task::JoinSet<()>,
+    events: mpsc::Sender<Event>,
+    received: &mut mpsc::Receiver<Event>,
+    root: PathBuf,
+    generation: String,
+) -> (watch::Sender<Option<bool>>, tokio::task::JoinHandle<()>) {
+    let (drain_done, mut draining) = watch::channel(None::<bool>);
+    let (_, placeholder) = mpsc::channel(1);
+    let mut draining_received = std::mem::replace(received, placeholder);
+    let drain = tokio::spawn(async move {
+        let mut draining_stops: Vec<UnixStream> = Vec::new();
+        loop {
+            tokio::select! {
+                biased;
+                _ = draining.changed() => break,
+                Some(event) = draining_received.recv() => {
+                    draining_reply(event, &root, &generation, &mut draining_stops).await;
+                },
+                Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
+                accepted = listener.accept(), if accept_open => {
+                    queue_accepted(accepted, &mut accept_open, &mut tasks, &events).await;
+                },
+            }
+        }
+        let teardown_ok = draining.borrow().unwrap_or(false);
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+        notify_stopped(
+            &mut draining_stops,
+            &mut draining_received,
+            &root,
+            &generation,
+            teardown_ok,
+        )
+        .await;
+    });
+    (drain_done, drain)
 }
 
 /// An accept error that ends the listener; any other is retried. The owner's
@@ -2052,7 +2249,12 @@ async fn watch_departure(
     let _ = events.send(Event::Depart { id, leave, bad }).await;
 }
 
-async fn draining_reply(event: Event, root: &Path, generation: &str) {
+async fn draining_reply(
+    event: Event,
+    root: &Path,
+    generation: &str,
+    stop_waiters: &mut Vec<UnixStream>,
+) {
     let Event::Request {
         mut stream,
         request,
@@ -2060,14 +2262,52 @@ async fn draining_reply(event: Event, root: &Path, generation: &str) {
     else {
         return;
     };
-    let reply = if request.addresses(root, generation) {
+    if !request.addresses(root, generation) {
+        let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await;
+        return;
+    }
+    if matches!(*request, Request::Stop { .. }) {
+        let _ = wire::write::<Reply>(
+            &mut stream,
+            Reply::Stopping {
+                generation: generation.into(),
+            },
+        )
+        .await;
+        stop_waiters.push(stream);
+        return;
+    }
+    let _ = wire::write::<Reply>(
+        &mut stream,
         Reply::Draining {
             generation: generation.into(),
-        }
-    } else {
-        Reply::error("session-protocol")
-    };
-    let _ = wire::write::<Reply>(&mut stream, reply).await;
+        },
+    )
+    .await;
+}
+
+/// Complete every waiting `Request::Stop` client (and any queued requests)
+/// once teardown has finished.
+async fn notify_stopped(
+    stop_waiters: &mut Vec<UnixStream>,
+    received: &mut mpsc::Receiver<Event>,
+    root: &Path,
+    generation: &str,
+    teardown_ok: bool,
+) {
+    while let Ok(event) = received.try_recv() {
+        draining_reply(event, root, generation, stop_waiters).await;
+    }
+    for mut waiter in stop_waiters.drain(..) {
+        let _ = wire::write::<Reply>(
+            &mut waiter,
+            Reply::Stopped {
+                generation: generation.into(),
+                teardown_ok,
+            },
+        )
+        .await;
+    }
 }
 
 pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
@@ -2218,38 +2458,177 @@ fn elsewhere(root: &Path) -> Vec<String> {
 
 async fn stop_target(
     root: PathBuf,
-    record: ownership::Record,
+    observed: ownership::Record,
     signals: &mut Signals,
     deadline: Instant,
 ) -> io::Result<bool> {
-    let cancel = Arc::new(AtomicBool::new(false));
-    let accepted = Arc::new(AtomicBool::new(false));
-    let (worker_cancel, worker_accepted) = (cancel.clone(), accepted.clone());
-    let mut worker = tokio::task::spawn_blocking(move || {
-        crate::core::process::with_cancellation(worker_cancel.clone(), || {
-            stop_observed(
-                &root,
-                &record,
-                deadline.into_std(),
-                &worker_cancel,
-                &worker_accepted,
-            )
-        })
-    });
+    let mut accepted = false;
     loop {
-        tokio::select! {
-            biased;
-            result = &mut worker => {
-                let result = result.map_err(|_| io::Error::other("project control worker failed"))?;
-                return result.map_err(|error| if accepted.load(Ordering::Acquire) { io::Error::new(error.kind(), format!("teardown-failed: {error}")) } else { error });
-            },
-            _ = signals.recv() => { cancel.store(true, Ordering::Release); let _ = worker.await; return Err(io::ErrorKind::Interrupted.into()); },
-            _ = tokio::time::sleep_until(deadline), if !accepted.load(Ordering::Acquire) => {
-                if accepted.load(Ordering::Acquire) { continue; }
-                cancel.store(true, Ordering::Release); let _ = worker.await; return Err(timed_out());
-            },
+        if let Some(lock) = ownership::try_name_lock(&observed.name)? {
+            return finish_stopped_orphan(&root, &observed, lock, signals, Some(deadline)).await;
         }
+        match ownership::record(&observed.name)? {
+            Some(current) if current.generation == observed.generation => {
+                if current.retiring {
+                    wait_name(&observed.name, signals, Some(deadline)).await?;
+                    continue;
+                }
+            }
+            None => {
+                wait_name(&observed.name, signals, Some(deadline)).await?;
+                remove_matching_locator(&root, &observed)?;
+                return Ok(false);
+            }
+            Some(_) => return Ok(false),
+        }
+        let generation = observed.generation.clone();
+        let connected = control_work(signals, Some(deadline), move || {
+            let socket =
+                sockets::Sockets::open(&generation)?.connect_control_until(deadline.into_std())?;
+            wire::peer(&socket)?;
+            socket.set_nonblocking(true)?;
+            Ok(socket)
+        })
+        .await;
+        match connected {
+            Ok(socket) => {
+                let mut stream = UnixStream::from_std(socket)?;
+                let send = tokio::select! {
+                    biased;
+                    _ = signals.recv() => return Err(io::ErrorKind::Interrupted.into()),
+                    _ = tokio::time::sleep_until(deadline) => return Err(timed_out()),
+                    sent = wire::write(&mut stream, Request::Stop {
+                        root: root.clone(),
+                        generation: observed.generation.clone(),
+                    }) => sent,
+                };
+                let exchange: io::Result<bool> = match send {
+                    Ok(()) => loop {
+                        let reply = if accepted {
+                            tokio::select! {
+                                biased;
+                                _ = signals.recv() => return Err(io::ErrorKind::Interrupted.into()),
+                                reply = wire::read::<Reply>(&mut stream, true) => reply,
+                            }
+                        } else {
+                            tokio::select! {
+                                biased;
+                                _ = signals.recv() => return Err(io::ErrorKind::Interrupted.into()),
+                                _ = tokio::time::sleep_until(deadline) => return Err(timed_out()),
+                                reply = wire::read::<Reply>(&mut stream, true) => reply,
+                            }
+                        };
+                        match reply {
+                            Ok(Reply::Stopping { generation })
+                                if generation == observed.generation && !accepted =>
+                            {
+                                accepted = true;
+                            }
+                            Ok(Reply::Stopped {
+                                generation,
+                                teardown_ok,
+                            }) if generation == observed.generation => {
+                                break if teardown_ok {
+                                    Ok(true)
+                                } else {
+                                    Err(io::Error::other("box teardown failed"))
+                                };
+                            }
+                            Ok(_) => {
+                                break Err(io::Error::other("invalid box teardown reply"));
+                            }
+                            Err(error) => break Err(error),
+                        }
+                    },
+                    Err(error) => Err(error),
+                };
+                match exchange {
+                    Ok(true) => break,
+                    Ok(false) => return Ok(false),
+                    Err(error)
+                        if !accepted
+                            && matches!(
+                                error.kind(),
+                                io::ErrorKind::ConnectionAborted
+                                    | io::ErrorKind::UnexpectedEof
+                                    | io::ErrorKind::ConnectionReset
+                                    | io::ErrorKind::BrokenPipe
+                            ) => {}
+                    Err(error) => {
+                        if accepted {
+                            return Err(io::Error::new(
+                                error.kind(),
+                                format!("teardown-failed: {error}"),
+                            ));
+                        }
+                        match ownership::record(&observed.name)? {
+                            None => {
+                                wait_name(&observed.name, signals, Some(deadline)).await?;
+                                remove_matching_locator(&root, &observed)?;
+                                return Ok(false);
+                            }
+                            Some(current) if current.generation != observed.generation => {
+                                return Ok(false);
+                            }
+                            Some(_) => return Err(error),
+                        }
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Err(error),
+            // Between publish() and bind_control(), or during teardown before
+            // retiring is visible, r-<gen>/ or c.sock can be transiently absent
+            // (wrapped by sockets.rs as ErrorKind::Other). Retry until deadline.
+            Err(_) => {}
+        }
+        wait_tick(signals, Some(deadline)).await?;
     }
+    wait_name(&observed.name, signals, None).await?;
+    let Some(lock) = ownership::try_name_lock(&observed.name)? else {
+        return Err(unavailable());
+    };
+    let _ = finish_stopped_orphan(&root, &observed, lock, signals, None).await?;
+    Ok(true)
+}
+
+async fn finish_stopped_orphan(
+    root: &Path,
+    observed: &ownership::Record,
+    lock: Flock<File>,
+    signals: &mut Signals,
+    deadline: Option<Instant>,
+) -> io::Result<bool> {
+    let root = root.to_path_buf();
+    let observed = observed.clone();
+    control_work(signals, deadline, move || {
+        let mut removed = false;
+        match ownership::record(&observed.name)? {
+            Some(record) if record.generation == observed.generation => {
+                removed = clean::remove_orphan(&record.name, Some(&record.generation), &lock)?;
+                if ownership::record(&observed.name)?.is_some() {
+                    return Err(unavailable());
+                }
+            }
+            _ => {}
+        }
+        remove_matching_locator(&root, &observed)?;
+        Ok(removed)
+    })
+    .await
+}
+
+fn remove_matching_locator(root: &Path, observed: &ownership::Record) -> io::Result<()> {
+    if let Some(locator) = read_locator(root)?
+        && locator.name == observed.name
+        && locator
+            .generation
+            .as_deref()
+            .is_none_or(|g| g == observed.generation)
+    {
+        locator.remove()?;
+    }
+    Ok(())
 }
 
 async fn control_work<T: Send + 'static>(
@@ -2321,73 +2700,6 @@ async fn wait_name(name: &str, signals: &mut Signals, deadline: Option<Instant>)
         wait_tick(signals, deadline).await?;
     }
     Ok(())
-}
-fn stop_observed(
-    root: &Path,
-    observed: &ownership::Record,
-    deadline: std::time::Instant,
-    cancel: &AtomicBool,
-    accepted: &AtomicBool,
-) -> io::Result<bool> {
-    let current = ownership::record(&observed.name)?;
-    if current
-        .as_ref()
-        .is_some_and(|r| r.generation != observed.generation)
-    {
-        return Ok(false);
-    }
-    let answered = if current.is_none() {
-        false
-    } else {
-        ownership::request_stop(
-            &observed.name,
-            Some(observed),
-            deadline,
-            Some((cancel, accepted)),
-        )?
-    };
-    let after = ownership::record(&observed.name)?;
-    if after
-        .as_ref()
-        .is_some_and(|r| r.generation != observed.generation)
-    {
-        return Ok(false);
-    }
-    let acknowledged = answered || after.is_none();
-    if acknowledged {
-        while ownership::name_alive(&observed.name)? {
-            if cancel.load(Ordering::Acquire) {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
-            if !accepted.load(Ordering::Acquire) && std::time::Instant::now() >= deadline {
-                return Err(timed_out());
-            }
-            nix::poll::poll(&mut [], 10u16)?;
-        }
-    }
-    let Some(lock) = ownership::try_name_lock(&observed.name)? else {
-        return Err(unavailable());
-    };
-    let mut removed = false;
-    match ownership::record(&observed.name)? {
-        Some(record) if record.generation == observed.generation => {
-            removed = clean::remove_orphan(&record.name, Some(&record.generation), &lock)?;
-            if ownership::record(&record.name)?.is_some() {
-                return Err(unavailable());
-            }
-        }
-        _ => {}
-    }
-    if let Some(locator) = read_locator(root)?
-        && locator.name == observed.name
-        && locator
-            .generation
-            .as_deref()
-            .is_none_or(|g| g == observed.generation)
-    {
-        locator.remove()?;
-    }
-    Ok(answered || removed)
 }
 
 /// The locator filters candidates; only the live owner can refuse crossing.

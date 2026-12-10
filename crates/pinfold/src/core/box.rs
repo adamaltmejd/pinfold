@@ -176,16 +176,38 @@ impl Box {
     /// before ready they remove what the start made and `up` returns
     /// [`UpError::Signal`]; after ready [`Box::hold`] watches them.
     pub async fn up(plan: &Plan, signals: &mut Signals) -> Result<Box, UpError> {
-        Self::up_disks(plan, &Values::read(plan), signals, false, None, None, None).await
+        Self::up_disks(
+            plan,
+            &Values::read(plan),
+            signals,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
     }
 
     /// Export and the Git crossing must never create a missing disk; export
     /// also never inspects one another box holds.
     pub(crate) async fn up_existing(plan: &Plan, signals: &mut Signals) -> Result<Box, UpError> {
-        Self::up_disks(plan, &Values::read(plan), signals, true, None, None, None).await
+        Self::up_disks(
+            plan,
+            &Values::read(plan),
+            signals,
+            true,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
     }
 
-    /// `values` are the ones the project client read and sent.
+    /// `values` are the ones the project client read and sent. `control`
+    /// receives the project's generation and prebound `c.sock` listener as
+    /// soon as the ownership claim is published.
     pub(crate) async fn up_project(
         plan: &Plan,
         values: &Values,
@@ -193,6 +215,7 @@ impl Box {
         image_id: &str,
         signals: &mut Signals,
         cancel: tokio::sync::watch::Receiver<bool>,
+        control: tokio::sync::oneshot::Sender<(String, crate::core::process::Listener)>,
     ) -> Result<Box, UpError> {
         Self::up_disks(
             plan,
@@ -202,10 +225,12 @@ impl Box {
             Some(profile),
             Some(image_id),
             Some(cancel),
+            Some(control),
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn up_disks(
         plan: &Plan,
         values: &Values,
@@ -214,6 +239,9 @@ impl Box {
         profile: Option<Profile>,
         expected_image: Option<&str>,
         mut cancel_start: Option<tokio::sync::watch::Receiver<bool>>,
+        control_ready: Option<
+            tokio::sync::oneshot::Sender<(String, crate::core::process::Listener)>,
+        >,
     ) -> Result<Box, UpError> {
         // The spec rules are the first refusal, before anything is created
         // or resolved. Only `box up` reads `op` itself: the project client
@@ -262,7 +290,19 @@ impl Box {
         // Project inputs were checked before bootstrap. Publish control before
         // helpers can wait, but never replace an existing name's evidence.
         let mut early_claim = if expected_image.is_some() {
-            Some(take_claim(&plan, &state_dir, true, signals, &mut cancel_start).await?)
+            let (claim, listener) = take_claim(
+                &plan,
+                &state_dir,
+                true,
+                control_ready.is_some(),
+                signals,
+                &mut cancel_start,
+            )
+            .await?;
+            if let (Some(tx), Some(listener)) = (control_ready, listener) {
+                let _ = tx.send((claim.generation().to_string(), listener));
+            }
+            Some(claim)
         } else {
             None
         };
@@ -346,7 +386,11 @@ impl Box {
             .transpose()?;
         let mut claim = match early_claim {
             Some(claim) => claim,
-            None => take_claim(&plan, &state_dir, false, signals, &mut cancel_start).await?,
+            None => {
+                take_claim(&plan, &state_dir, false, false, signals, &mut cancel_start)
+                    .await?
+                    .0
+            }
         };
         let run_id = claim.generation().to_string();
         plan.labels
@@ -653,12 +697,8 @@ pub fn down(name: &str) -> io::Result<()> {
     // The owner answers only after teardown, which includes the guest's
     // unmount under its own deadline.
     let wait = ownership::STOP_TIMEOUT + runtime::vsock::UNMOUNT_TIMEOUT;
-    let stopped = ownership::request_stop(
-        name,
-        observed.as_ref(),
-        std::time::Instant::now() + wait,
-        None,
-    );
+    let stopped =
+        ownership::request_stop(name, observed.as_ref(), std::time::Instant::now() + wait);
     if matches!(stopped, Ok(true)) {
         return Ok(());
     }
@@ -1277,9 +1317,10 @@ async fn take_claim(
     plan: &Plan,
     state_dir: &Path,
     fresh: bool,
+    bind_control: bool,
     signals: &mut Signals,
     cancel_start: &mut Option<tokio::sync::watch::Receiver<bool>>,
-) -> Result<ownership::Claim, UpError> {
+) -> Result<(ownership::Claim, Option<crate::core::process::Listener>), UpError> {
     let mut claim = tokio::select! {
         biased;
         _ = signals.recv() => return Err(UpError::Signal),
@@ -1304,7 +1345,16 @@ async fn take_claim(
     claim
         .prepare(state_dir, fresh, Vec::new())
         .map_err(|error| ownership_error(plan, error))?;
-    Ok(claim)
+    let listener = if bind_control {
+        Some(
+            claim
+                .bind_control()
+                .map_err(|error| ownership_error(plan, error))?,
+        )
+    } else {
+        None
+    };
+    Ok((claim, listener))
 }
 
 async fn startup_work<T: Send + 'static>(

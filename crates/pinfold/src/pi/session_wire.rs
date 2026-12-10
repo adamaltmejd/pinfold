@@ -53,6 +53,10 @@ pub(crate) enum Request {
         roots: Roots,
         share_only: bool,
     },
+    Stop {
+        root: PathBuf,
+        generation: String,
+    },
     Leave {},
 }
 
@@ -71,7 +75,10 @@ impl Request {
             }
             | Self::Borrow {
                 root, generation, ..
-            } => root == target_root && generation == target_generation,
+            }
+            | Self::Stop { root, generation } => {
+                root == target_root && generation == target_generation
+            }
             _ => false,
         }
     }
@@ -96,6 +103,13 @@ pub(crate) enum Reply {
     Left {},
     Draining {
         generation: String,
+    },
+    Stopping {
+        generation: String,
+    },
+    Stopped {
+        generation: String,
+        teardown_ok: bool,
     },
     Ended {
         generation: String,
