@@ -139,8 +139,10 @@ in `cli.rs`.
 Merge the lists, dedup findings on the same mechanism, keep the ranking.
 Then sort each into one of three piles.
 
-- **Land it.** It fits the admission rule: one module, no test assertion
-  changes, and it names what it removes. Group by module.
+- **Land it.** One module, no test assertion changes, and it names what
+  it removes (a concept, a path, a special case, or a duplicate), or a
+  one-module measured speedup with its numbers in `docs/archive/`. Group
+  by module.
 - **Adam's.** Every `spec:` finding, and anything an agent mistagged that
   touches a control, removes a feature, or deletes a guarantee row. These
   are spec changes. Put them in one list with the spec line each would
@@ -163,9 +165,11 @@ cargo test -p e2e --locked
 
 The Mac suite runs here; CI runs the Linux suite on the push.
 
-Write a ticket instead when the change redesigns a module's internals
-rather than deleting from them, or needs more than one sitting. Name the
-module, the behavior at issue, and what the rework should remove.
+Write a ticket instead when the change spans modules, is a multi-module
+measured speedup, redesigns a module's internals rather than deleting
+from them, or needs more than one sitting. Name the module(s), the
+behavior at issue, and what the rework should remove, decouple or speed
+up.
 
 ## 5. Report, and at a release
 
