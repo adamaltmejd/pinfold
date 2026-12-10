@@ -5,7 +5,7 @@ description: Hand a coding task to a pi agent sandboxed by pinfold, follow up on
 
 # Delegate to a pinfold box
 
-`pinfold -- pi` runs pi in a sandbox (a box) for the project in the current
+`pinfold -- pi` runs pi in a box for the project in the current
 directory. The box has no host access beyond its own repository of the
 checkout's branches and the project's configured routes, and egress only through
 pinfold's allowlist. Work comes back only as git branches you fetch and

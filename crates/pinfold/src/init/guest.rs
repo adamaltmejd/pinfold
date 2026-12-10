@@ -460,7 +460,7 @@ fn exec(connection: UnixStream, payload: &[u8], vars: Vec<(OsString, OsString)>)
 
     // The child is a copy of the service, which holds the exec listener,
     // until its first execve; it stays non-dumpable until then (#158). The
-    // init disk holding `/pinfold` is detached, but its magic link execs.
+    // initramfs holding `/init` is detached, but its magic link execs.
     let mut command = Command::new("/proc/self/exe");
     command.args(["init", "exec"]);
     // `init exec` restores the environment from these transport names, so

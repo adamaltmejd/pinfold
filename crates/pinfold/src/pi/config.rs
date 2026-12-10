@@ -32,15 +32,10 @@ pub enum ProjectMount {
 }
 
 impl ProjectMount {
-    pub(crate) fn default_kind() -> Self {
-        Self::Share
-    }
-
     /// A new project file: from first-run setup, the chosen profile, then
     /// this mount, as active lines, then each other key a project file
     /// accepts as a commented example.
     fn template(self, profile: Option<&str>) -> String {
-        let kinds = "\"share\" lets the box edit this folder directly; \"disk\" gives it its own isolated disk";
         let profile_help = "# Profile to use (default, base, or a saved profile):\n";
         // Profile::load accepts only ASCII names safe in a TOML string.
         let (chosen, example) = match profile {
@@ -55,8 +50,9 @@ impl ProjectMount {
         };
         format!(
             "{chosen}mounts = [{{ host = \".\", kind = \"{}\" }}]
-# kind: {kinds}.
-# Host folders (absolute or ~/, real paths with no links) the box can only read follow the project entry: {{ host = \"~/notes\", guest = \"/notes\" }}{folder_share}
+# kind: \"share\" lets the box edit this folder directly; \"disk\" gives it its own isolated disk.
+# Host folders (absolute or ~/, real paths with no links) the box can only read follow the project entry: {{ host = \"~/notes\", guest = \"/notes\" }}
+# A folder with kind = \"share\" is one the box can also write.
 
 # Optional settings: uncomment a line to set it.
 {example}# Local image to run instead of the profile's (not with a Containerfile beside this file):
@@ -92,8 +88,7 @@ impl ProjectMount {
             match self {
                 Self::Disk => "disk",
                 Self::Share => "share",
-            },
-            folder_share = "\n# A folder with kind = \"share\" is one the box can also write."
+            }
         )
     }
 
@@ -153,7 +148,7 @@ pub(crate) fn setup_summary(
 }
 
 /// The project's configuration file, written when it is missing: by
-/// `pinfold config edit` with the platform's default mount, or by first-run
+/// `pinfold config edit` with a shared project mount, or by first-run
 /// setup with the chosen profile and mount. The project is checked first,
 /// with the profile a run would select, so nothing is created inside it.
 pub fn create(root: &Path, setup: Option<(&str, ProjectMount)>) -> io::Result<(PathBuf, bool)> {
@@ -180,7 +175,7 @@ pub fn create(root: &Path, setup: Option<(&str, ProjectMount)>) -> io::Result<(P
     // bidirectionally.
     let bidirectional = match setup {
         Some((_, mount)) => mount == ProjectMount::Share,
-        None => !existing_file && ProjectMount::default_kind() == ProjectMount::Share,
+        None => !existing_file,
     };
     check_paths_outside(root, root, profile.as_ref(), bidirectional)?;
     if read_optional(&path)?.is_some() {
@@ -192,7 +187,7 @@ pub fn create(root: &Path, setup: Option<(&str, ProjectMount)>) -> io::Result<(P
     // planted staging symlink.
     let staging = dir.join(format!(".pinfold.toml.tmp-{}", crate::core::random_hex()?));
     let contents = setup
-        .map_or(ProjectMount::default_kind(), |(_, mount)| mount)
+        .map_or(ProjectMount::Share, |(_, mount)| mount)
         .template(selected);
     fs::OpenOptions::new()
         .write(true)
@@ -340,7 +335,7 @@ impl Config {
             root,
             project_dir(root)?,
             Layer::default(),
-            ProjectMount::default_kind(),
+            ProjectMount::Share,
         )
     }
 

@@ -385,14 +385,12 @@ fn socket_identity(parent: &File, leaf: &OsStr) -> io::Result<(u64, u64)> {
     if metadata.st_mode & libc::S_IFMT != libc::S_IFSOCK {
         return Err(failure("unsafe socket"));
     }
-    #[allow(clippy::unnecessary_cast)]
-    Ok((metadata.st_dev as u64, metadata.st_ino as u64))
+    Ok((metadata.st_dev as u64, metadata.st_ino))
 }
 
 fn check_identity(parent: &File, leaf: &OsStr, expected: &File) -> io::Result<()> {
     let metadata = stat_at(parent, &name(leaf)?).map_err(failure)?;
     let expected = expected.metadata().map_err(failure)?;
-    #[allow(clippy::unnecessary_cast)]
     let device = metadata.st_dev as u64;
     if metadata.st_mode & libc::S_IFMT != libc::S_IFDIR
         || device != expected.dev()
@@ -693,7 +691,7 @@ fn socket_at_until(
     let stage = i32::from_ne_bytes(report[..4].try_into().unwrap());
     let error = i32::from_ne_bytes(report[4..].try_into().unwrap());
     if connect && error == libc::EINPROGRESS {
-        wait_connected(socket.as_fd(), helper_deadline, None)?;
+        wait_connected(socket.as_fd(), helper_deadline)?;
     } else if error != 0 {
         let operation = if stage == 1 {
             "enter socket directory"
@@ -713,16 +711,12 @@ fn socket_at_until(
     Ok(socket)
 }
 
-fn wait_connected(
-    socket: BorrowedFd<'_>,
-    deadline: Instant,
-    cancel: Option<&AtomicBool>,
-) -> io::Result<()> {
+fn wait_connected(socket: BorrowedFd<'_>, deadline: Instant) -> io::Result<()> {
     crate::core::pipe::wait_ready(
         Some(socket),
         nix::poll::PollFlags::POLLOUT,
         deadline,
-        cancel,
+        None,
         "connect socket",
     )?;
     match nix::sys::socket::getsockopt(&socket, nix::sys::socket::sockopt::SocketError)? {

@@ -1,8 +1,7 @@
 //! Host directories.
 //!
 //! The XDG variables win when they name an absolute path; otherwise the
-//! literal XDG-style paths under the user's home are used on both macOS and
-//! Linux.
+//! literal XDG-style paths under the user's home are used.
 
 use std::ffi::OsStr;
 use std::fs;

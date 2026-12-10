@@ -233,19 +233,6 @@ fn log_refused(refused: &Mutex<Vec<u64>>, log: &AuditLog) {
     }
 }
 
-impl Incoming {
-    /// The next connection, or `None` after 100 ms without one.
-    fn next(&self) -> io::Result<Option<UnixStream>> {
-        match self.0.recv_timeout(Duration::from_millis(100)) {
-            Ok(client) => Ok(Some(client)),
-            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Err(io::Error::other("the proxy's connection source closed"))
-            }
-        }
-    }
-}
-
 /// Serve a box's connections and create its log. All request workers,
 /// including a synchronous token refresh, are joined by `Server::stop`.
 /// `issued` is the leaf routed hosts are served with.
@@ -276,7 +263,6 @@ pub fn start_build(listener: Incoming) -> io::Result<Server> {
 
 fn serve_with(listener: Incoming, rules: Rules, file: Option<File>) -> io::Result<Server> {
     let rules = Arc::new(rules);
-    let refused = listener.1.clone();
     let (failure, failed) = oneshot::channel();
     let log = Arc::new(AuditLog {
         has_log: file.is_some(),
@@ -287,8 +273,8 @@ fn serve_with(listener: Incoming, rules: Rules, file: Option<File>) -> io::Resul
     });
     let control = Arc::new(Control::default());
     let worker_control = control.clone();
-    let worker = thread::Builder::new()
-        .spawn(move || serve(listener, refused, rules, log, worker_control))?;
+    let worker =
+        thread::Builder::new().spawn(move || serve(listener, rules, log, worker_control))?;
     Ok(Server {
         failure: failed,
         control,
@@ -495,11 +481,11 @@ fn tls_config() -> Arc<ClientConfig> {
 
 fn serve(
     listener: Incoming,
-    refused: Refusals,
     rules: Arc<Rules>,
     log: Arc<AuditLog>,
     control: Arc<Control>,
 ) -> io::Result<()> {
+    let Incoming(receiver, refused) = listener;
     let mut workers: Vec<thread::JoinHandle<()>> = Vec::new();
     let accepted: io::Result<()> = (|| {
         while !control.cancelled.load(Ordering::Acquire) && !log.failed() {
@@ -509,8 +495,12 @@ fn serve(
                     .map_err(|_| io::Error::other("proxy request worker panicked"))?;
             }
             log_refused(&refused, &log);
-            let Some(mut client) = listener.next()? else {
-                continue;
+            let mut client = match receiver.recv_timeout(Duration::from_millis(100)) {
+                Ok(client) => client,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::other("the proxy's connection source closed"));
+                }
             };
             // Darwin may inherit the listener's nonblocking flag. A failure
             // here, such as fd exhaustion, drops this connection only.
@@ -563,7 +553,7 @@ fn serve(
         log.fail();
     }
     log_refused(&refused, &log);
-    drop(listener);
+    drop(receiver);
     control.stop();
     let mut joined = Ok(());
     for worker in workers {
@@ -589,7 +579,10 @@ fn handle(mut socket: UnixStream, rules: &Rules, log: &AuditLog, connection: &Co
         return;
     };
     if method == "CONNECT" {
-        let leftover = client.into_buffer();
+        let Client::Plain(reader) = client else {
+            unreachable!("CONNECT is parsed on a plain client");
+        };
+        let leftover = reader.buffer().to_vec();
         return connect(&mut socket, &leftover, rules, log, &target, connection);
     }
     match parse_plain(&method, version, &target, &headers) {
@@ -1792,13 +1785,11 @@ fn dial_one(address: SocketAddr, deadline: Instant, connection: &Connection) -> 
     };
     let creation = crate::core::process::fork_guard();
     let server = TcpStream::from(socket(domain, SockType::Stream, SockFlag::empty(), None).ok()?);
-    {
-        use nix::fcntl::{FcntlArg, FdFlag, fcntl};
-        // Process creation is excluded until CLOEXEC is set.
-        fcntl(&server, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).ok()?;
-        drop(creation);
-        server.set_nonblocking(true).ok()?;
-    }
+    use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+    // Process creation is excluded until CLOEXEC is set.
+    fcntl(&server, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).ok()?;
+    drop(creation);
+    server.set_nonblocking(true).ok()?;
     connection.set_server(&server).ok()?;
     let pending = match connect(server.as_raw_fd(), &SockaddrStorage::from(address)) {
         Ok(()) => false,
@@ -1861,8 +1852,6 @@ fn copy_direction(reader: impl AsFd, writer: impl AsFd, activity: &Mutex<Instant
         let Some(remaining) = IDLE_TIMEOUT.checked_sub(elapsed) else {
             return CopyEnd::Idle;
         };
-        // Long socket receive timeouts can be rounded up by Linux's timer
-        // wheel. Poll waits on the shared deadline without that rounding.
         let timeout = PollTimeout::try_from(remaining.max(Duration::from_millis(1)))
             .expect("five-minute timeout fits poll");
         match poll(&mut ready, timeout) {
@@ -2070,13 +2059,6 @@ impl<'a> Client<'a> {
 
     fn tls(stream: StreamOwned<ServerConnection, BoxSide<'a>>) -> Self {
         Self::Tls(Box::new(BufReader::new(stream)))
-    }
-
-    fn into_buffer(self) -> Vec<u8> {
-        match self {
-            Client::Plain(reader) => reader.buffer().to_vec(),
-            Client::Tls(reader) => reader.buffer().to_vec(),
-        }
     }
 
     fn socket(&self) -> &UnixStream {

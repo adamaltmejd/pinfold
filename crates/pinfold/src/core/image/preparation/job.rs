@@ -6,7 +6,6 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,7 +23,7 @@ use super::vz;
 use crate::core::image::BuildRequest;
 use crate::core::ownership::{self, Claim};
 use crate::core::pipe::check_cancel;
-use crate::core::runtime::{self, Proxy, boot};
+use crate::core::runtime::boot;
 use crate::core::{clean, pipe, proxy, sha256_hex};
 use crate::formatting::terminal_text;
 use crate::init::OCI_BYTES;
@@ -296,7 +295,7 @@ async fn run_transaction(
     state: PathBuf,
     cancel: Arc<AtomicBool>,
     claim: &mut Claim,
-    proxy: &mut Option<(proxy::Server, Proxy)>,
+    proxy: &mut Option<(proxy::Server, proxy::Handoff)>,
 ) -> io::Result<Option<String>> {
     let preparing = {
         let state = state.clone();
@@ -309,7 +308,7 @@ async fn run_transaction(
     let prepared = watch_worker(preparing, &cancel, claim).await?;
     let (request, prepared) = prepared;
     check_cancel(&cancel)?;
-    let (incoming, port) = runtime::proxy(claim.sockets())?;
+    let (incoming, port) = proxy::handoff();
     let server = proxy::start_build(incoming)?;
     let port = &proxy.insert((server, port)).1;
     let built = run_job(
@@ -341,14 +340,16 @@ async fn run_transaction(
             include_bytes!("../../../../builder.toml").as_slice(),
             include_bytes!("../../../../vmm.toml").as_slice(),
             include_bytes!("job.rs").as_slice(),
+            include_bytes!("vz.rs").as_slice(),
+            include_bytes!("../../runtime/vz/formatter.rs").as_slice(),
+            include_bytes!("../../disk.rs").as_slice(),
             include_bytes!("../../../../src/init/builder.rs").as_slice(),
             include_bytes!("../../../../src/init/bootstrap.rs").as_slice(),
+            include_bytes!("../../../../src/init/formatter.rs").as_slice(),
+            include_bytes!("../../../../src/init/pid1.rs").as_slice(),
             include_bytes!("../../../../src/init/sys.rs").as_slice(),
             include_bytes!("../../../../src/init/wire.rs").as_slice(),
         ]
-        .into_iter()
-        .chain(vz::SOURCES.iter().copied())
-        .collect::<Vec<_>>()
         .concat(),
     );
     let converting = {
@@ -781,7 +782,7 @@ async fn run_job(
     output_path: &Path,
     cancel: &Arc<AtomicBool>,
     claim: &mut Claim,
-    port: &Proxy,
+    port: &proxy::Handoff,
 ) -> io::Result<Received> {
     check_cancel(cancel)?;
     catalog::directory(state)?;
@@ -838,12 +839,17 @@ async fn run_job(
         let cache = prepared.cache;
         let boot = prepared.boot.clone();
         let reader = tokio::task::spawn_blocking(move || {
-            let mut reader = JobReader { stream, deadline, cancel: cancellation };
+            let mut reader = pipe::Bounded {
+                stream,
+                deadline: Some(deadline),
+                cancel: Some(&cancellation),
+                operation: "image-job",
+            };
             // The phase with egress also reads the selected bases.
             let guests = &["/work", "/input", "/selected"][..2 + usize::from(phase.egress())];
             let attachments: Vec<_> = guests
                 .iter()
-                .zip(vz::ATTACHMENTS)
+                .zip(["vdb", "vdc", "vdd"])
                 .map(|(&guest, device)| boot::Attachment {
                     device: device.into(),
                     virtiofs: false,
@@ -855,7 +861,7 @@ async fn run_job(
                 .collect();
             let request = boot::BootFrame {
                 relay: phase.egress(),
-                root: vz::ROOT,
+                root: "vda",
                 attachments: &attachments,
                 ..Default::default()
             };
@@ -882,10 +888,10 @@ async fn run_job(
                     lookup_open = false;
                     let resolutions = catalog::discovery(&payload)?;
                     let mut inputs = inputs.lock().map_err(|_| io::Error::other("builder inputs poisoned"))?;
-                    select_bases(&mut inputs, &selected, input_bytes, resolutions, &expected, cache, &reader.cancel)?;
-                    boot.input_disk(&selected, &staging, &reader.cancel)?;
+                    select_bases(&mut inputs, &selected, input_bytes, resolutions, &expected, cache, &cancellation)?;
+                    boot.input_disk(&selected, &staging, &cancellation)?;
                     populate(handoff.take().ok_or_else(|| io::Error::other("image-output: missing input slot"))?,
-                        &staging, &selected_disk, deadline, &reader.cancel)?;
+                        &staging, &selected_disk, deadline, &cancellation)?;
                     write_frame(&mut reader, b'G', &[])?;
                 },
                 READY if payload.is_empty() && !lookup_open => break,
@@ -1006,51 +1012,6 @@ async fn watch_publication(
     match worker.await.map_err(io::Error::other)? {
         Ok(committed) => Ok(committed),
         Err(_) => Err(stopped),
-    }
-}
-
-struct JobReader {
-    stream: UnixStream,
-    deadline: Instant,
-    cancel: Arc<AtomicBool>,
-}
-impl JobReader {
-    fn error(error: io::Error) -> io::Error {
-        // read_exact and write_all retry Interrupted. Cancellation ends this
-        // stream; ordinary syscall interruptions are handled inside pipe.
-        if error.kind() == io::ErrorKind::Interrupted {
-            io::Error::new(io::ErrorKind::ConnectionAborted, error)
-        } else {
-            error
-        }
-    }
-}
-impl Read for JobReader {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        pipe::read(
-            &mut self.stream,
-            buffer,
-            self.deadline,
-            Some(&self.cancel),
-            "image-output",
-        )
-        .map_err(Self::error)
-    }
-}
-impl Write for JobReader {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        pipe::write_all(
-            &mut self.stream,
-            buffer,
-            self.deadline,
-            Some(&self.cancel),
-            "image-input",
-        )
-        .map_err(Self::error)?;
-        Ok(buffer.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 

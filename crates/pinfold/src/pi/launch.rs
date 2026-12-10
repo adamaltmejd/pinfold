@@ -394,8 +394,8 @@ pub(crate) fn home_plan(config: &Config, id: &str, image: &str) -> io::Result<Pl
 
 /// At a box start, refuse a folder destination at, inside or containing
 /// another's. The box layer refuses only equal destinations; a folder
-/// nested in the project or home would add a mount point there, on macOS
-/// in the host's project folder. Guests are canonical (configuration).
+/// nested in the project or home would add a mount point there, in a
+/// shared project folder on the host. Guests are canonical (configuration).
 pub(crate) fn check_folder_guests(config: &Config, root: &Path) -> io::Result<()> {
     let mut taken = vec![
         match config.mount {

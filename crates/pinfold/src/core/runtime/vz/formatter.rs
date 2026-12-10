@@ -17,10 +17,17 @@ use std::time::{Duration, Instant};
 use nix::fcntl::FlockArg;
 
 use super::{Config, Event, Vm};
-use crate::core::runtime::{MKFS_BASE, TMP_BYTES, TMP_MKFS_OPTIONS};
 use crate::core::{artifacts, disk, ownership, pipe};
 use crate::init::exec_wire::{FAILED, FrameReader, write_frame};
 use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY, wire};
+
+/// The `/tmp` scratch image's size (Always applied).
+const TMP_BYTES: u64 = 64 << 30;
+/// The options every host-made ext4 image starts with.
+const MKFS_BASE: [&str; 4] = ["-q", "-F", "-m", "0"];
+/// `mkfs.ext4`'s options for a `/tmp` image. No journal: the contents go
+/// with the box, and one would allocate on every start.
+const TMP_MKFS_OPTIONS: [&str; 2] = ["-O", "^has_journal"];
 
 const COMMAND_LINE: &str = "console=hvc0 reboot=k panic=1 -- init format";
 const MEMORY_MIB: u64 = 256;
@@ -38,12 +45,11 @@ pub(crate) struct Artifacts<'a> {
     pub initramfs: &'a Path,
 }
 
-/// Create and format a sparse 0600 ext4 image, verifying artifacts first.
+/// Create and format an empty sparse 0600 ext4 image, verifying artifacts first.
 pub(crate) fn new_image(
     path: &Path,
     bytes: u64,
     options: &[impl AsRef<str>],
-    input: Option<&Path>,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<()> {
     let kernel = artifacts::kernel(cancel)?;
@@ -53,7 +59,7 @@ pub(crate) fn new_image(
         path,
         bytes,
         options,
-        input,
+        None,
         &Artifacts {
             kernel: &kernel,
             root: &root,
@@ -196,7 +202,7 @@ pub(crate) fn tmp_image(image: &Path, cancel: Option<&AtomicBool>) -> io::Result
     if template.is_file() {
         return clone(&template, image);
     }
-    new_image(image, TMP_BYTES, &TMP_MKFS_OPTIONS, None, cancel)?;
+    new_image(image, TMP_BYTES, &TMP_MKFS_OPTIONS, cancel)?;
     fs::File::open(image)?.sync_all()?;
     fs::create_dir_all(template.parent().expect("the template has a directory"))?;
     let staging = template.with_extension(format!("ext4.{}", std::process::id()));

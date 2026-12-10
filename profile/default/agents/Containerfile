@@ -25,7 +25,6 @@ RUN set -eu; \
     : "$PINFOLD_AGENT_RESOLVE"; \
     case "${TARGETARCH}" in \
         arm64) arch=arm64; target=aarch64-unknown-linux-musl ;; \
-        amd64) arch=x64; target=x86_64-unknown-linux-musl ;; \
         *) echo "unsupported architecture ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     github_latest() { \
@@ -59,7 +58,6 @@ COPY --from=agent-resolve /resolved.json /resolved.json
 RUN set -eu; \
     case "${TARGETARCH}" in \
         arm64) target=aarch64-unknown-linux-musl ;; \
-        amd64) target=x86_64-unknown-linux-musl ;; \
         *) echo "unsupported architecture ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     mkdir -p /opt/pinfold/agents; \

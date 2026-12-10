@@ -118,24 +118,24 @@ pub(crate) fn prepare(plan: &mut Plan, profile: Option<&Profile>) -> io::Result<
         return Ok(());
     }
     let paths = protected_paths(profile, [])?;
-    for mount in plan.mounts.iter_mut() {
+    for mount in plan
+        .mounts
+        .iter_mut()
+        .filter(|mount| mount.kind == MountKind::Share)
+    {
         mount.guest = guest_path(&mount.guest);
-        if mount.kind == MountKind::Share {
-            // A trailing `/` would make the lstat below follow a final symlink.
-            mount.host = mount.host.components().collect();
-            if mount.guest.file_name() == Some(std::ffi::OsStr::new("*")) {
-                return Err(invalid(
-                    "share destination would be a Git safe.directory pattern",
-                ));
-            }
-            if !fs::symlink_metadata(&mount.host)?.is_dir() {
-                return Err(invalid("share source must be a plain directory"));
-            }
-            mount.host = fs::canonicalize(&mount.host)?;
-            check_paths_outside(&mount.host, paths.iter().cloned(), true)?;
-        } else {
-            mount.host = dirs::resolve_host_path(&mount.host)?;
+        // A trailing `/` would make the lstat below follow a final symlink.
+        mount.host = mount.host.components().collect();
+        if mount.guest.file_name() == Some(std::ffi::OsStr::new("*")) {
+            return Err(invalid(
+                "share destination would be a Git safe.directory pattern",
+            ));
         }
+        if !fs::symlink_metadata(&mount.host)?.is_dir() {
+            return Err(invalid("share source must be a plain directory"));
+        }
+        mount.host = fs::canonicalize(&mount.host)?;
+        check_paths_outside(&mount.host, paths.iter().cloned(), true)?;
     }
     Ok(())
 }

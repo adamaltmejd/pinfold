@@ -357,21 +357,6 @@ struct Index {
     artifact_type: Option<String>,
 }
 
-fn index_shape(index: &Index, manifests: usize) -> io::Result<()> {
-    if index.schema_version != 2
-        || index.media_type.as_deref() != Some(INDEX)
-        || index.manifests.len() != manifests
-        || index.subject.is_some()
-        || index.artifact_type.is_some()
-    {
-        return Err(invalid(format!(
-            "image-output: invalid OCI index; expected {manifests} descriptors, received {}",
-            index.manifests.len()
-        )));
-    }
-    Ok(())
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Manifest {
@@ -412,11 +397,7 @@ fn native(platform: &Platform) -> bool {
     platform.os == "linux"
         && platform.architecture == ARCHITECTURE
         // `v8` is arm64's baseline, the same platform spelled out.
-        && match platform.variant.as_deref() {
-            None | Some("") => true,
-            Some("v8") => ARCHITECTURE == "arm64",
-            Some(_) => false,
-        }
+        && matches!(platform.variant.as_deref(), None | Some("" | "v8"))
 }
 
 fn descriptor(
@@ -473,7 +454,17 @@ fn validate(
     let index_bytes = fs::read(directory.join("index.json"))?;
     let mut json_bytes = index_bytes.len() as u64;
     let index: Index = serde_json::from_slice(&index_bytes).map_err(invalid_json)?;
-    index_shape(&index, 1)?;
+    if index.schema_version != 2
+        || index.media_type.as_deref() != Some(INDEX)
+        || index.manifests.len() != 1
+        || index.subject.is_some()
+        || index.artifact_type.is_some()
+    {
+        return Err(invalid(format!(
+            "image-output: invalid OCI index; expected 1 descriptors, received {}",
+            index.manifests.len()
+        )));
+    }
     let mut referenced = BTreeSet::new();
     let runnable = &index.manifests[0];
     // Single-platform OCI export may omit descriptor.platform. The config
@@ -929,13 +920,14 @@ pub fn publish(
     let layout = target.join("oci");
     let mut layout_verified = false;
     if layout.exists() {
-        let existing = verify_layout(&layout, &image.labels, Some(cancel))?;
-        if existing.id != verified.id
-            || existing.labels != image.labels
-            || existing.env != image.env
-        {
-            return Err(invalid("image-store: existing OCI identity mismatch"));
-        }
+        verify_stored_layout(
+            &layout,
+            &verified.id,
+            &image.labels,
+            &image.env,
+            cancel,
+            "image-store: existing OCI identity mismatch",
+        )?;
         layout_verified = true;
     }
     let root = root_path(&verified.id, &image)?;
@@ -987,13 +979,14 @@ pub fn publish(
             File::open(&target)?.sync_all()?;
         } else {
             if !layout_verified {
-                let existing = verify_layout(&layout, &image.labels, Some(cancel))?;
-                if existing.id != verified.id
-                    || existing.labels != image.labels
-                    || existing.env != image.env
-                {
-                    return Err(invalid("image-store: existing OCI identity mismatch"));
-                }
+                verify_stored_layout(
+                    &layout,
+                    &verified.id,
+                    &image.labels,
+                    &image.env,
+                    cancel,
+                    "image-store: existing OCI identity mismatch",
+                )?;
             }
             if verified.directory != layout {
                 fs::remove_dir_all(&verified.directory)?;
@@ -1113,13 +1106,32 @@ pub fn lease_bases(
     let mut bases = Vec::with_capacity(leased.len());
     for (id, layout, labels, env, guard) in leased {
         check_cancel(cancel)?;
-        let verified = verify_layout(&layout, &labels, Some(cancel))?;
-        if verified.id != id || verified.labels != labels || verified.env != env {
-            return Err(invalid("image-store: local base OCI identity mismatch"));
-        }
+        verify_stored_layout(
+            &layout,
+            &id,
+            &labels,
+            &env,
+            cancel,
+            "image-store: local base OCI identity mismatch",
+        )?;
         bases.push((id, layout, guard));
     }
     Ok(bases)
+}
+
+fn verify_stored_layout(
+    layout: &Path,
+    id: &str,
+    labels: &BTreeMap<String, String>,
+    env: &[(String, String)],
+    cancel: &AtomicBool,
+    mismatch: &str,
+) -> io::Result<()> {
+    let existing = verify_layout(layout, labels, Some(cancel))?;
+    if existing.id != id || existing.labels != *labels || existing.env != env {
+        return Err(invalid(mismatch));
+    }
+    Ok(())
 }
 
 /// Remove a reference; a last reference is retained while a box or build owns

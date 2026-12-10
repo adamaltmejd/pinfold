@@ -28,8 +28,8 @@ const HOST_CID: u32 = libc::VMADDR_CID_HOST;
 const PIDS_MAX: u32 = 2048;
 pub(super) const WORK: &str = "/sys/fs/cgroup/work";
 
-/// Where PID 1 builds the box's tree before `pivot_root`. The init disk
-/// is the kernel's root and holds `/pinfold`, `/dev` and `/mnt`.
+/// Where PID 1 builds the box's tree before `pivot_root`. The initramfs
+/// holds `/init`, `/dev` and `/mnt`.
 const STAGE: &str = "/mnt";
 const NEW_ROOT: &str = "/mnt/root";
 
@@ -175,11 +175,6 @@ pub(super) fn prepare(
                 MsFlags::MS_NODEV,
                 Some("noinit_itable"),
             )?;
-            // The macOS formatter's template has none; Linux's mkfs leaves one.
-            match fs::remove_dir(tmp.join("lost+found")) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&tmp, fs::Permissions::from_mode(0o1777))?;
         }
@@ -271,7 +266,7 @@ pub(super) fn prepare(
     .map_err(|error| io::Error::other(format!("make the root read-only: {error}")))?;
 
     loopback_up()?;
-    // Detach the init disk and the staging tree: the box sees only its own.
+    // Detach the initramfs and the staging tree: the box sees only its own.
     nix::unistd::chdir(root)?;
     nix::unistd::pivot_root(".", ".")?;
     nix::mount::umount2(".", MntFlags::MNT_DETACH)?;

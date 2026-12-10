@@ -7,7 +7,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use super::vsock::{self, Dial};
+use super::vsock;
+use super::vz::Connector;
 use crate::core::disk::{self, Directory, Fill, Seeding};
 use crate::core::pipe::Bounded;
 use crate::core::plan::{Env, MountKind, Plan, Values};
@@ -152,7 +153,7 @@ impl Boot {
     pub(crate) fn run(
         self,
         stream: UnixStream,
-        guest: &impl Dial,
+        guest: &Connector,
         cancel: &AtomicBool,
     ) -> io::Result<()> {
         stream.set_nonblocking(true)?;

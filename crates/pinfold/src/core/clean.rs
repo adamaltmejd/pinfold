@@ -95,7 +95,7 @@ pub struct Boxes {
     pub live_projects: BTreeSet<String>,
     /// Pinfold boxes the runtime reports running, with their memory limit,
     /// for doctor.
-    pub running: Vec<(String, Option<u64>)>,
+    pub running: Vec<(String, u64)>,
 }
 
 /// Read the runtime's box list once.
