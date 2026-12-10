@@ -180,6 +180,7 @@ pub fn create(root: &Path, setup: Option<(&str, ProjectMount)>) -> io::Result<(P
     let selected = setup.map(|(name, _)| name);
     let dir = project_dir(root)?;
     let path = dir.join("pinfold.toml");
+    let existing_file = fs::symlink_metadata(&path).is_ok();
     // A file that cannot be read or parsed selects no profile, and a
     // profile that cannot be loaded has no paths to check: the editor
     // must still open to fix either.
@@ -194,12 +195,14 @@ pub fn create(root: &Path, setup: Option<(&str, ProjectMount)>) -> io::Result<(P
             Profile::load(&profile_name(file)?).ok()
         }
     };
-    check_paths_outside(
-        root,
-        root,
-        profile.as_ref(),
-        setup.is_some_and(|(_, mount)| mount == ProjectMount::Share),
-    )?;
+    // An existing file opens in the editor even when its mount is `share`,
+    // so a refused mount can be edited out; only creating a new share checks
+    // bidirectionally.
+    let bidirectional = match setup {
+        Some((_, mount)) => mount == ProjectMount::Share,
+        None => !existing_file && ProjectMount::default_kind() == ProjectMount::Share,
+    };
+    check_paths_outside(root, root, profile.as_ref(), bidirectional)?;
     if read_optional(&path)?.is_some() {
         return Ok((path, false));
     }
@@ -207,7 +210,7 @@ pub fn create(root: &Path, setup: Option<(&str, ProjectMount)>) -> io::Result<(P
     // Linking a complete file into place creates it in one step, and never
     // replaces one a concurrent edit created. `create_new` refuses a
     // planted staging symlink.
-    let staging = dir.join(format!(".pinfold.toml.tmp-{}", std::process::id()));
+    let staging = dir.join(format!(".pinfold.toml.tmp-{}", crate::core::random_hex()?));
     let contents = setup
         .map_or(ProjectMount::default_kind(), |(_, mount)| mount)
         .template(selected);

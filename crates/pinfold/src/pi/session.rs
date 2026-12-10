@@ -611,39 +611,53 @@ pub(crate) fn project_status(root: &Path) -> io::Result<ProjectStatus> {
         Some(_) => return Ok(ProjectStatus::Unavailable),
         None => return Ok(ProjectStatus::Stopped),
     };
-    let executor = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    executor.block_on(async {
-        let mut signals = Signals::with_hangup()?;
-        let deadline = Instant::now() + Duration::from_secs(1);
-        let result = timeout_at(
-            deadline,
-            probe_reply(root, &locator, &mut signals, deadline),
-        )
-        .await;
-        let mount = match result {
-            Ok(Ok(Reply::Compatible { mount })) => mount,
-            // The probe compares this caller's settings; the box still runs its own mount.
-            Ok(Ok(Reply::Error { reason, .. })) if reason == "config-changed" => locator.mount,
-            Ok(Ok(Reply::Draining { generation }))
-                if Some(&generation) == locator.generation.as_ref() =>
-            {
-                return Ok(ProjectStatus::Stopping);
-            }
-            // The owner publishes its generation before it admits its first client.
-            Ok(Err(_))
-                if ownership::lock_alive(&launch_key(root))?
-                    && ownership::name_alive(&locator.name)? =>
-            {
-                return Ok(ProjectStatus::Starting);
-            }
-            _ => return Ok(ProjectStatus::Unavailable),
-        };
-        Ok(ProjectStatus::Running {
-            profile: running_profile(&locator),
-            mount,
-        })
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    let result = (|| -> io::Result<Reply> {
+        let generation = locator.generation.as_deref().ok_or_else(unavailable)?;
+        let mut stream = sockets::Sockets::open(generation)?.connect_control_until(deadline)?;
+        wire::peer(&stream)?;
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|duration| !duration.is_zero())
+            .ok_or_else(timed_out)?;
+        stream.set_write_timeout(Some(remaining))?;
+        wire::write_blocking(
+            &mut stream,
+            Request::Probe {
+                root: root.into(),
+                generation: generation.to_string(),
+                roots: Roots::resolve()?,
+            },
+        )?;
+        let remaining = deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|duration| !duration.is_zero())
+            .ok_or_else(timed_out)?;
+        stream.set_read_timeout(Some(remaining))?;
+        wire::read_blocking(&mut stream)
+    })();
+    let mount = match result {
+        Ok(Reply::Compatible { mount }) => mount,
+        // The probe compares this caller's settings; the box still runs its own mount.
+        Ok(Reply::Error { reason, .. }) if reason == "config-changed" => locator.mount,
+        Ok(Reply::Draining { generation }) if Some(&generation) == locator.generation.as_ref() => {
+            return Ok(ProjectStatus::Stopping);
+        }
+        // The owner publishes its generation before it admits its first client.
+        Err(error)
+            if !matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ) && ownership::lock_alive(&launch_key(root))?
+                && ownership::name_alive(&locator.name)? =>
+        {
+            return Ok(ProjectStatus::Starting);
+        }
+        _ => return Ok(ProjectStatus::Unavailable),
+    };
+    Ok(ProjectStatus::Running {
+        profile: running_profile(&locator),
+        mount,
     })
 }
 
@@ -1651,7 +1665,6 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         let mut locator = Locator { version: 1, root: root.clone(), name: plan.name.clone(), generation: None, mount: resolved.snapshot.project_mount() };
         owned_name = Some(locator.name.clone());
         locator.publish()?;
-        state::record_run(&root)?;
         let (cancel, cancelled) = watch::channel(false);
         let image_id = resolved.snapshot.image_id().ok_or_else(unavailable)?.to_string();
         let values = resolved.values;
@@ -1666,16 +1679,25 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
             result = &mut startup => break result,
         }}
         };
-        // The box, when up, holds its own copy through teardown and drops it
-        // first; every locator removal follows, so a `stop` that saw the
-        // owner leave finds the project lock free.
-        drop(own_maintenance);
         // Admission compares the encoded snapshot; the started proxy holds its own headers.
         drop(values);
         let box_ = match started {
-            Ok(box_) => box_,
+            Ok(box_) => {
+                // The box holds its own copy through teardown and drops it first;
+                // every locator removal follows, so a `stop` that saw the owner
+                // leave finds the project lock free.
+                drop(own_maintenance);
+                box_
+            }
             Err(error) => {
-                    // The locator is bootstrap evidence only; failed core cleanup
+                // Keep project state if startup already created a project disk so
+                // `disk list` and `clean --idle` retain its origin; early owner
+                // refusals create neither disks nor `state.json`.
+                if project_disks_exist(&root).unwrap_or(true) {
+                    let _ = state::record_run(&root);
+                }
+                drop(own_maintenance);
+                // The locator is bootstrap evidence only; failed core cleanup
                 // keeps the durable claim for checked recovery.
                 if ownership::record(&plan.name)?.is_none() { locator.remove()?; }
                 use crate::core::r#box::UpError;
@@ -1696,6 +1718,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
             }
         };
         let box_ = owned_box.insert(box_);
+        state::record_run(&root)?;
         locator.generation = Some(box_.run_id.clone());
         locator.publish()?;
         let stopped = {
@@ -1724,6 +1747,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
             }}
         } else { (stopped, None) };
         if let Some(reason) = stopped {
+            let mut box_ = owned_box.take().expect("owned box");
             relay.close().await;
             let _ = wire::write::<Reply>(&mut writer, Reply::Draining { generation: box_.run_id.clone() }).await;
             let reason_name = reason.as_ref().map_or("owner-unavailable", |reason| {
@@ -1744,6 +1768,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         let mut leases = BTreeMap::new();
         let keep = !matches!(intent, Intent::Join);
         nix::unistd::dup2_stderr(File::options().write(true).open("/dev/null")?)?;
+        let box_ = owned_box.take().expect("owned box");
         // Commit before acknowledgement, including when that acknowledgement is lost.
         let reply = if keep { Reply::Kept { name: plan.name.clone(), generation: box_.run_id.clone(), rex: status } }
             else { Reply::Admitted { name: plan.name.clone(), generation: box_.run_id.clone() } };
@@ -1770,6 +1795,18 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         result
     })
 }
+fn project_disks_exist(root: &Path) -> io::Result<bool> {
+    let id = state::project_id(root);
+    for name in state::disk_names(&id) {
+        match fs::symlink_metadata(runtime::disk_path(&name)?) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(false)
+}
+
 fn same_file(a: &File, b: &File) -> io::Result<()> {
     let (a, b) = (a.metadata()?, b.metadata()?);
     if a.dev() != b.dev() || a.ino() != b.ino() {
@@ -1792,7 +1829,7 @@ enum Event {
 
 #[allow(clippy::too_many_arguments)]
 async fn serve(
-    box_: &mut Box,
+    mut box_: Box,
     locator: &Locator,
     root: &Path,
     snapshot: Snapshot,

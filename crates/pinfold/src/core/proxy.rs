@@ -56,6 +56,10 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Per-address and total connect deadlines when dialing an upstream.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const DIAL_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// How long a forwarded body may go without data, or a tunnel with no
 /// bytes in either direction, before the proxy closes it.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -130,7 +134,7 @@ impl Control {
 struct Connection {
     control: Arc<Control>,
     client: UnixStream,
-    servers: Mutex<Vec<TcpStream>>,
+    server: Mutex<Option<TcpStream>>,
 }
 
 impl Connection {
@@ -140,24 +144,28 @@ impl Connection {
 
     fn stop(&self) {
         let _ = self.client.shutdown(Shutdown::Both);
-        for server in self
-            .servers
+        if let Some(server) = self
+            .server
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .iter()
+            .as_ref()
         {
             let _ = server.shutdown(Shutdown::Both);
         }
     }
 
-    fn server(&self, server: &TcpStream) -> io::Result<()> {
-        let mut servers = self.servers.lock().unwrap_or_else(PoisonError::into_inner);
+    fn set_server(&self, server: &TcpStream) -> io::Result<()> {
+        let mut slot = self.server.lock().unwrap_or_else(PoisonError::into_inner);
         if self.cancelled() {
             let _ = server.shutdown(Shutdown::Both);
             return Err(io::ErrorKind::Interrupted.into());
         }
-        servers.push(server.try_clone()?);
+        *slot = Some(server.try_clone()?);
         Ok(())
+    }
+
+    fn clear_server(&self) {
+        *self.server.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
@@ -522,7 +530,7 @@ fn serve(
             let connection = Arc::new(Connection {
                 control: control.clone(),
                 client: stoppable,
-                servers: Mutex::new(Vec::new()),
+                server: Mutex::new(None),
             });
             {
                 let mut connections = control
@@ -674,7 +682,7 @@ fn connect(
     if let Some(upstream) = routed {
         return intercept(socket, rules, log, host, upstream, connection);
     }
-    let Some(address) = resolve_checked(
+    let Some(addresses) = resolve_checked(
         client,
         log,
         host,
@@ -693,7 +701,7 @@ fn connect(
     if record(log, host, "allowed", "allowlisted", None).is_err() {
         return;
     }
-    if let Some(server) = dial(address, connection) {
+    if let Some(server) = dial(&addresses, connection) {
         if Deadline(server.as_fd(), IDLE_TIMEOUT)
             .write_all(&hello)
             .is_err()
@@ -816,7 +824,7 @@ fn plain(
     if !rules.allows(&host) {
         return deny(client, 403, "not allowlisted");
     }
-    let Some(address) = resolve_checked(
+    let Some(addresses) = resolve_checked(
         client,
         log,
         &request.host,
@@ -833,7 +841,7 @@ fn plain(
     }
     let _ = forward(
         client,
-        dial(address, connection).map(|server| DeadlineStream(Some(server))),
+        dial(&addresses, connection).map(|server| DeadlineStream(Some(server))),
         request,
         &request.authority,
         "",
@@ -914,7 +922,7 @@ fn route(
     if !target.https {
         let server = lookup(&target.host, target.port, false, connection)
             .ok()
-            .and_then(|address| dial(address, connection))
+            .and_then(|addresses| dial(&addresses, connection))
             .map(|server| DeadlineStream(Some(server)));
         let _ = forward(
             client,
@@ -928,7 +936,7 @@ fn route(
         );
         return;
     }
-    let Some(address) = resolve_checked(
+    let Some(addresses) = resolve_checked(
         client,
         log,
         &request.host,
@@ -940,7 +948,7 @@ fn route(
     ) else {
         return;
     };
-    let server = dial_tls(address, &target.host, connection);
+    let server = dial_tls(&addresses, &target.host, connection);
     let _ = forward(
         client,
         server,
@@ -966,13 +974,13 @@ fn resolve_checked(
     host: &str,
     port: u16,
     connection: &Connection,
-) -> Option<SocketAddr> {
+) -> Option<Vec<SocketAddr>> {
     let resolved = lookup(host, port, true, connection);
     if connection.cancelled() {
         return None;
     }
     match resolved {
-        Ok(address) => Some(address),
+        Ok(addresses) => Some(addresses),
         Err(error) => {
             let (code, reason) = match error {
                 network::ResolveError::Forbidden(reason) => (403, reason),
@@ -1027,13 +1035,13 @@ impl Write for DeadlineStream {
 /// Connect to a checked address and complete the TLS handshake, with SNI
 /// and the certificate checked against `host`.
 fn dial_tls(
-    address: SocketAddr,
+    addresses: &[SocketAddr],
     host: &str,
     request: &Connection,
 ) -> Option<StreamOwned<ClientConnection, DeadlineStream>> {
     let name = ServerName::try_from(host.to_string()).ok()?;
     let mut connection = ClientConnection::new(tls_config(), name).ok()?;
-    let mut server = DeadlineStream(Some(dial(address, request)?));
+    let mut server = DeadlineStream(Some(dial(addresses, request)?));
     while connection.is_handshaking() {
         connection.complete_io(&mut server).ok()?;
     }
@@ -1442,7 +1450,7 @@ fn lookup(
     port: u16,
     checked: bool,
     connection: &Connection,
-) -> Result<SocketAddr, network::ResolveError> {
+) -> Result<Vec<SocketAddr>, network::ResolveError> {
     if connection.cancelled() {
         return Err(network::ResolveError::Unresolved);
     }
@@ -1461,11 +1469,15 @@ fn lookup(
             let resolved = if checked {
                 network::resolve(&host, port)
             } else {
-                (host.as_str(), port)
+                let addresses: Vec<SocketAddr> = (host.as_str(), port)
                     .to_socket_addrs()
-                    .ok()
-                    .and_then(|mut addresses| addresses.next())
-                    .ok_or(network::ResolveError::Unresolved)
+                    .map(|addresses| addresses.collect())
+                    .unwrap_or_default();
+                if addresses.is_empty() {
+                    Err(network::ResolveError::Unresolved)
+                } else {
+                    Ok(addresses)
+                }
             };
             let _ = send.send(resolved);
         })
@@ -1490,10 +1502,30 @@ fn lookup(
     }
 }
 
-/// Connect to an already resolved address and bound idle reads/writes.
-/// The socket is registered before connect so teardown can interrupt a
-/// pending dial.
-fn dial(address: SocketAddr, connection: &Connection) -> Option<TcpStream> {
+/// Try each resolved address in order within [`DIAL_TIMEOUT`] total and
+/// [`CONNECT_TIMEOUT`] per address, bounding idle reads/writes on the winner.
+fn dial(addresses: &[SocketAddr], connection: &Connection) -> Option<TcpStream> {
+    let total_deadline = Instant::now() + DIAL_TIMEOUT;
+    for &address in addresses {
+        if connection.cancelled() {
+            return None;
+        }
+        let now = Instant::now();
+        if now >= total_deadline {
+            return None;
+        }
+        let attempt_deadline = (now + CONNECT_TIMEOUT).min(total_deadline);
+        if let Some(server) = dial_one(address, attempt_deadline, connection) {
+            return Some(server);
+        }
+        connection.clear_server();
+    }
+    None
+}
+
+/// Connect to one already resolved address before `deadline`. The socket is
+/// registered before connect so teardown can interrupt a pending dial.
+fn dial_one(address: SocketAddr, deadline: Instant, connection: &Connection) -> Option<TcpStream> {
     use nix::sys::socket::{AddressFamily, SockFlag, SockType, SockaddrStorage, connect, socket};
     let domain = if address.is_ipv4() {
         AddressFamily::Inet
@@ -1515,7 +1547,7 @@ fn dial(address: SocketAddr, connection: &Connection) -> Option<TcpStream> {
         drop(creation);
         server.set_nonblocking(true).ok()?;
     }
-    connection.server(&server).ok()?;
+    connection.set_server(&server).ok()?;
     let pending = match connect(server.as_raw_fd(), &SockaddrStorage::from(address)) {
         Ok(()) => false,
         Err(nix::errno::Errno::EINPROGRESS) => true,
@@ -1526,8 +1558,14 @@ fn dial(address: SocketAddr, connection: &Connection) -> Option<TcpStream> {
             if connection.cancelled() {
                 return None;
             }
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|duration| !duration.is_zero())?;
+            let wait = remaining.min(Duration::from_millis(100));
+            let timeout = PollTimeout::try_from(wait.max(Duration::from_millis(1)))
+                .expect("100 ms timeout fits poll");
             let mut ready = [PollFd::new(server.as_fd(), PollFlags::POLLOUT)];
-            match poll(&mut ready, 100u16) {
+            match poll(&mut ready, timeout) {
                 Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
                 Err(_) => return None,
                 Ok(_) => break,
