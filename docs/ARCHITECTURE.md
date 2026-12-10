@@ -1456,8 +1456,11 @@ cleanup errors do not change the successful outcome; durability and cleanup
 problems are reported. Running-image and build-input leases prevent removal
 through concurrent clean, rm or publication. Starting a prepared image reads
 only the catalog and the completed root and config, and works with the builder
-absent. On macOS a start that formats a new disk, or the first `/tmp`
-template, also needs the pinned builder root (Disks). Damaged preparation requires a rebuild; partial roots are never
+absent; start checks that the root is a regular file of the recorded size,
+while publication and build reuse verify its SHA-256. On macOS a start that
+formats a new disk, or the first `/tmp` template, also needs the pinned
+builder root (Disks). A missing or wrong-sized root requires a rebuild; a
+damaged root detected at build reuse is reconverted; partial roots are never
 reusable.
 
 The cache is `$XDG_CACHE_HOME/pinfold/images/`: `catalog.json` maps refs to

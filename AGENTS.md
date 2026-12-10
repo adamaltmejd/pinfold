@@ -25,12 +25,14 @@ rules for changing the repository.
   in its commit message.
 - Plain prose, short sentences, in docs and comments. Comment only
   non-obvious intent, footguns, issue links and revisit triggers.
-- A ticket is admitted for a new guarantee, a bug reproduced through
-  the CLI, or a consolidation of one module that changes no test
-  assertion and names what it removes: a concept, a path, a special
-  case, a duplicate. Fewer lines is the usual evidence, not the gate; a
-  consolidation that adds an abstraction and removes nothing is
-  rejected. A proposal must name the guarantee or bug it serves.
+- A ticket is admitted for: a new guarantee; a bug reproduced through
+  the CLI; a speedup measured to matter (with before-and-after numbers
+  recorded in `docs/archive/`); an explicit product or UX feature
+  (requested by the operator or named by the spec); or a consolidation
+  or structural split that changes no test assertion and names what it
+  removes or decouples (a concept, path, special case, duplicate, or
+  tangled module boundary). Speculative abstractions and unmeasured
+  speedups are rejected.
 - Before each minor or major release, the `code-cleanup` skill with
   `test-audit`'s sweep: a whole-tree read for yagni, duplication, wrong-altitude fixes,
   unmeasured cost and assertion blocks under the bar, landed one commit

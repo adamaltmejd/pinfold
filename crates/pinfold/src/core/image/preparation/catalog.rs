@@ -724,16 +724,18 @@ pub fn resolve_leased(reference: &str) -> io::Result<Result<(ImageInfo, Flock<Fi
 }
 
 /// The completed opaque root and image environment. This never converts.
+/// Start checks file type and size only; publication and build reuse verify
+/// the root's SHA-256 (Image preparation).
 pub fn root(id: &str) -> io::Result<(PathBuf, Vec<(String, String)>)> {
     let catalog = read_catalog()?;
     let image = catalog
         .images
         .get(id)
         .ok_or_else(|| invalid("image-missing: rebuild image"))?;
-    Ok((verify_root(id, image, None)?, image.env.clone()))
+    Ok((check_root(id, image)?, image.env.clone()))
 }
 
-fn verify_root(id: &str, image: &Image, cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
+fn check_root(id: &str, image: &Image) -> io::Result<PathBuf> {
     let path = root_path(id, image)?;
     let metadata = fs::symlink_metadata(&path)?;
     if !metadata.is_file()
@@ -745,6 +747,11 @@ fn verify_root(id: &str, image: &Image, cancel: Option<&AtomicBool>) -> io::Resu
             "image-root: completed root missing or damaged; rebuild image",
         ));
     }
+    Ok(path)
+}
+
+fn verify_root(id: &str, image: &Image, cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
+    let path = check_root(id, image)?;
     let mut file = File::open(&path)?;
     copy_checked(
         &mut file,
