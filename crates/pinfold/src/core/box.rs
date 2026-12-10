@@ -987,7 +987,7 @@ fn launch_record(plan: &Plan, observed: &BoxInfo, image_ref: &str) -> serde_json
         "box": &plan.name,
         "pinfold": env!("CARGO_PKG_VERSION"),
         "runtime": {
-            "name": if cfg!(target_os = "macos") { "vz" } else { "firecracker" },
+            "name": "vz",
             "version": runtime::version().ok(),
         },
         "image": { "id": &observed.image_id, "ref": image_ref },

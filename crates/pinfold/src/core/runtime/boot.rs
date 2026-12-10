@@ -42,8 +42,7 @@ pub(crate) struct Drives {
     /// Each image and whether the VM writes it.
     pub images: Vec<(PathBuf, bool)>,
     /// Each virtio-fs device's tag, host directory and whether the VM
-    /// writes it. Firecracker has none.
-    #[cfg_attr(target_os = "linux", expect(dead_code))]
+    /// writes it.
     pub directories: Vec<(String, PathBuf, bool)>,
     root: usize,
     attachments: Vec<Attachment>,
@@ -52,12 +51,9 @@ pub(crate) struct Drives {
 pub(crate) use wire::{BootAttachment as Attachment, BootFrame};
 
 impl Drives {
-    /// `mount_images` holds a read-only ext4 image of each mount, in the
-    /// plan's order (Firecracker); without it each mount's host directory
-    /// is a virtio-fs device (VZ).
+    /// Each mount's host directory is attached as a virtio-fs device.
     pub(crate) fn new(
         plan: &Plan,
-        mount_images: Option<&[PathBuf]>,
         generated: &[PathBuf],
         tmp: &Path,
         root: usize,
@@ -79,22 +75,12 @@ impl Drives {
         }
         for (index, mount) in plan.mounts.iter().enumerate() {
             let writable = mount.kind == MountKind::Share;
-            let (source, virtiofs) = match mount_images {
-                Some(mount_images) => {
-                    let source = device(root + 1 + images.len());
-                    images.push((mount_images[index].clone(), false));
-                    (source, false)
-                }
-                None => {
-                    let tag = format!("m{index}");
-                    directories.push((tag.clone(), mount.host.clone(), writable));
-                    (tag, true)
-                }
-            };
+            let tag = format!("m{index}");
+            directories.push((tag.clone(), mount.host.clone(), writable));
             let guest = crate::core::plan::guest_path(&mount.guest);
             attachments.push(Attachment {
-                device: source,
-                virtiofs,
+                device: tag,
+                virtiofs: true,
                 deferred: generated.contains(&guest),
                 guest,
                 writable,

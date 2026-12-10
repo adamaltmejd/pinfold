@@ -11,8 +11,8 @@ Policy:
 - Versions only move up to stable releases and are never rehashed at the
   same version.
 - The host helper takes the latest stable release once its assets exist.
-  Firecracker waits seven full days after its last required asset was
-  published; a missing publication time makes it ineligible.
+  Firecracker's guest-kernel config pin waits seven full days after the
+  release was published; a missing publication time makes it ineligible.
 - Cargo dependencies take the latest stable, non-yanked version.
 - A publisher integrity failure aborts before any pin file is written.
 """
@@ -169,28 +169,72 @@ def replace(text, old, new):
     return text.replace(old, new)
 
 
+def latest_firecracker_config(current_text, cutoff):
+    """Find the newest stable Firecracker release older than cutoff, without
+    downloading any Firecracker binary."""
+    current = version(current_text)
+    api = "https://api.github.com/repos/firecracker-microvm/firecracker/releases"
+
+    def number(release):
+        tag = release.get("tag_name")
+        if not isinstance(tag, str) or not tag.startswith("v"):
+            return None
+        return version(tag.removeprefix("v"))
+
+    def eligible_release(release):
+        return (
+            not release.get("draft", True)
+            and not release.get("prerelease", True)
+            and old_enough(release.get("published_at"), cutoff)
+        )
+
+    latest = json.loads(fetch(f"{api}/latest", github=True))
+    ceiling = number(latest)
+    if ceiling is None:
+        raise ValueError("firecracker-microvm/firecracker: latest release is not stable")
+    if ceiling <= current:
+        return None
+    releases = [latest]
+    if cutoff is not None and not eligible_release(latest):
+        page = 1
+        while True:
+            batch = json.loads(fetch(f"{api}?per_page=100&page={page}", github=True))
+            releases += batch
+            if len(batch) < 100:
+                break
+            page += 1
+    eligible = [
+        number(release)
+        for release in releases
+        if number(release) is not None
+        and current < number(release) <= ceiling
+        and eligible_release(release)
+    ]
+    if not eligible:
+        return current_text, ".".join(map(str, ceiling)), False
+    return current_text, ".".join(map(str, max(eligible))), True
+
+
 def repin_firecracker(texts, cutoff):
-    """Move Firecracker in vmm.toml with the guest kernel release built for it
-    and the guest config pins it implies. The release must already exist: the
-    guest-kernel workflow publishes it, never this script."""
+    """Move the Firecracker guest-config version in vmm.toml with the arm64
+    guest kernel release built for it and the guest config pin it implies.
+    The release must already exist: the guest-kernel workflow publishes it,
+    never this script."""
     vmm = tomllib.loads(texts[VMM])
-    # Firecracker first, then the guest kernel for each os-arch: Linux's
-    # vmlinux and macOS's arm64 Image, from the same release.
-    firecracker, *kernels = vmm["asset"]
+    [kernel] = vmm["asset"]
     current_firecracker, current_kernel = vmm["version"].split("+")
     pinned = re.search(r"^KERNEL=(\S+)$", texts[KERNEL], re.MULTILINE)[1]
     if pinned != current_kernel:
         raise ValueError(f"vmm.toml's kernel {current_kernel} is not KERNEL={pinned}")
-    names = sorted(kernel["url"].rsplit("/", 1)[1] for kernel in kernels)
-    if names != [f"Image-{pinned}", f"vmlinux-{pinned}"]:
-        raise ValueError(f"vmm.toml's guest kernels are {names}")
-    update = github([firecracker["url"]], cutoff)
+    name = kernel["url"].rsplit("/", 1)[1]
+    if name != f"Image-{pinned}":
+        raise ValueError(f"vmm.toml's guest kernel is {name}")
+    update = latest_firecracker_config(current_firecracker, cutoff)
     if update is None:
         return
-    current, target, rows = update
-    current, target = ".".join(map(str, current)), ".".join(map(str, target))
-    if rows is None:
-        print(f"firecracker {current}: {target} is not yet eligible")
+    current, target, ready = update
+    if not ready:
+        print(f"firecracker config {current}: {target} is not yet eligible")
         return
     tag = f"guest-kernel-{pinned}-firecracker-v{target}"
     try:
@@ -203,39 +247,31 @@ def repin_firecracker(texts, cutoff):
     except urllib.error.HTTPError as error:
         if error.code != 404:
             raise
-        print(f"firecracker {current}: {target} awaits the guest kernel release {tag}")
+        print(f"firecracker config {current}: {target} awaits the guest kernel release {tag}")
         return
     assets = {asset["name"]: asset for asset in release.get("assets", [])}
-    moves = []
-    for kernel in kernels:
-        name = kernel["url"].rsplit("/", 1)[1]
-        if name not in assets:
-            raise ValueError(f"{tag}: no {name}")
-        kernel_url, digest = (
-            assets[name]["browser_download_url"],
-            assets[name].get("digest"),
-        )
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest or ""):
-            raise ValueError(f"{kernel_url}: no publisher SHA-256")
-        kernel_sha = verified(kernel_url, "sha256", bytes.fromhex(digest[7:]))
-        moves += [(kernel["url"], kernel_url), (kernel["sha256"], kernel_sha)]
-    [(url, sha)] = rows
-    for arch in ["x86_64", "aarch64"]:
-        config = fetch(
-            "https://raw.githubusercontent.com/firecracker-microvm/firecracker/"
-            f"v{target}/resources/guest_configs/"
-            f"microvm-kernel-ci-{arch}-{pinned.rsplit('.', 1)[0]}.config"
-        )
-        key = f"{arch.upper()}_CONFIG_SHA256"
-        old = re.search(rf"^{key}=[0-9a-f]{{64}}$", texts[KERNEL], re.MULTILINE)[0]
-        texts[KERNEL] = replace(
-            texts[KERNEL], old, f"{key}={hashlib.sha256(config).hexdigest()}"
-        )
-    print(f"firecracker {current} -> {target}, guest kernel -> {tag}")
+    if name not in assets:
+        raise ValueError(f"{tag}: no {name}")
+    kernel_url, digest = (
+        assets[name]["browser_download_url"],
+        assets[name].get("digest"),
+    )
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest or ""):
+        raise ValueError(f"{kernel_url}: no publisher SHA-256")
+    kernel_sha = verified(kernel_url, "sha256", bytes.fromhex(digest[7:]))
+    config = fetch(
+        "https://raw.githubusercontent.com/firecracker-microvm/firecracker/"
+        f"v{target}/resources/guest_configs/"
+        f"microvm-kernel-ci-aarch64-{pinned.rsplit('.', 1)[0]}.config"
+    )
+    old = re.search(r"^AARCH64_CONFIG_SHA256=[0-9a-f]{64}$", texts[KERNEL], re.MULTILINE)[0]
+    texts[KERNEL] = replace(
+        texts[KERNEL], old, f"AARCH64_CONFIG_SHA256={hashlib.sha256(config).hexdigest()}"
+    )
+    print(f"firecracker config {current} -> {target}, guest kernel -> {tag}")
     for old, new in [
-        (firecracker["url"], url),
-        (firecracker["sha256"], sha),
-        *moves,
+        (kernel["url"], kernel_url),
+        (kernel["sha256"], kernel_sha),
         (f'version = "{current_firecracker}+', f'version = "{target}+'),
     ]:
         texts[VMM] = replace(texts[VMM], old, new)

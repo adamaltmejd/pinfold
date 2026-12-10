@@ -40,39 +40,6 @@ jobs:
           fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
 
-  build:
-    name: Linux (x86_64-unknown-linux-musl)
-    needs: version
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-
-      - name: Rust musl target
-        run: |
-          # ring's C sources need the musl C compiler (see ci.yml).
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq musl-tools
-          rustup target add x86_64-unknown-linux-musl
-          echo "CC_x86_64_unknown_linux_musl=musl-gcc" >>"$GITHUB_ENV"
-
-      - name: Build
-        run: cargo build -p pinfold --release --locked --target x86_64-unknown-linux-musl
-
-      - name: Stage
-        run: |
-          mkdir dist
-          cp "target/x86_64-unknown-linux-musl/release/pinfold" \
-            "dist/pinfold-${{ needs.version.outputs.version }}-x86_64-unknown-linux-musl"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: x86_64-unknown-linux-musl
-          path: dist/pinfold-*
-          if-no-files-found: error
-
   macos:
     name: macOS (aarch64-apple-darwin)
     needs: version
@@ -134,9 +101,9 @@ jobs:
 
   release:
     name: Release
-    needs: [version, build, macos, suite]
+    needs: [version, macos, suite]
     if: >-
-      ${{ !cancelled() && needs.build.result == 'success' &&
+      ${{ !cancelled() &&
       needs.macos.result == 'success' &&
       (needs.suite.result == 'success' ||
       (inputs.ref && needs.suite.result == 'skipped')) }}

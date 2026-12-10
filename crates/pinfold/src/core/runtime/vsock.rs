@@ -175,9 +175,8 @@ impl Clock {
     }
 }
 
-/// The generation's vsock socket: Firecracker's own, or on macOS the box
-/// owner's broker, which relays a connection it opened through VZ. Both
-/// answer a CONNECT with a line starting `OK `.
+/// The generation's vsock socket: the box owner's broker, which relays a
+/// connection it opened through VZ and answers CONNECT with `OK <port>\n`.
 impl Dial for Sockets {
     fn dial(
         &self,

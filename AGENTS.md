@@ -46,8 +46,7 @@ rules for changing the repository.
   Patch releases and nightly dependency and toolchain pin releases
   inherit that audit from the latest minor or major release. No unreleased
   implementation changes may accompany a nightly. A nightly requires the
-  Linux x64 suite, the full Mac suite and all release
-  builds. Action commit pins change only in
+  full Mac suite and release build. Action commit pins change only in
   reviewed manual updates.
 - Every GitHub release's notes carry a "Caller changes" heading: each
   change to the box spec, a JSON line, an exit code or a CLI flag since
@@ -56,8 +55,8 @@ rules for changing the repository.
 ## Tests
 
 The suite is `crates/e2e`: one test per row of the Guarantees table in
-ARCHITECTURE.md. It runs on Linux in CI for every pull request, push to
-main and release tag, and on the Mac. Row 43 is tested on Linux only.
+ARCHITECTURE.md. It runs on the self-hosted Mac runner in CI for every
+same-repo pull request, push to main, nightly pin candidate and release tag.
 
 - **End-to-end only.** No unit tests, mocks, runtime stubs, or test-only code
   paths or flags in the binary. A test builds the real binary, starts real
@@ -109,8 +108,6 @@ main and release tag, and on the Mac. Row 43 is tested on Linux only.
   public endpoints are `api.github.com` (allowed) and `example.com`
   (denied to boxes, and reachable from builds as guarantee 44's control).
 - **Budget:** the suite runs in under 5 minutes in CI.
-- **Linux TMPDIR:** the Linux suite runs with `TMPDIR` under the home and
-  outside any Git checkout; row 43 needs it.
 
 ## Checks
 

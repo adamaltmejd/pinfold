@@ -6,8 +6,6 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::fd::{AsFd, AsRawFd};
-#[cfg(target_os = "linux")]
-use std::os::unix::net::UnixListener;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -170,39 +168,29 @@ impl Connection {
     }
 }
 
-/// Where guest connections arrive: a bound socket (Firecracker's
-/// `v.sock_3128`), or VZ's listener handing over one stream per
-/// connection.
-pub enum Incoming {
-    #[cfg(target_os = "linux")]
-    Listener(UnixListener),
-    /// From a [`Handoff`]: its connections, and when it refused others.
-    #[cfg(target_os = "macos")]
-    Handed(mpsc::Receiver<UnixStream>, Refusals),
-}
+/// Where guest connections arrive: VZ's listener handing over one stream per
+/// connection through a [`Handoff`], and when it refused others.
+pub struct Incoming(mpsc::Receiver<UnixStream>, Refusals);
 
 /// How VZ's listener hands each connection to the proxy, never blocking
 /// VZ's queue. Past the connection cap of waiting connections it refuses
 /// one itself, with the proxy's 503 written nonblocking, and the proxy
 /// logs the refusal.
-#[cfg(target_os = "macos")]
 #[derive(Clone)]
 pub struct Handoff {
     sender: mpsc::SyncSender<UnixStream>,
     refused: Refusals,
 }
 
-#[cfg(target_os = "macos")]
 pub fn handoff() -> (Incoming, Handoff) {
     let (sender, receiver) = mpsc::sync_channel(MAX_CONNECTIONS);
     let refused = Refusals::default();
     (
-        Incoming::Handed(receiver, refused.clone()),
+        Incoming(receiver, refused.clone()),
         Handoff { sender, refused },
     )
 }
 
-#[cfg(target_os = "macos")]
 impl Handoff {
     /// Whether VZ should accept `client`: false once the proxy has ended.
     pub fn hand(&self, client: UnixStream) -> bool {
@@ -248,33 +236,12 @@ fn log_refused(refused: &Mutex<Vec<u64>>, log: &AuditLog) {
 impl Incoming {
     /// The next connection, or `None` after 100 ms without one.
     fn next(&self) -> io::Result<Option<UnixStream>> {
-        match self {
-            #[cfg(target_os = "linux")]
-            Self::Listener(listener) => {
-                let mut ready = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
-                match poll(&mut ready, 100u16) {
-                    Ok(0) | Err(nix::errno::Errno::EINTR) => return Ok(None),
-                    Err(error) => return Err(error.into()),
-                    Ok(_) => {}
-                }
-                let accepted = {
-                    let _guard = crate::core::process::fork_guard();
-                    listener.accept()
-                };
-                match accepted {
-                    Ok((client, _)) => Ok(Some(client)),
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
-                    Err(error) => Err(error),
-                }
+        match self.0.recv_timeout(Duration::from_millis(100)) {
+            Ok(client) => Ok(Some(client)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err(io::Error::other("the proxy's connection source closed"))
             }
-            #[cfg(target_os = "macos")]
-            Self::Handed(handed, _) => match handed.recv_timeout(Duration::from_millis(100)) {
-                Ok(client) => Ok(Some(client)),
-                Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    Err(io::Error::other("the proxy's connection source closed"))
-                }
-            },
         }
     }
 }
@@ -309,15 +276,7 @@ pub fn start_build(listener: Incoming) -> io::Result<Server> {
 
 fn serve_with(listener: Incoming, rules: Rules, file: Option<File>) -> io::Result<Server> {
     let rules = Arc::new(rules);
-    let refused = match &listener {
-        #[cfg(target_os = "linux")]
-        Incoming::Listener(listener) => {
-            listener.set_nonblocking(true)?;
-            Refusals::default()
-        }
-        #[cfg(target_os = "macos")]
-        Incoming::Handed(_, refused) => refused.clone(),
-    };
+    let refused = listener.1.clone();
     let (failure, failed) = oneshot::channel();
     let log = Arc::new(AuditLog {
         has_log: file.is_some(),
@@ -1078,14 +1037,11 @@ impl Write for DeadlineStream {
         let stream = self.0.as_ref().ok_or(io::ErrorKind::NotConnected)?;
         // Darwin ignores MSG_DONTWAIT on blocking sockets. This socket
         // has no parallel reader or cloned handle; restore before reading.
-        #[cfg(target_os = "macos")]
         let result = stream.set_nonblocking(true).and_then(|()| {
             let sent = Deadline(stream.as_fd(), IDLE_TIMEOUT).write(buffer);
             stream.set_nonblocking(false)?;
             sent
         });
-        #[cfg(not(target_os = "macos"))]
-        let result = Deadline(stream.as_fd(), IDLE_TIMEOUT).write(buffer);
         // rustls can defer a write error, then wait for more guest bytes.
         // Close the sole upstream handle before returning that error.
         if result.is_err() {
@@ -1834,14 +1790,8 @@ fn dial_one(address: SocketAddr, deadline: Instant, connection: &Connection) -> 
     } else {
         AddressFamily::Inet6
     };
-    #[cfg(target_os = "macos")]
     let creation = crate::core::process::fork_guard();
-    #[cfg(target_os = "linux")]
-    let flags = SockFlag::SOCK_CLOEXEC | SockFlag::SOCK_NONBLOCK;
-    #[cfg(target_os = "macos")]
-    let flags = SockFlag::empty();
-    let server = TcpStream::from(socket(domain, SockType::Stream, flags, None).ok()?);
-    #[cfg(target_os = "macos")]
+    let server = TcpStream::from(socket(domain, SockType::Stream, SockFlag::empty(), None).ok()?);
     {
         use nix::fcntl::{FcntlArg, FdFlag, fcntl};
         // Process creation is excluded until CLOEXEC is set.

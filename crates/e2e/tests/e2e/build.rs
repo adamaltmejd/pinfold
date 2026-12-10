@@ -70,9 +70,9 @@ fn image_work_stays_in_its_own_vm() {
     );
     assert_eq!(built.code, 0, "image build: {built:?}");
 
-    // Sabotage (not run): in core/image/preparation/vz.rs (macOS) or
-    // firecracker.rs (Linux), give the builder VM a NAT network device and
-    // have init configure its route. The direct connection then succeeds.
+    // Sabotage (not run): in core/image/preparation/vz.rs, give the builder
+    // VM a NAT network device and have init configure its route. The direct
+    // connection then succeeds.
     // The RUN step has no route of its own: bash exits 1, not timeout's
     // 124, with the kernel's ENETUNREACH text. Through the proxy
     // example.com answers, and localhost gets the proxy's 403 whose

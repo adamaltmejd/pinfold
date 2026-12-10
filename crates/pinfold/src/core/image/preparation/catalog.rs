@@ -28,11 +28,7 @@ const MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 const CONFIG: &str = "application/vnd.oci.image.config.v1+json";
 /// The one OCI architecture images have here: the host's own, which its
 /// guest kernel runs.
-pub(super) const ARCHITECTURE: &str = if cfg!(target_os = "macos") {
-    "arm64"
-} else {
-    "amd64"
-};
+pub(super) const ARCHITECTURE: &str = "arm64";
 
 fn invalid(detail: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, detail.into())

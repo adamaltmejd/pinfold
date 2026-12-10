@@ -71,7 +71,6 @@ fn home_disk_identity(id: &str) -> io::Result<Option<(u64, u64, i128)>> {
     birth(&path)
 }
 
-#[cfg(target_os = "macos")]
 fn birth(path: &Path) -> io::Result<Option<(u64, u64, i128)>> {
     use std::os::unix::fs::MetadataExt;
     let metadata = match fs::metadata(path) {
@@ -82,40 +81,6 @@ fn birth(path: &Path) -> io::Result<Option<(u64, u64, i128)>> {
     Ok(born
         .ok()
         .map(|born| (metadata.dev(), metadata.ino(), born.as_nanos() as i128)))
-}
-
-// std reads birth time through statx only on glibc.
-#[cfg(target_os = "linux")]
-fn birth(path: &Path) -> io::Result<Option<(u64, u64, i128)>> {
-    use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
-    let mut stat = std::mem::MaybeUninit::<nix::libc::statx>::uninit();
-    // SAFETY: `path` is NUL-terminated and `stat` is written on success.
-    let result = unsafe {
-        nix::libc::statx(
-            nix::libc::AT_FDCWD,
-            path.as_ptr(),
-            0,
-            nix::libc::STATX_INO | nix::libc::STATX_BTIME,
-            stat.as_mut_ptr(),
-        )
-    };
-    if result != 0 {
-        let error = io::Error::last_os_error();
-        return match error.kind() {
-            io::ErrorKind::NotFound => Ok(None),
-            _ => Err(error),
-        };
-    }
-    // SAFETY: statx succeeded.
-    let stat = unsafe { stat.assume_init() };
-    if stat.stx_mask & nix::libc::STATX_BTIME == 0 {
-        return Ok(None);
-    }
-    let dev = nix::libc::makedev(stat.stx_dev_major, stat.stx_dev_minor);
-    let born =
-        i128::from(stat.stx_btime.tv_sec) * 1_000_000_000 + i128::from(stat.stx_btime.tv_nsec);
-    Ok(Some((dev, stat.stx_ino, born)))
 }
 
 /// Whether the last successful home step on the current home disk ran

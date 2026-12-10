@@ -22,7 +22,7 @@ use nix::unistd::{Pid, UnlinkatFlags, unlinkat};
 
 /// A generation directory's socket, and those in its `v` directory.
 const SOCKET: &str = "c.sock";
-const VSOCKETS: [&str; 3] = ["v.sock", "v.sock_1000", "v.sock_3128"];
+const VSOCKETS: [&str; 1] = ["v.sock"];
 /// A generation directory's entries.
 const ENTRIES: &[&[u8]] = &[b"generation", b"c.sock", b"v"];
 
@@ -246,28 +246,11 @@ impl Sockets {
             return Err(io::ErrorKind::TimedOut.into());
         }
         self.validate()?;
-        // Linux's connect checks the socket through its own descriptor.
-        #[cfg(target_os = "macos")]
         check_socket(&self.directory, OsStr::new("c.sock"), false, true)?;
         connect_at(&self.directory, OsStr::new("c.sock"), deadline, None)
     }
 
-    /// Unlink `leaf` in the `v` directory, so the next VMM in this
-    /// generation can bind it, or so nothing can reach it.
-    #[cfg(target_os = "linux")]
-    pub fn remove_vsock(&self, leaf: &str) -> io::Result<()> {
-        self.validate()?;
-        unlink_at(&self.vsock, OsStr::new(leaf), UnlinkatFlags::NoRemoveDir)
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn vsock_directory(&self) -> io::Result<&File> {
-        self.validate()?;
-        Ok(&self.vsock)
-    }
-
-    /// Bind `leaf` in the `v` directory: `v.sock` for VZ on macOS, a
-    /// Firecracker vsock port listener `v.sock_<port>` on Linux.
+    /// Bind `leaf` in the `v` directory (`v.sock` for VZ).
     pub fn bind_vsock(&self, leaf: &str) -> io::Result<std::os::unix::net::UnixListener> {
         self.validate()?;
         bind_at(&self.vsock, OsStr::new(leaf))
@@ -572,7 +555,6 @@ pub(crate) fn connect_shutdown(
     connect_at(&directory, leaf, deadline, None)
 }
 
-#[cfg(target_os = "macos")]
 fn connect_at(
     directory: &File,
     leaf: &OsStr,
@@ -583,60 +565,6 @@ fn connect_at(
     crate::core::pipe::remaining(deadline, cancel, "connect socket")?;
     let socket = socket_at_until(directory, leaf, true, Some(deadline))?;
     Ok(unsafe { std::os::unix::net::UnixStream::from_raw_fd(socket.into_raw_fd()) })
-}
-
-#[cfg(target_os = "linux")]
-fn connect_at(
-    directory: &File,
-    leaf: &OsStr,
-    deadline: Instant,
-    cancel: Option<&AtomicBool>,
-) -> io::Result<std::os::unix::net::UnixStream> {
-    let socket = open_at(directory, leaf, OFlag::O_PATH, Mode::empty()).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            error
-        } else {
-            failure(error)
-        }
-    })?;
-    let metadata = socket.metadata().map_err(failure)?;
-    if metadata.mode() & libc::S_IFMT != libc::S_IFSOCK
-        || metadata.uid() != nix::unistd::getuid().as_raw()
-        || metadata.mode() & 0o7777 != 0o600
-    {
-        return Err(failure("unsafe socket"));
-    }
-    let path = format!("/proc/self/fd/{}", socket.as_raw_fd());
-    use nix::sys::socket::{
-        AddressFamily, SockFlag, SockType, UnixAddr, connect, socket as create_socket,
-    };
-    let connection = create_socket(
-        AddressFamily::Unix,
-        SockType::Stream,
-        SockFlag::SOCK_CLOEXEC | SockFlag::SOCK_NONBLOCK,
-        None,
-    )?;
-    let address = UnixAddr::new(path.as_str())?;
-    loop {
-        // Checked before every attempt, so a retry after the last backoff
-        // never connects past the deadline or after cancellation.
-        let remaining = crate::core::pipe::remaining(deadline, cancel, "connect socket")?;
-        match connect(connection.as_raw_fd(), &address) {
-            Ok(()) => break,
-            Err(nix::errno::Errno::EINPROGRESS | nix::errno::Errno::EINTR) => {
-                wait_connected(connection.as_fd(), deadline, cancel)?;
-                break;
-            }
-            // A full accept queue. Poll cannot signal a free slot, so retry
-            // as a blocking connect would have waited.
-            Err(nix::errno::Errno::EAGAIN) => {
-                std::thread::sleep(remaining.min(Duration::from_millis(10)))
-            }
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Errno::result(unsafe { libc::fcntl(connection.as_raw_fd(), libc::F_SETFL, 0) })?;
-    Ok(std::os::unix::net::UnixStream::from(connection))
 }
 
 fn socket_at_until(
@@ -665,19 +593,11 @@ fn socket_at_until(
     };
     let length =
         (std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len()) as libc::socklen_t;
-    #[cfg(target_os = "macos")]
-    {
-        address.sun_len = length as _;
-    }
+    address.sun_len = length as _;
     let fork_guard = crate::core::process::fork_guard();
-    #[cfg(target_os = "linux")]
-    let socket_type = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
-    #[cfg(target_os = "macos")]
-    let socket_type = libc::SOCK_STREAM;
-    let fd = Errno::result(unsafe { libc::socket(libc::AF_UNIX, socket_type, 0) })?;
+    let fd = Errno::result(unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) })?;
     // SAFETY: socket returned a new descriptor owned here.
     let socket = unsafe { File::from_raw_fd(fd) };
-    #[cfg(target_os = "macos")]
     Errno::result(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) })?;
     if connect {
         Errno::result(unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) })?;

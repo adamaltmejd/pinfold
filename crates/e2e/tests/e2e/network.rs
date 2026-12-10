@@ -4,7 +4,7 @@
 use e2e::{Answer, Exec, Fixture, TestEnv, base_image, box_name};
 use serde_json::{Value, json};
 
-// Linux errno values, from the guest kernel on both runtimes.
+// Linux errno values, from the guest kernel.
 const ENETUNREACH: &str = "101";
 const ECONNRESET: &str = "104";
 const ECONNREFUSED: &str = "111";
@@ -442,7 +442,7 @@ fn only_allowlisted_hosts_get_through() {
         "the model fixture's requests: {requests:?}"
     );
     assert!(requests[0].header("expect").is_empty(), "{requests:?}");
-    // Sabotage (run, Linux): in core/proxy.rs's `parse_request`, answer
+    // Sabotage (not run): in core/proxy.rs's `parse_request`, answer
     // when any member is `100-continue`. The request whose second field
     // holds another expectation then reaches the fixture's 418. Judging
     // only the first or only the last `Expect` field (not run) fails the

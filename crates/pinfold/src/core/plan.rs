@@ -1202,9 +1202,6 @@ impl Plan {
     /// Check a parsed spec, and against the values its `from` entries name
     /// when given.
     pub fn validate(&self, values: Option<&Values>) -> Result<(), String> {
-        if cfg!(target_os = "linux") && self.mounts.iter().any(|m| m.kind == MountKind::Share) {
-            return Err(invalid("share mounts are unsupported on Linux"));
-        }
         if !valid_name(&self.name) {
             return Err(invalid(format!(
                 "name {:?} must start alphanumeric and hold only [A-Za-z0-9._-]",
@@ -1244,11 +1241,6 @@ impl Plan {
                 }
             }
             host_directory("mount host", &mount.host)?;
-            // A Linux box copies the whole tree at each start.
-            #[cfg(target_os = "linux")]
-            unreadable(&mount.host).map_err(|(path, error)| {
-                invalid(format!("mount host {}: {error}", path.display()))
-            })?;
         }
         let mut names = std::collections::BTreeSet::new();
         for disk in &self.disks {
@@ -1552,31 +1544,8 @@ impl Plan {
     }
 }
 
-/// The disks and mounts one box attaches: what the pinned x86_64
-/// Firecracker's 17 VirtIO devices leave after init, root, vsock and the
-/// balloon, on both platforms.
+/// The maximum number of disks and mounts one box attaches.
 const MAX_ATTACHMENTS: usize = 13;
-
-/// Refuse the first entry under `dir` the user cannot read: a directory
-/// it cannot list or a file it cannot open. Symlinks are copied as links.
-#[cfg(target_os = "linux")]
-fn unreadable(dir: &Path) -> Result<(), (PathBuf, std::io::Error)> {
-    use nix::unistd::{AccessFlags, access};
-    let entries = std::fs::read_dir(dir).map_err(|error| (dir.to_path_buf(), error))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| (dir.to_path_buf(), error))?;
-        let path = entry.path();
-        let kind = entry.file_type().map_err(|error| (path.clone(), error))?;
-        if kind.is_dir() {
-            access(&path, AccessFlags::R_OK | AccessFlags::X_OK)
-                .map_err(|error| (path.clone(), error.into()))?;
-            unreadable(&path)?;
-        } else if kind.is_file() {
-            access(&path, AccessFlags::R_OK).map_err(|error| (path.clone(), error.into()))?;
-        }
-    }
-    Ok(())
-}
 
 /// Refuse `path` unless it is a host directory.
 fn host_directory(what: &str, path: &Path) -> Result<(), String> {

@@ -1,10 +1,9 @@
-//! Low-level Linux syscall helpers shared between host VMM jail and `pinfold-init`.
+//! Low-level Linux guest syscall helpers for `pinfold-init`.
 
 use std::io;
 
 /// Drop every capability outside the `keep` mask from the bounding set. Needs
-/// `CAP_SETPCAP`, so it comes before [`set_capabilities`]. Only system
-/// calls: the VMM jail's child runs it between `clone` and `execve`.
+/// `CAP_SETPCAP`, so it comes before [`set_capabilities`]. Only system calls.
 pub(crate) fn drop_bounding(keep: u64) -> io::Result<()> {
     use nix::libc;
     for capability in 0..64 {

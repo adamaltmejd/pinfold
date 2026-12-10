@@ -1,10 +1,10 @@
 #!/bin/sh
-# Builds pinfold's guest kernel for the build host's architecture into the
-# directory $1: vmlinux-$KERNEL for Firecracker on x86_64, Image-$KERNEL for
-# Virtualization.framework on aarch64. Pins are in ./pins, Firecracker's
-# version in vmm.toml. GUEST_FIRECRACKER and GUEST_CONFIG_SHA256 build for a
-# Firecracker version vmm.toml does not pin yet, so its release exists
-# before the nightly repin moves to it.
+# Builds pinfold's arm64 Linux guest kernel (Image-$KERNEL for
+# Virtualization.framework) into the directory $1. Runs natively on Linux
+# aarch64. Pins are in ./pins, the Firecracker guest-config version in
+# vmm.toml. GUEST_FIRECRACKER and GUEST_CONFIG_SHA256 build for a version
+# vmm.toml does not pin yet, so its release exists before the nightly repin
+# moves to it.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -13,10 +13,6 @@ FIRECRACKER=v$(sed -n 's/^version = "\([^+"]*\)+[^"]*"$/\1/p' "$here/../crates/p
 FIRECRACKER=${GUEST_FIRECRACKER:-$FIRECRACKER}
 arch=$(uname -m)
 case $arch in
-x86_64)
-	CONFIG_SHA256=$X86_64_CONFIG_SHA256
-	image=vmlinux name=vmlinux-$KERNEL edits=
-	;;
 aarch64)
 	CONFIG_SHA256=$AARCH64_CONFIG_SHA256
 	# Spec: virtio-fs for shares.
@@ -61,7 +57,7 @@ echo "$CONFIG_SHA256  .config" | sha256sum -c --quiet -
 make -s olddefconfig
 grep -qx 'CONFIG_IKCONFIG_PROC=y' .config
 grep -qx '# CONFIG_VSOCKETS_LOOPBACK is not set' .config
-[ -z "$edits" ] || grep -qx 'CONFIG_VIRTIO_FS=y' .config
+grep -qx 'CONFIG_VIRTIO_FS=y' .config
 make -s -j"$(nproc)" "${image##*/}"
 
 cp "$image" "$out/$name"

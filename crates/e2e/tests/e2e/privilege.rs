@@ -7,19 +7,16 @@ use std::process::Command;
 use e2e::{TestEnv, base_image, box_name, run};
 use serde_json::json;
 
-// Linux errno values, from the guest kernel on both runtimes.
+// Linux errno values, from the guest kernel.
 const ENOSPC: &str = "28";
 const EROFS: &str = "30";
 const NO_CAPABILITIES: &str = "0000000000000000";
-/// unshare(2), from the kernel's syscall table for the guest's architecture.
-#[cfg(target_arch = "aarch64")]
+/// unshare(2), from the arm64 Linux guest kernel's syscall table.
 const SYS_UNSHARE: u32 = 97;
-#[cfg(target_arch = "x86_64")]
-const SYS_UNSHARE: u32 = 272;
 const CLONE_NEWUSER: u32 = 0x1000_0000;
 
 /// `/proc/PID/status` fields, from its text.
-pub(crate) fn status(text: &str) -> BTreeMap<String, String> {
+fn status(text: &str) -> BTreeMap<String, String> {
     text.lines()
         .filter_map(|line| line.split_once(':'))
         .map(|(key, value)| (key.to_string(), value.trim().to_string()))
@@ -140,8 +137,7 @@ fn nothing_can_gain_privileges() {
         }
     }
 
-    // A second box boots another kernel: a different boot_id, and on Linux
-    // neither is the host's.
+    // A second box boots another kernel: a different boot_id.
     // Sabotage: in core/runtime/mod.rs's `runtime::exec`, open the first
     // box's sockets whatever the name. Every check above still passes;
     // the two boot_ids then match.
@@ -154,12 +150,4 @@ fn nothing_can_gain_privileges() {
     };
     let (first, second) = (boot_id(&name), boot_id(&other));
     assert_ne!(first, second, "two boxes share a kernel");
-    #[cfg(target_os = "linux")]
-    {
-        let host = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
-        assert!(
-            ![&first, &second].contains(&&host.trim().to_string()),
-            "a box runs on the host's kernel"
-        );
-    }
 }

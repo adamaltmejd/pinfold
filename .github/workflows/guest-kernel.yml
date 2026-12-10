@@ -11,11 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       firecracker:
-        description: Firecracker version to build for, like v1.18.0; empty for vmm.toml's
-        type: string
-        default: ""
-      config_sha256_x86_64:
-        description: sha256 of that version's x86_64 guest config; required with firecracker
+        description: Firecracker guest-config version to build for, like v1.18.0; empty for vmm.toml's
         type: string
         default: ""
       config_sha256_aarch64:
@@ -28,16 +24,8 @@ permissions:
 
 jobs:
   build:
-    name: Build ${{ matrix.arch }}
-    # build.sh builds for the runner's architecture.
-    strategy:
-      matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-26.04
-          - arch: aarch64
-            runner: ubuntu-26.04-arm
-    runs-on: ${{ matrix.runner }}
+    name: Build aarch64
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,7 +40,7 @@ jobs:
       - name: Build
         env:
           GUEST_FIRECRACKER: ${{ inputs.firecracker }}
-          GUEST_CONFIG_SHA256: ${{ inputs[format('config_sha256_{0}', matrix.arch)] }}
+          GUEST_CONFIG_SHA256: ${{ inputs.config_sha256_aarch64 }}
         run: |
           if [ -n "$GUEST_FIRECRACKER$GUEST_CONFIG_SHA256" ]; then
             echo "$GUEST_FIRECRACKER" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'
@@ -62,7 +50,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: guest-kernel-${{ matrix.arch }}
+          name: guest-kernel-aarch64
           path: dist/*
           if-no-files-found: error
 
@@ -99,12 +87,10 @@ jobs:
           firecracker=v$(sed -n 's/^version = "\([^+"]*\)+[^"]*"$/\1/p' crates/pinfold/vmm.toml)
           firecracker=${GUEST_FIRECRACKER:-$firecracker}
           tag="guest-kernel-$KERNEL-firecracker-$firecracker"
-          for kernel in "vmlinux-$KERNEL" "Image-$KERNEL"; do
-            if [ ! -s "dist/$kernel" ]; then
-              echo "dist/$kernel is missing" >&2
-              exit 1
-            fi
-          done
+          if [ ! -s "dist/Image-$KERNEL" ]; then
+            echo "dist/Image-$KERNEL is missing" >&2
+            exit 1
+          fi
           # The list includes drafts.
           release=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
             --jq ".[] | select(.tag_name == \"$tag\")" | jq -s .)
@@ -129,7 +115,7 @@ jobs:
               exit 1
             fi
           else
-            printf 'Guest kernel %s from Firecracker %s guest configs: vmlinux for Firecracker on x86_64, Image for Virtualization.framework on aarch64.\n\n## Caller changes\n\nNone\n' \
+            printf 'Guest kernel %s from Firecracker %s aarch64 guest config: Image for Virtualization.framework.\n\n## Caller changes\n\nNone\n' \
               "$KERNEL" "$firecracker" >"$RUNNER_TEMP/notes"
             gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
               --title "$tag" --notes-file "$RUNNER_TEMP/notes" dist/*

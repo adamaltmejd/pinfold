@@ -1,17 +1,11 @@
 //! Image preparation (builds) and completed image representations, owned
-//! by pinfold. The job flow and its disks are shared; `firecracker` and
-//! `vz` start, watch and stop its VMs.
+//! by pinfold. The job flow and its disks live in `job`; `vz` starts,
+//! watches and stops its VMs.
 
 pub(crate) mod catalog;
-#[cfg(target_os = "linux")]
-mod firecracker;
 mod job;
-#[cfg(target_os = "macos")]
 mod vz;
 
-#[cfg(target_os = "linux")]
-use firecracker as vmm;
-#[cfg(target_os = "macos")]
 use vz as vmm;
 
 use std::fs::{self, File};

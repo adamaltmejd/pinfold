@@ -48,8 +48,7 @@ pub(crate) enum Status {
 
 /// A start asks for the relay only in a Rex pane, with terminals.
 pub(crate) fn wanted() -> bool {
-    cfg!(target_os = "macos")
-        && std::env::var_os("REX_BLOCK").is_some()
+    std::env::var_os("REX_BLOCK").is_some()
         && io::stdin().is_terminal()
         && io::stdout().is_terminal()
         && io::stderr().is_terminal()
@@ -63,9 +62,7 @@ fn leaf(id: &str) -> String {
 /// Remove this project's socket. Only a caller that has established that
 /// no owner is live, and none can start, may call this.
 pub(crate) fn remove_left(id: &str) {
-    if cfg!(target_os = "macos") {
-        let _ = HostSocket::remove_left(&leaf(id));
-    }
+    let _ = HostSocket::remove_left(&leaf(id));
 }
 
 /// Print a start's outcome on stderr. An absent `rex` prints nothing.

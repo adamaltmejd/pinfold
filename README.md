@@ -1,9 +1,9 @@
 # pinfold
 
-Run a coding agent in a disposable micro-VM: Virtualization.framework on
-macOS, Firecracker on Linux. By default a macOS project shares your folder with
-the box, `.git` included, so the agent commits with ordinary Git. A Linux
-project uses a private disk that starts empty (macOS can use one too).
+Run a coding agent in a disposable micro-VM on macOS (Apple
+Virtualization.framework). By default a project shares your folder with
+the box, `.git` included, so the agent commits with ordinary Git; you can
+also choose a private disk that starts empty.
 Network egress goes through an allowlisting proxy.
 
 - **Interactive:** `pinfold -- pi`, `pinfold -- claude` or `pinfold -- sh`.
@@ -18,29 +18,15 @@ included. See [Mounts](docs/ARCHITECTURE.md#mounts),
 
 ## Requirements
 
-| Host | Runtime |
-|---|---|
-| macOS 26+, Apple silicon | none; the state root must be on APFS |
-| Linux x64, kernel 6.10+ | `/dev/kvm` for the user (the `kvm` group), unprivileged user namespaces, Landlock and e2fsprogs |
-
-A disk project's Git remote expects host Git 2.29 or later.
-
-On Ubuntu 24.04+, AppArmor may restrict user namespaces. If a launch is
-refused as `runtime` naming `userns-apparmor`, load pinfold's profile
-once, as root. It attaches to the path of the executable that prints it,
-so run these with the installed binary, and again after moving it:
-
-```sh
-pinfold apparmor-profile | sudo tee /etc/apparmor.d/pinfold >/dev/null
-sudo apparmor_parser -r /etc/apparmor.d/pinfold
-```
+- macOS 26+, Apple silicon; the state root must be on APFS.
+- A disk project's Git remote expects host Git 2.29 or later.
 
 ## Install
 
-Each release carries a binary per host and `SHA256SUMS`. Download them
-from the release page, or on a private repository with
+Each release carries the macOS (Apple silicon) binary and `SHA256SUMS`.
+Download them from the release page, or on a private repository with
 `gh release download v<version> -R <owner>/pinfold`. Then verify and
-install. macOS (Apple silicon):
+install:
 
 ```sh
 shasum -a 256 -c --ignore-missing SHA256SUMS
@@ -58,34 +44,19 @@ only reports it. Close boxes and other pinfold commands first; the install
 directory must be writable. Interactive `pinfold -- CMD` launches show at
 most one update notice a day; `PINFOLD_NO_UPDATE_CHECK=1` turns it off.
 
-The macOS binary is not notarized. Clear a browser download's quarantine
+The binary is not notarized. Clear a browser download's quarantine
 with `xattr -d com.apple.quarantine pinfold-*`.
 
-Linux, a static musl binary:
-
-```sh
-sha256sum -c --ignore-missing SHA256SUMS
-mkdir -p ~/.local/bin
-install -m 0755 pinfold-*-x86_64-unknown-linux-musl ~/.local/bin/pinfold
-ln -sf pinfold ~/.local/bin/git-remote-pinfold
-```
-
-Or build from a checkout; `rust-toolchain.toml` pins the toolchain:
+Or build from a checkout (`rust-toolchain.toml` pins the toolchain; needs
+`zig` and `cargo-zigbuild` via `cargo install cargo-zigbuild` to cross-build
+the embedded Linux guest init):
 
 ```sh
 mkdir -p ~/.local/bin
-
-# macOS, with zig and cargo-zigbuild (cargo install cargo-zigbuild)
 rustup target add aarch64-unknown-linux-musl
 cargo build --release
 scripts/sign.sh target/release/pinfold
 install -m 0755 target/release/pinfold ~/.local/bin/pinfold
-ln -sf pinfold ~/.local/bin/git-remote-pinfold
-
-# Linux
-rustup target add x86_64-unknown-linux-musl
-cargo build --release --target x86_64-unknown-linux-musl
-install -m 0755 target/x86_64-unknown-linux-musl/release/pinfold ~/.local/bin/pinfold
 ln -sf pinfold ~/.local/bin/git-remote-pinfold
 ```
 
@@ -100,10 +71,9 @@ pinfold -- pi
 On the first interactive run, of `pinfold -- CMD` or `pinfold start`,
 choose the profile and confirm the settings. If your shell sets
 `PINFOLD_PROFILE`, that selects the profile. Unset it to choose a
-different one. On macOS you also choose how the box sees the folder:
+different one. You also choose how the box sees the folder:
 share it (the default), so the box edits it and its Git metadata, or use
-an isolated project disk, which starts empty. Linux always uses a project
-disk. If
+an isolated project disk, which starts empty. If
 the selected managed image is missing, pinfold offers to run `pinfold
 build`, which needs network access, and then starts your command. An explicit `image`
 must already be available locally. Rebuild with `pinfold build` if a later
@@ -213,8 +183,8 @@ box Git at the same moment can lose commits or record files as deleted
 that runs `pinfold` and in host tools that poll `git status`; unless it is
 exactly `0`, `pinfold -- CMD` warns `git-optional-locks` on stderr. It does not cover
 host `git diff` or host commits while the box commits. There is no crossing;
-the Git remote refuses as `share-no-crossing`. To select disk behavior on
-macOS, set this in the project’s configuration:
+the Git remote refuses as `share-no-crossing`. To select disk behavior,
+set this in the project’s configuration:
 
 ```toml
 mounts = [{ host = ".", kind = "disk" }]
@@ -246,8 +216,6 @@ Do not use `git pull box`, a refspec such as `git fetch box main:other` or
 `--prune`: they let the box's branches reach or delete your refs.
 Without a running box, crossing starts a transient one on the project
 disk, without egress.
-
-On Linux a folder outside Git is refused as `not-git`.
 
 To save a stopped disk into a new host directory, run
 `pinfold disk export NAME DEST [--image IMAGE]`. It uses the local `base`
@@ -323,7 +291,7 @@ Treat the box's output and branches as untrusted. The
 [pinfold-delegate](skills/pinfold-delegate/SKILL.md) skill teaches an
 agent this; copy its directory into the agent's skills directory.
 
-## Rex on macOS
+## Rex
 
 Bundled profiles do not ship Rex. To use it, install the Linux `rex` in
 your own profile or project image, from Superlogical's package repository:
@@ -346,7 +314,7 @@ disk; shares use host files directly. To start fresh:
 1. Finish every command. For a disk Git project, commit guest work you want
    to keep, run `git fetch box`, inspect the commits, then merge or give them a host
    branch to retain them. Stop a kept box with `pinfold stop`.
-   Use `disk export` for other files in `/work`, including an explicit macOS disk
+   Use `disk export` for other files in `/work`, including an explicit disk
    project outside Git. Share edits are already on the host.
 2. Run `pinfold config --json`. Read the exact names from `project.disks.home`
    and `project.disks.project` (null for a share).
@@ -391,15 +359,13 @@ dataset's documentation, add read-only folders after the project mount in
 the project's configuration. `host` is absolute or `~/…`, a real path
 with no links, outside the project; `guest` is where the box sees it.
 The box can read everything in the folder and send it to any allowed
-host. A change applies at the next box start. On Linux each start copies
-each folder, taking time and host disk space in proportion to its size, and
-the project mount is `kind = "disk"`.
+host. A change applies at the next box start.
 
 ```toml
 mounts = [{ host = ".", kind = "share" }, { host = "~/notes/dataset", guest = "/notes" }]
 ```
 
-On macOS a folder with `kind = "share"` is also writable by the box.
+A folder with `kind = "share"` is also writable by the box.
 
 For disposable Rust build outputs:
 
