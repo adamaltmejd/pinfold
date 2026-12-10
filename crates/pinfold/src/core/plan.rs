@@ -157,6 +157,14 @@ impl Route {
         }
     }
 
+    fn scope_key(&self) -> (&[String], &[String]) {
+        match self {
+            Route::Address(_) => (&[], &[]),
+            Route::Inject(inject) => (&inject.methods, &inject.paths),
+            Route::Login(login) => (&login.methods, &login.paths),
+        }
+    }
+
     fn credential(&self) -> Result<Credential<'_>, String> {
         Ok(match self {
             Route::Address(_) => Credential::None,
@@ -227,14 +235,21 @@ impl<'de> Deserialize<'de> for Route {
                     };
                     match value {
                         Some(value) if key == "headers" => object.insert(key, value),
-                        Some(value @ (serde_json::Value::String(_) | serde_json::Value::Null)) => {
+                        Some(value @ serde_json::Value::Array(_))
+                            if matches!(key.as_str(), "methods" | "paths") =>
+                        {
+                            object.insert(key, value)
+                        }
+                        Some(value @ (serde_json::Value::String(_) | serde_json::Value::Null))
+                            if !matches!(key.as_str(), "methods" | "paths") =>
+                        {
                             object.insert(key, value)
                         }
                         _ => {
-                            let expected = if key == "headers" {
-                                "a map"
-                            } else {
-                                "a string"
+                            let expected = match key.as_str() {
+                                "headers" => "a map",
+                                "methods" | "paths" => "an array",
+                                _ => "a string",
                             };
                             return Err(A::Error::custom(format!(
                                 "route key `{key}`: invalid type, expected {expected}"
@@ -305,6 +320,20 @@ pub struct Login {
     /// The origin to dial instead of the harness's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// Optional HTTP method allowlist (e.g., `["GET", "POST"]`).
+    #[serde(
+        default,
+        deserialize_with = "scope_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub methods: Vec<String>,
+    /// Optional segment-boundary path prefix allowlist (e.g., `["/v1"]`).
+    #[serde(
+        default,
+        deserialize_with = "scope_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub paths: Vec<String>,
 }
 
 /// An injecting route: the credential stays in the proxy's process.
@@ -315,6 +344,20 @@ pub struct Inject {
     pub to: String,
     #[serde(default)]
     pub headers: BTreeMap<String, Header>,
+    /// Optional HTTP method allowlist (e.g., `["GET", "POST"]`).
+    #[serde(
+        default,
+        deserialize_with = "scope_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub methods: Vec<String>,
+    /// Optional segment-boundary path prefix allowlist (e.g., `["/v1"]`).
+    #[serde(
+        default,
+        deserialize_with = "scope_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub paths: Vec<String>,
 }
 
 /// One injected header: `prefix` then the value of its [`Source`]. Only
@@ -339,6 +382,18 @@ pub enum Source {
 /// never read as absent.
 fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     String::deserialize(deserializer).map(Some)
+}
+
+/// A present route scope list must be non-empty; normalize order and duplicates
+/// so equality, shared-host checks and launch records agree.
+fn scope_list<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let mut values = Vec::<String>::deserialize(deserializer)?;
+    if values.is_empty() {
+        return Err(serde::de::Error::custom("must not be empty"));
+    }
+    values.sort();
+    values.dedup();
+    Ok(values)
 }
 
 /// The box spec's env map, each entry's decoding error naming its key.
@@ -750,6 +805,8 @@ impl Login {
                     prefix: prefix.to_string(),
                 },
             )]),
+            methods: Vec::new(),
+            paths: Vec::new(),
         };
         let (_, headers) = inject.resolve(route, values)?;
         // `values` holds the token, so its one header was resolved.
@@ -1275,10 +1332,11 @@ impl Plan {
                             if shared.to.trim_end_matches('/')
                                 != serving.to.trim_end_matches('/')
                                 || shared.base_path != serving.base_path
-                                || first.credential()? != route.credential()? =>
+                                || first.credential()? != route.credential()?
+                                || first.scope_key() != route.scope_key() =>
                         {
                             return Err(invalid(format!(
-                                "routes {other:?} and {name:?} both serve {} with different upstreams or credentials",
+                                "routes {other:?} and {name:?} both serve {} with different upstreams, credentials or scopes",
                                 serving.name
                             )));
                         }
@@ -1301,12 +1359,16 @@ impl Plan {
                             return Err(invalid(detail));
                         }
                     }
-                    Route::Inject(inject) => match values {
-                        Some(values) => _ = inject.resolve(name, values)?,
-                        None => _ = inject.check()?,
-                    },
+                    Route::Inject(inject) => {
+                        validate_scope(name, &inject.methods, &inject.paths, false)?;
+                        match values {
+                            Some(values) => _ = inject.resolve(name, values)?,
+                            None => _ = inject.check()?,
+                        }
+                    }
                     Route::Login(login) => {
                         login.check(name)?;
+                        validate_scope(name, &login.methods, &login.paths, login.is_github())?;
                         // pi takes one login route per pi provider, the
                         // other agents one each.
                         if login.is_pi() {
@@ -1563,6 +1625,48 @@ pub(crate) fn valid_mount_path(path: &Path) -> bool {
         .as_encoded_bytes()
         .iter()
         .any(|byte| *byte < 0x20 || *byte == 0x7f)
+}
+
+fn validate_scope(
+    name: &str,
+    methods: &[String],
+    paths: &[String],
+    is_github: bool,
+) -> Result<(), String> {
+    for method in methods {
+        let valid = !method.is_empty()
+            && method.bytes().all(|byte| {
+                byte.is_ascii_uppercase()
+                    || byte.is_ascii_digit()
+                    || b"!#$%&'*+-.^_`|~".contains(&byte)
+            });
+        if !valid {
+            return Err(invalid(format!(
+                "route {name:?} method {method:?} must be an uppercase HTTP method token"
+            )));
+        }
+    }
+    if is_github && !paths.is_empty() {
+        return Err(invalid(format!(
+            "github login route {name:?} does not support `paths`"
+        )));
+    }
+    for path in paths {
+        let valid = path.starts_with('/')
+            && (path == "/" || !path.ends_with('/'))
+            && !path.contains(['?', '#', '\\', '%', ';'])
+            && !path.contains("//")
+            && !path.bytes().any(|byte| byte < 0x20 || byte == 0x7f)
+            && !path
+                .split('/')
+                .any(|segment| segment == "." || segment == "..");
+        if !valid {
+            return Err(invalid(format!(
+                "route {name:?} path prefix {path:?} must be a canonical path starting with `/` without `%`, `;`, `\\`, `//`, trailing `/`, `.`, or `..`"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// A plain route's value: a host and an explicit port in 1–65535, nothing

@@ -355,8 +355,8 @@ fn credentials_stay_on_the_host() {
                  E2E_OP = {{ from = \"{env_reference}\" }}\n\
                  E2E_LITERAL = \"{literal}\"\n\
                  [routes]\n\
-                 \"inject.internal\" = {{ to = \"http://{}\", headers = {{ \"X-E2E-Key\" = {{ from = \"E2E_INJECTED\", prefix = \"Key \" }} }} }}\n\
-                 \"claude.login\" = {{ login = \"claude\", from = \"{claude_op}\", to = \"http://{}\" }}\n\
+                 \"inject.internal\" = {{ to = \"http://{}\", headers = {{ \"X-E2E-Key\" = {{ from = \"E2E_INJECTED\", prefix = \"Key \" }} }}, methods = [\"GET\"], paths = [\"/v1\"] }}\n\
+                 \"claude.login\" = {{ login = \"claude\", from = \"{claude_op}\", to = \"http://{}\", methods = [\"POST\"], paths = [\"/v1\"] }}\n\
                  \"github.login\" = {{ login = \"github\", from = \"{claude_reference}\", to = \"http://{}\" }}\n\
                  \"openrouter.login\" = {{ login = \"pi\", provider = \"openrouter\", from = \"E2E_PI_LOGIN\", to = \"http://{}\" }}\n",
                 inject.route(),
@@ -429,22 +429,74 @@ fn credentials_stay_on_the_host() {
     );
 
     // The injecting route replaces the guest's own value, sent in another
-    // letter case.
+    // letter case, and enforces optional `methods` and `paths` scoping.
     // Sabotage (not run): in proxy.rs's `forward`, compare the injected names
     // with `==`. The fixture then also receives the box's own `x-e2e-key`.
+    // Sabotage (named): in proxy.rs's `check_scope`, skip the segment-boundary
+    // check, `;` check, or percent-decoded traversal check, or stop stripping
+    // `X-HTTP-Method-Override` in `route()`. An out-of-scope request then
+    // reaches the injecting fixture (418) or the override header arrives.
     let curl =
         |args: &str| format!("curl -sS --max-time 20 -o /dev/null -w '%{{http_code}}\\n' {args}");
     assert_eq!(
         ask(&curl(
-            "-H 'x-e2e-key: pfbox-inject' http://inject.internal/"
+            "-H 'x-e2e-key: pfbox-inject' -H 'X-HTTP-Method-Override: DELETE' \
+             -H 'X-Original-URL: /admin' http://inject.internal/v1/ok"
         )),
         ["418"]
     );
+    assert_eq!(
+        ask(&curl("http://inject.internal/v1")),
+        ["418"],
+        "exact prefix match"
+    );
+    assert_eq!(
+        ask(&curl("'http://inject.internal/v1/ok?x=/../'")),
+        ["418"],
+        "query containing /../ is allowed"
+    );
     let requests = inject.requests();
-    assert_eq!(requests.len(), 1, "requests at the injecting fixture");
+    assert_eq!(requests.len(), 3, "requests at the injecting fixture");
     assert!(
         requests[0].header("x-e2e-key") == [format!("Key {injected}")],
         "x-e2e-key is not the host's value alone"
+    );
+    assert_eq!(
+        requests[0].header("x-http-method-override"),
+        Vec::<&str>::new(),
+        "method-override header was not stripped"
+    );
+    assert_eq!(
+        requests[0].header("x-original-url"),
+        Vec::<&str>::new(),
+        "path-override header was not stripped"
+    );
+    for (args, label) in [
+        ("-X POST http://inject.internal/v1/ok", "method"),
+        ("http://inject.internal/v10/ok", "segment boundary"),
+        (
+            "--path-as-is http://inject.internal/v1/../secret",
+            "raw dotdot",
+        ),
+        (
+            "--path-as-is 'http://inject.internal/v1/..;/secret'",
+            "matrix dotdot",
+        ),
+        (
+            "--path-as-is http://inject.internal/v1/%2e%2e/secret",
+            "encoded dotdot",
+        ),
+        (
+            "--path-as-is http://inject.internal/v1/%2fsecret",
+            "encoded slash",
+        ),
+    ] {
+        assert_eq!(ask(&curl(args)), ["403"], "route scope refusal: {label}");
+    }
+    assert_eq!(
+        inject.requests().len(),
+        3,
+        "out-of-scope requests must not reach the injecting fixture"
     );
 
     let log = env.state_home().join("pinfold/runs");
@@ -458,6 +510,20 @@ fn credentials_stay_on_the_host() {
         }
         lines
     };
+
+    let scoped_refusals: Vec<_> = decisions()
+        .into_iter()
+        .filter(|line| {
+            line["host"] == "inject.internal"
+                && line["decision"] == "refused"
+                && line["reason"] == "route scope"
+        })
+        .collect();
+    assert_eq!(
+        scoped_refusals.len(),
+        6,
+        "expected 6 route scope refusals in egress log: {scoped_refusals:?}"
+    );
 
     // The GitHub route replaces the guest's own mixed-case Authorization
     // and drops its X-Api-Key at its hosts, over TLS the box trusts with no
@@ -603,14 +669,41 @@ fn credentials_stay_on_the_host() {
     );
 
     // Through the Claude login route too, the guest's own Authorization and
-    // X-Api-Key are dropped and the host's Bearer alone arrives. The same
-    // `login_removals` sabotage as above makes this fail.
+    // X-Api-Key are dropped, the host's Bearer alone arrives, and `methods`
+    // and `paths` scoping is enforced over TLS. The same `login_removals`
+    // sabotage as above makes credential stripping fail.
+    // Sabotage (named): drop `scope` in the login arm of `Rules::new` in
+    // proxy.rs. Out-of-scope TLS requests then reach the Claude fixture.
     assert_eq!(
         ask(&curl(&format!(
             "-d '{claude_prompt}' -H 'AuThorization: Bearer pfbox-ca' \
              -H 'x-API-key: pfbox-ck' https://api.anthropic.com/v1/messages"
         ))),
         ["200"]
+    );
+    let claude_before = decisions().len();
+    for (args, label) in [
+        ("https://api.anthropic.com/v1/messages", "login TLS method"),
+        (
+            &format!("-d '{claude_prompt}' https://api.anthropic.com/v2/messages"),
+            "login TLS path",
+        ),
+    ] {
+        assert_eq!(ask(&curl(args)), ["403"], "route scope refusal: {label}");
+    }
+    let claude_refusals: Vec<_> = decisions()[claude_before..]
+        .iter()
+        .filter(|line| {
+            line["host"] == "api.anthropic.com"
+                && line["decision"] == "refused"
+                && line["reason"] == "route scope"
+        })
+        .cloned()
+        .collect();
+    assert_eq!(
+        claude_refusals.len(),
+        2,
+        "expected 2 TLS login route scope refusals: {claude_refusals:?}"
     );
     let requests = claude.requests();
     assert_eq!(requests.len(), 1, "requests at the Claude fixture");

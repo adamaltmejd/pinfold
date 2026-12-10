@@ -154,10 +154,14 @@ Not protected:
 - CDN fronting beyond the SNI check on hosts that are not routed.
 - Allowlisted services that accept writes (GitHub with a token, registries).
 - A login or injecting route gives every process in the box the host
-  credential's authority over every path at each host it serves, for
-  every request any client sends there. It does not restrict provider
-  operations, inspect request bodies, or prevent an upstream from returning
-  credentials in its response.
+  credential's authority over every path and method permitted by its
+  optional `methods` and `paths` scope (every path and method when omitted)
+  at each host it serves, for every request any client sends there. It does
+  not restrict provider operations inside an allowed path, inspect request
+  bodies, guard against upstream double-decoding (`%252e`), query-parameter
+  method overrides (`_method`), or upstream-specific path normalization
+  beyond single-encoded `/`, `\`, `.`, `;` and control characters, or
+  prevent an upstream from returning credentials in its response.
 - A box that does not trust its CA, or pins certificates, cannot reach
   routed hosts. Trust in the box is configuration, not a control.
 - Configuration is keyed by the project id (Terms). Another repository
@@ -309,7 +313,7 @@ pinfold box down BOX              # asks its owner to tear down; an absent box e
 pinfold box list --label KEY[=VALUE]…      # JSON lines; repeat --label to AND filters
 pinfold box prune                 # remove boxes whose `up` is gone, print each removed
 pinfold box inspect RUN           # one JSON object: a run's retained records
-pinfold box events RUN [--limit N] [--after CURSOR]   # one JSON object: a page of a run's egress log
+pinfold box events RUN [--limit N] [--after CURSOR] [--follow]   # one JSON object page, or JSON lines with --follow
 pinfold disk list [--json]        # managed disks and their recorded origins
 pinfold disk rm NAME|--all [--json] # unattached disks in this state root
 pinfold disk export NAME DEST [--image IMAGE] [--json] # untrusted files into a new directory
@@ -650,8 +654,10 @@ The launch record is written once, atomically, after startup completes
 cleanup removes the run's directory:
 
 ```json
-{"run_id":ID,"box":NAME,"time":RFC3339,"pinfold":VERSION,"runtime":{"name":"vz"|"firecracker","version":V},"image":{"id":ID,"ref":REF},"profile":NAME|null,"labels":{…},"mounts":[{"host":PATH,"guest":PATH,"kind":"readonly"|"share"}],"disks":[{"name":NAME,"guest":PATH,"readonly":BOOL}],"env":[NAME,…],"egress":{"allow":[…],"routes":{NAME:{"kind":"host-service"|"injecting"|"login","to":TARGET}}}|null,"cpus":N,"memory":M}
+{"run_id":ID,"box":NAME,"time":RFC3339,"pinfold":VERSION,"runtime":{"name":"vz"|"firecracker","version":V},"image":{"id":ID,"ref":REF},"profile":NAME|null,"labels":{…},"mounts":[{"host":PATH,"guest":PATH,"kind":"readonly"|"share"}],"disks":[{"name":NAME,"guest":PATH,"readonly":BOOL}],"env":[NAME,…],"egress":{"allow":[…],"routes":{NAME:{"kind":"host-service"|"injecting"|"login","to":TARGET,"methods":[…],"paths":[…]}}}|null,"cpus":N,"memory":M}
 ```
+
+`methods` and `paths` appear on a route entry only when set.
 
 `runtime.version` is the pinned VMM artifacts' version (Pinned
 artifacts) on Linux and the macOS version on macOS, where VZ ships with
@@ -709,7 +715,12 @@ oldest first, at most `--limit` lines (1–100, default 100) and 64 KiB:
 `next` is an opaque cursor after the last returned line; `more` is true
 when complete lines remained past it at the read. A line that is not a JSON
 object, or exceeds 64 KiB, appears in place as `{"unreadable":true}`. An
-incomplete final line is not returned.
+incomplete final line is not returned. With `--follow` (mutually exclusive
+with `--limit`), `events` streams each complete line from `--after` as a
+JSON line `{"next":CURSOR,"event":{…}}` until `terminal.json` appears, the
+run's box is no longer live, or stdout closes. Unlike paged `events`, `--follow` errors instead of returning
+`"state":"unavailable"` when the egress log cannot be read (and drains
+once and exits if the launch record is absent).
 
 `STATE` is `available`, `not-observed` (no terminal record: the run is live,
 or its owner died without one), `not-applicable` (no egress), or
@@ -1039,10 +1050,10 @@ identifies it.
   their real names on port 443; the route's name is only its label. An
   `https` target that is an IP address, ends in a dot or is on another
   port is refused as `spec`. A routed host needs no allowlist entry. Two routes may serve
-  one host only with the same upstream, a trailing `/` aside, and the
-  same credential (the same
+  one host only with the same upstream, a trailing `/` aside, the same
+  credential (the same
   header names, `from` sources and prefixes, or both the host's Codex
-  login); otherwise `spec`. A route label equal to a routed host,
+  login), and the same optional `methods` and `paths` scope; otherwise `spec`. A route label equal to a routed host,
   ignoring ASCII case, is refused as `spec`. Plain HTTP to a routed host
   is refused 403 `route`.
 - **Interception:** at start, after routes resolve, the owner generates
@@ -1072,7 +1083,21 @@ identifies it.
   trust the CA; Java's own keystore is untouched, so Java fails at routed
   hosts.
 - **Injecting routes:** a route whose value is `{ "to": ORIGIN, "headers":
-  { NAME: { "from": VAR, "prefix": "…" } } }`. `to` is an `http://` or
+  { NAME: { "from": VAR, "prefix": "…" } } }`, with optional non-empty
+  `methods` (uppercase HTTP method tokens) and `paths` (canonical path
+  prefixes starting with `/`, without `%`, `;`, `\`, `//`, trailing `/`
+  except `/`, `.`, or `..`); an empty `methods` or `paths` array is refused
+  as `spec`. When `methods` is set, any request whose method is unlisted is
+  refused 403 `route scope` before credential lookup or dialing, and
+  `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override` are
+  stripped from forwarded requests. When `paths` is set, any request whose
+  request path (before any `base_path` is prepended) contains `//`, `\`, `;`, control characters, `.` or `..` segments,
+  or percent-encoded `/`, `\`, `.`, `;`, or control characters, or whose
+  path does not match an allowed prefix on a segment boundary (`/v1` matches
+  `/v1` and `/v1/...`, not `/v10`), is refused 403 `route scope` before
+  credential lookup or dialing (an invalid percent escape gets 400
+  `malformed request`), and `X-Original-URL` and `X-Rewrite-URL` are
+  stripped from forwarded requests. `to` is an `http://` or
   `https://` origin. The box sends `http://<route>/path` for an `http`
   target and `https://<to's host>/path` for an `https` one; the proxy dials `to`, over TLS for `https` with SNI and the certificate
   checked against the host's roots, sets `Host` to `to`'s authority, and
@@ -1118,7 +1143,9 @@ identifies it.
     `openai-organization` and `openai-project`. Validate percent escapes
     throughout the query; any invalid escape returns 400, reason
     `malformed request`. Preserve accepted query bytes exactly. Do not
-    recursively decode, inspect bodies or restrict paths.
+    recursively decode or inspect bodies. Optional `methods` and `paths`
+    apply as for injecting routes, except `github` refuses `paths` as
+    `spec`.
 
   Only the trusted authentication fields below are appended. Guest and
   host credentials are never merged. Refusal reasons contain no query
@@ -1255,7 +1282,7 @@ identifies it.
 
 | Refusal reason | `Proxy-Status` error |
 |---|---|
-| `not allowlisted`, `route`, `port not allowed`, `login lapsed`, `login credential query` | `http_request_denied` |
+| `not allowlisted`, `route`, `route scope`, `port not allowed`, `login lapsed`, `login credential query` | `http_request_denied` |
 | `ip literal`, a refused address's class | `destination_ip_prohibited` |
 | `malformed request`, `ambiguous framing`, `expectation unsupported` | `http_request_error` |
 | `resolve failed` | `dns_error` |
@@ -2442,7 +2469,7 @@ cut rows.
 | 10 | **Disk-project branches and tags cross only through the Git remote.** A fetch writes box branches only under `refs/remotes/box/*` and adds only new tags; it never moves or deletes the host's own branches or tags, except as the threat model lists. A push lands only in the box's `refs/remotes/host/*` and its tags. Crossing carries no hook or configuration. | (a) A box that writes its own listing names a branch at a host-only commit. `git fetch box` fails naming that branch, no ref under `refs/remotes/box/` changes, and `.git/objects` is unchanged. So does a bundle whose pack also carries an unreachable tag of a tag of a missing commit, failing naming that commit; and, with the host a partial clone of a local promisor, a listing that names the branch at a commit only the promisor holds and a bundle naming it as a prerequisite. (b) Separately, a valid listing carries a tag named like a host tag at another object. After `git fetch --force --tags --prune --prune-tags box`, every host tag and branch is where it was. The box then commits hooks under every client-side name, `core.hooksPath`, `.husky/` and `.githooks/`; the host fetches, merges and checks out twice, and nothing planted runs. With `push.followTags`, `git push box main` lands main only in the box's `refs/remotes/host/main` and its annotated tags as box tags, and changes no box working-tree file; after it and after a repeat, the host's `refs/remotes/box/main` is the box's own main. A fresh start leaves the guest project root `/work/<name>` empty and the host's `.git/config` byte-identical; the first push creates the box repository. Control: a host hook runs, and a legitimate branch and new tag land under `refs/remotes/box/*` and `refs/tags/*`. |
 | 11 | **Disks persist and attach exclusively.** A disk outlives its box. One box at a time writes it, and a disk left unclean is not read until a writable run recovers it. Free extents of at least 1 MiB inside a disk are returned to the host by the next stop. | Two writable `up`s race for one new disk: exactly one runs, and the other is refused `disk-in-use`. After the writer's owner is SIGKILLed, a read-only attachment is refused `disk-in-use` while the dead box's claim stands; once `box prune` retires it, the same attachment is refused `disk-unclean` until a writable run ends. `disk rm` is refused `disk-in-use` while the dead box's claim stands; after the last box, it removes the image file. The writable run that recovers the disk writes a 256 MiB file, deletes it and makes the disk's root mode 0700; after the stop, the image's allocated bytes on the host are at least 240 MiB below where they stood after the delete. Control: a file one box writes is read by the next box that attaches the disk and, after that trim, by the read-only box; the image grew by at least 240 MiB when the file was written. |
 | 15 | **Cleanup removes only what pinfold made, and never a live project.** `clean` never removes a live project's state or disks, host files, the newest image of a project whose state remains, or an image a box uses; `clean --idle` without `--all-projects` removes only the current folder's project; and `clean --dry-run` removes nothing. | A kept project with a live box and no clients, its image a retired profile's, beside an idle project with a project image and its agent image, a second retired profile's image and an artifact version no pin names. `clean --dry-run` from a state root whose daily pass is due keeps that version. `clean --idle 0s` from the live project's folder keeps the idle project's state, disks and images, and the live box's image; `box up` finds both. Then `clean --idle 0s --all-projects` keeps the live project's: its state directory is unchanged, its disks remain, and a write still reads back through its box. The idle project's checkout tree and configuration file are unchanged. Control: that clean removes the second retired profile's image (`box up` refuses `image-missing`); `clean --idle 0s` from the idle project's own folder removes its state, disks and images and the unpinned version. |
-| 26 | **Credentials stay on the host.** pinfold adds a route's credential at the proxy, on every request to a routed host, followed URLs included, and never puts it in the box; an upstream that returns it can still hand it back (threat model). A `from` variable's, 1Password reference's or `PINFOLD_ENV_` value reaches the box's environment, never host argv, the runtime's records or a file pinfold writes. | One box with an injecting route and Claude, GitHub and Pi login routes at host fixtures, plus a `from` variable, a 1Password reference (a stand-in `op`) and a `PINFOLD_ENV_` value. A launch whose reference the stand-in refuses exits 125 with none of `op`'s output. The guest sends its own credential fields, in other letter cases and under a `Connection` nomination, through each route, a followed `upload_url` included: each fixture receives only the host's credential, and a credential query gets 403 `login credential query` with no upstream request. No route credential, plain, hex or as the GitHub Basic value, is in the box's environment, any file it can read, its home disk or the egress log. On the host no secret, plain, hex or as that Basic value, is in any file under the state, config or cache roots or in any process argv; the one exemption is the `from`, reference and `PINFOLD_ENV_` values on the home disk and the box's `/tmp` scratch image, which box work writes. A configuration literal is in its own file and no other. Control: the same request without the query succeeds; the `from`, reference and `PINFOLD_ENV_` values arrive in the box's environment; the box search and the host sweep each find the box's canary on the home disk, and `ps` one in the session's argv; the session differing only in the refused reference starts; Claude and Pi each complete a fixture exchange through their generated configuration. |
+| 26 | **Credentials stay on the host.** pinfold adds a route's credential at the proxy, on every request to a routed host, followed URLs included, and never puts it in the box; an upstream that returns it can still hand it back (threat model). Optional `methods` and `paths` restrict a route on segment boundaries, strip method-override headers, and refuse raw or single-encoded traversal. A `from` variable's, 1Password reference's or `PINFOLD_ENV_` value reaches the box's environment, never host argv, the runtime's records or a file pinfold writes. | One box with a scoped injecting route (`methods = ["GET"]`, `paths = ["/v1"]`), a scoped Claude login route (`methods = ["POST"]`, `paths = ["/v1"]`) and GitHub and Pi login routes at host fixtures, plus a `from` variable, a 1Password reference (a stand-in `op`) and a `PINFOLD_ENV_` value. A launch whose reference the stand-in refuses exits 125 with none of `op`'s output. Out-of-scope requests to the injecting route (wrong method, `/v10/ok` segment-boundary mismatch, `/v1/../secret`, `/v1/..;/secret`, `/v1/%2e%2e/secret`, `/v1/%2fsecret`) and over TLS to the Claude login route (wrong method, `/v2/messages`) each get 403 logged `route scope` with no upstream request, and `X-HTTP-Method-Override` is stripped on the method-scoped route. The guest sends its own credential fields, in other letter cases and under a `Connection` nomination, through each route, a followed `upload_url` included: each fixture receives only the host's credential, and a credential query gets 403 `login credential query` with no upstream request. No route credential, plain, hex or as the GitHub Basic value, is in the box's environment, any file it can read, its home disk or the egress log. On the host no secret, plain, hex or as that Basic value, is in any file under the state, config or cache roots or in any process argv; the one exemption is the `from`, reference and `PINFOLD_ENV_` values on the home disk and the box's `/tmp` scratch image, which box work writes. A configuration literal is in its own file and no other. Control: the same request without the query and `GET /v1`, `GET /v1/ok`, and `GET /v1/ok?x=/../` on the injecting route succeed; the `from`, reference and `PINFOLD_ENV_` values arrive in the box's environment; the box search and the host sweep each find the box's canary on the home disk, and `ps` one in the session's argv; the session differing only in the refused reference starts; Claude and Pi each complete a fixture exchange through their generated configuration. |
 | 38 | **Every egress decision is recorded, or the box stops.** Each run has its own egress log and launch record. The launch record is the policy applied at start. | The live egress log is padded to one byte below its 128 MiB cap. The next route request stops the owner with `audit-log` and exit 1, and the log's length is unchanged. Control: in a second run of the same name under another allowlist and memory, an allowed and a refused request each appear once in that run's log, and the first run's log and launch record are unchanged. Each run's launch record names the allowlist, routes, cpus and memory it applied, and env names without values. |
 | 43 | **The VMM reaches only its own box.** Linux only: macOS has no pinfold jail. Each VMM runs as the user in its own jail and sees only its own box's files. | Two boxes up, one with a detached owner. Each VMM process is the user's, with `CapBnd` 0, in user, mount, PID, network, IPC and UTS namespaces of its own. Through `/proc/PID/root` it sees its own disk and not the other box's; no directory from the home is mounted in it but its own vsock socket directory; its jail holds no socket but those in its own vsock socket directory, so no project session or shutdown control socket; every descriptor it holds is in its jail, `/dev/null` or an anonymous kernel object. Control: its own disk is visible. |
 | 44 | **Image work stays in its own VM.** A build's RUN steps have no network but the build's proxy, which refuses the Egress proxy's refused addresses. | In one build, a RUN step's direct connection to a public address, bypassing the proxy, fails; through the proxy `localhost` gets a 403 whose `Proxy-Status` `details`, seen by the RUN step, is `loopback`. Control: in the same RUN step, `example.com` answers through the proxy, and the host reaches the address the direct connection tried. |

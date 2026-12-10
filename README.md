@@ -174,8 +174,9 @@ only if its image has a regular file at
 package provides. Codex uses HTTP, not WebSockets. Launch agents through PATH.
 An explicit project `routes` table replaces the profile's routes.
 
-A login route grants every process in the box the host login's authority
-over every path at its origin ([Login routes](docs/ARCHITECTURE.md#egress-proxy)).
+A route grants every process in the box the credential's authority over
+its origin, narrowed by optional `methods` and `paths`
+([Egress proxy](docs/ARCHITECTURE.md#egress-proxy)).
 
 Each `pinfold -- CMD` starts or joins a session; the box ends when no session, Git crossing or `start`
 keep remains, and `pinfold stop` ends everything. Joining keeps the running
