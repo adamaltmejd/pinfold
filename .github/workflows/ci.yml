@@ -16,6 +16,95 @@ permissions:
   contents: read
 
 jobs:
+  macos-check:
+    name: macOS check (macos-26)
+    runs-on: macos-26
+    timeout-minutes: 20
+    concurrency:
+      group: ci-check-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+
+      - name: Zig and the init target
+        run: |
+          brew install zig cargo-zigbuild
+          rustup target add aarch64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ !inputs.ref && github.ref == 'refs/heads/main' }}
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Lint
+        run: |
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo clippy --package pinfold-init --target aarch64-unknown-linux-musl --locked -- -D warnings
+
+  macos:
+    name: macOS e2e (self-hosted)
+    # Defense in depth only (fork PRs can edit this file); requires the repo
+    # setting Actions -> Fork pull request workflows -> Require approval for
+    # all external contributors.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, macOS, ARM64, pinfold-nightly]
+    timeout-minutes: 20
+    # Never cancel a running self-hosted e2e suite mid-run, which could leave
+    # VZ VMs behind on the runner.
+    concurrency:
+      group: ci-macos-${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+
+      - name: Runner tool paths
+        run: |
+          printf '%s\n' "$HOME/.cargo/bin" /opt/homebrew/bin /usr/local/bin /opt/homebrew/opt/rustup/bin >>"$GITHUB_PATH"
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          toolchain=$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$toolchain" \
+            --profile minimal --component rustfmt --component clippy \
+            --target aarch64-unknown-linux-musl
+
+      - name: Runner readiness
+        run: |
+          sw_vers
+          uname -m
+          id -un
+          missing=0
+          for tool in cargo rustup zig cargo-zigbuild; do
+            if ! command -v "$tool"; then
+              echo "Missing tool: $tool" >&2
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then exit 1; fi
+          rustup show active-toolchain
+          zig version
+          cargo-zigbuild --version
+
+      - name: Reclaim dedicated CI caches
+        run: sh scripts/clean-mac-runner.sh
+
+      - name: End-to-end tests
+        run: |
+          toolchain=$(sed -n 's/^channel = "\([^"]*\)"$/\1/p' rust-toolchain.toml)
+          rustup run "$toolchain" cargo test -p e2e --locked
+
+      - name: Reclaim caches after success or failure
+        if: always()
+        run: sh scripts/clean-mac-runner.sh
+
   linux:
     name: Linux (ubuntu-26.04)
     runs-on: ubuntu-26.04
