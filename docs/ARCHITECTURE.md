@@ -184,11 +184,10 @@ Not protected:
 
 ## Runtime
 
-| Host | Runtime | Kernel |
-|---|---|---|
-| macOS 26+, Apple silicon | Virtualization.framework, driven by pinfold; the VM runs in Apple's sandboxed service | one VM per box, pinned arm64 Linux guest kernel |
+macOS 26+ on Apple silicon only: Virtualization.framework, driven by
+pinfold, one VM per box with a pinned arm64 Linux guest kernel. The VM
+runs in Apple's sandboxed service. `doctor` reports the runtime.
 
-`doctor` reports the runtime.
 Cancellation reaps preparation helpers and joins startup, proxy and diagnostic
 workers before completed teardown, except a lookup still in the system
 resolver. Host name lookup has a ten-second deadline. At most 64 may be
@@ -197,16 +196,12 @@ Cancellation discards a result without dialing.
 An abandoned lookup holds nothing of pinfold's: no credential, socket, lock
 or policy reference. Unmount has a 30-second absolute deadline.
 
-Preflight refuses box startup on a macOS older than 26, with the token
-`macos`. Inventory and
-cleanup remain available there.
-
-pinfold is Apple silicon (macOS ARM64) only. Preflight requires a pinfold
-executable signed with the `com.apple.security.virtualization` entitlement
-and a state root on APFS, which `/tmp` cloning needs (Disks). The release
-binary is signed and `update` installs it unchanged. Without the
-entitlement or APFS, `up` is refused as `runtime`, with the token
-`entitlement` or `apfs`. There is no unsigned fallback.
+Preflight refuses box startup on macOS older than 26 (`macos`), without
+a pinfold binary signed with `com.apple.security.virtualization`
+(`entitlement`), or with a state root off APFS, which `/tmp` cloning
+needs (`apfs`). Each refuses `up` as `runtime` with that token. There is
+no unsigned fallback; the release binary is signed and `update` installs
+it unchanged. Inventory and cleanup remain available on older macOS.
 
 ## Box
 
@@ -248,9 +243,9 @@ entitlement or APFS, `up` is refused as `runtime`, with the token
    attaches or detaches one later. PID 1 then puts box work in Always
    applied's state. Before ready, the box copies the profile's missing
    home seeds as the box user.
-6. `exec` work runs with `HTTPS_PROXY` and `http_proxy` set to
-   `http://127.0.0.1:3128`, and `NO_PROXY` and `no_proxy` set to
-   `localhost,127.0.0.1,::1`.
+6. When `egress` is present, `exec` work runs with `HTTPS_PROXY` and
+   `http_proxy` set to `http://127.0.0.1:3128`, and `NO_PROXY` and
+   `no_proxy` set to `localhost,127.0.0.1,::1`.
 7. Sync and unmount the disks (init, after ending box work with the work
    cgroup's `cgroup.kill`; it trims each writable disk first),
    stop and remove the box, record the disks clean and release them, and
@@ -622,7 +617,7 @@ cleanup removes the run's directory:
 
 `methods` and `paths` appear on a route entry only when set.
 
-`runtime.version` is the macOS version, where VZ ships with the OS.
+`runtime.version` is the macOS version.
 
 The record never holds an env value, a header name,
 value or prefix, a login token, argv or command output. `env` lists the
@@ -753,7 +748,7 @@ directory read-only. Every process that looks
 at a share runs as the host uid. Box work cannot list the exec service's
 `/proc/<pid>/fd`.
 
-Runtime command lines and VM configurations are built as data.
+VM configurations are built as data.
 
 ### Memory
 
@@ -1077,8 +1072,7 @@ identifies it.
     HTTP); `api.github.com` (REST and GraphQL) and `uploads.github.com`
     (release uploads) with `Authorization: Bearer`. A `to` names one origin
     serving Git at its root, the API under `/api/v3` and uploads under
-    `/api/uploads`, so `api.github.com/PATH` goes to `TO/api/v3/PATH` (a
-    test-fixture convention). The route also allows exactly
+    `/api/uploads`, so `api.github.com/PATH` goes to `TO/api/v3/PATH`. The route also allows exactly
     `release-assets.githubusercontent.com` and `codeload.github.com`, the
     signed redirect targets of `gh release download`, passed through
     without a credential. The box's environment gets `GH_TOKEN` set to a
@@ -1347,9 +1341,10 @@ teardown. Its attachments are exactly the builder root read-only and one
 new empty disk, its only writable attachment, which it formats; that disk
 may be an agent disk. Its entropy device is a device, not an attachment.
 A host tree reaches it only as an image preparation input (the builder's
-context and selected bases, the converter's OCI layout), and only as the
-copy stream that fills a disk from `from`, over a vsock connection the
-owner opens; no host bind or virtio-fs input attaches. Init formats the
+context and selected bases, the converter's OCI layout), using the same
+copy-stream format that fills a box disk from `from` at boot, over a
+vsock connection the owner opens; no host bind or virtio-fs input
+attaches. Init formats the
 disk, mounts it, removes the empty `lost+found`, writes such an input's
 stream onto it, refusing an entry below a symlink the stream made, then
 syncs and unmounts it before its terminal frame. Only the host writes the
@@ -1604,7 +1599,7 @@ direction touches a working tree.
   are branches and tags the listing names, each at its listed object; any
   other head fails. Symbolic tags and other refs stay in the box; a
   symbolic branch is listed at the commit it resolves to. A nested annotated tag is listed only where the box's
-  Git peels `%(*objecttype)` fully (2.43 does not). A bundle past 4 GiB is refused as `limit`, and the
+  Git peels `%(*objecttype)` fully. A bundle past 4 GiB is refused as `limit`, and the
   box's command is killed. On the host, pinfold runs `git bundle verify`,
   `git index-pack --fsck-objects` of the bundle's pack, a connectivity
   check of every object that pack carries, a partial clone's promised
@@ -1676,6 +1671,7 @@ With `--json`, removal prints:
 ```json
 {"event":"removed","disk":NAME,"existed":BOOL}
 {"event":"refused","disk":NAME,"reason":"disk-in-use"|"spec","detail":TEXT}
+{"event":"failed","disk":NAME,"detail":TEXT}
 ```
 
 `disk export NAME DEST [--image IMAGE]` copies a stopped disk's files into
@@ -1736,7 +1732,7 @@ Each such launch also compares all bundled profiles with their last
 observed fingerprint. Changes print `bundled-profiles-changed` once,
 independently of the network interval. No history means a silent baseline;
 self-update records a missing baseline before replacement. Saved project
-settings and user profiles are preserved. `PINFOLD_NO_UPDATE_CHECK`
+settings and user profiles are preserved. `PINFOLD_NO_UPDATE_CHECK=1`
 turns off both the update check and the `bundled-profiles-changed` notice.
 
 ## Maintenance
@@ -2311,7 +2307,7 @@ Process interface, for integrators and the test suite.
 `doctor --artifacts --json` prints one JSON array: the host `codex` helper, then
 entries named `vmm` and `builder`: `name`, `version`, `path` (the helper
 executable or infrastructure install directory), `cached`, and
-`assets`, a list of `{url, sha256}` for this host's `os-arch`. Nothing is
+`assets`, a list of `{url, sha256}` for `darwin-arm64`. Nothing is
 downloaded. The builder asset includes `url`, `sha256` and `bytes`; its
 entry also reports the recipe identity.
 In a configured project plain `doctor`'s `Logins` line names each effective login route.

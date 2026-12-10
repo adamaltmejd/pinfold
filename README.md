@@ -176,15 +176,13 @@ A build's RUN steps reach any host through pinfold's proxy, except IP
 literals and names resolving to loopback, private or other local
 addresses. Box egress settings do not apply to builds.
 
-For a share, host edits are live and the box stages and commits in the
-host's `.git`; a box commit is the host's commit. Host and
-box Git at the same moment can lose commits or record files as deleted
-(see the threat model). Export `GIT_OPTIONAL_LOCKS=0` in the shell
-that runs `pinfold` and in host tools that poll `git status`; unless it is
-exactly `0`, `pinfold -- CMD` warns `git-optional-locks` on stderr. It does not cover
-host `git diff` or host commits while the box commits. There is no crossing;
-the Git remote refuses as `share-no-crossing`. To select disk behavior,
-set this in the project’s configuration:
+With a share, host edits are live and the box commits in the host's
+`.git`. Export `GIT_OPTIONAL_LOCKS=0` in the shell that runs `pinfold`
+and in host tools that poll `git status` (otherwise `pinfold -- CMD`
+warns `git-optional-locks` on stderr), and avoid host Git writes while
+the box commits (see the threat model). There is no crossing; the Git
+remote refuses as `share-no-crossing`. To select disk behavior, set this
+in the project's configuration:
 
 ```toml
 mounts = [{ host = ".", kind = "disk" }]
@@ -391,8 +389,7 @@ The box's `git`, `gh` and `curl` then reach `github.com`,
 `api.github.com` and `uploads.github.com` by their real names, and
 `git@github.com:` remotes are rewritten to HTTPS. The proxy replaces any
 credential the box sends to these hosts with the token. They need no `allow`
-entry. The box never holds the token, though an upstream that echoes it
-hands it back. Prefer a fine-grained
+entry. Prefer a fine-grained
 token scoped to the one repository the box works on, with only the permissions it needs.
 
 Release download (public and private repositories), upload and

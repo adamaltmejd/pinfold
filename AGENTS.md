@@ -39,7 +39,7 @@ rules for changing the repository.
   per module, or recorded as a written ticket when a module needs rework; then the
   operator's spec pass over ARCHITECTURE.md and
   README.md (cut restatement and rationale, reconcile the guarantees
-  table with the tests, close resolved open questions). The pass
+  table with the tests). The pass
   reports the release's delete/add ratio, the largest source file,
   ARCHITECTURE.md's line count and how many findings became written
   tickets, in a dated `docs/archive` file.
@@ -65,7 +65,7 @@ same-repo pull request, push to main, nightly pin candidate and release tag.
   never imports pinfold's internals; its only seams are a user's: the CLI,
   env vars, pinfold's host configuration, and the box spec.
 - **A fixed list.** One test per guarantee in ARCHITECTURE.md, named for it
-  (`box_has_no_route_to_host`, not `test_network_3`). A new test needs a new
+  (`box_has_no_network_but_loopback`, not `test_network_3`). A new test needs a new
   guarantee. A bug is a scenario its guarantee was missing: the fix extends
   that test and adds none. A critical bug no guarantee covers is a missing
   guarantee, so a spec change; any other bug is fixed without a test.
