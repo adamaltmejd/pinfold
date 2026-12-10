@@ -28,10 +28,10 @@ pub const WORK: &str = "/work";
 
 /// Where the project's files appear in the box: a share at its canonical
 /// host root, a disk project at `/work/<name>`.
-pub fn guest_root(mount: crate::config::ProjectMount, root: &Path) -> PathBuf {
+pub fn guest_root(mount: crate::pi::config::ProjectMount, root: &Path) -> PathBuf {
     match mount {
-        crate::config::ProjectMount::Share => root.to_path_buf(),
-        crate::config::ProjectMount::Disk => Path::new(WORK).join(project_name(root)),
+        crate::pi::config::ProjectMount::Share => root.to_path_buf(),
+        crate::pi::config::ProjectMount::Disk => Path::new(WORK).join(project_name(root)),
     }
 }
 /// Record this run in the project's `state.json`. `root` is canonical.

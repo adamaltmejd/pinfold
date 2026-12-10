@@ -7,9 +7,9 @@ use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use crate::config::ProjectMount;
 use crate::core::{crossing, plan::guest_path};
 use crate::formatting::terminal_text;
+use crate::pi::config::ProjectMount;
 use crate::pi::state::canonical;
 
 pub struct Context {

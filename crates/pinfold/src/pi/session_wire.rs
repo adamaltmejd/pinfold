@@ -89,7 +89,7 @@ impl Request {
 pub(crate) enum Reply {
     Starting {},
     Compatible {
-        mount: crate::config::ProjectMount,
+        mount: crate::pi::config::ProjectMount,
     },
     Admitted {
         name: String,

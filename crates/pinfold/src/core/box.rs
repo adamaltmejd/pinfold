@@ -166,6 +166,15 @@ impl From<UpError> for io::Error {
     }
 }
 
+#[derive(Default)]
+struct StartOptions<'a> {
+    existing_only: bool,
+    profile: Option<Profile>,
+    expected_image: Option<&'a str>,
+    cancel_start: Option<tokio::sync::watch::Receiver<bool>>,
+    control_ready: Option<tokio::sync::oneshot::Sender<(String, crate::core::process::Listener)>>,
+}
+
 impl Box {
     /// Start a box, wait for init's `ready` line, and return it. The
     /// profile, the host's runtime and the image are checked first. Then
@@ -176,17 +185,7 @@ impl Box {
     /// before ready they remove what the start made and `up` returns
     /// [`UpError::Signal`]; after ready [`Box::hold`] watches them.
     pub async fn up(plan: &Plan, signals: &mut Signals) -> Result<Box, UpError> {
-        Self::up_disks(
-            plan,
-            &Values::read(plan),
-            signals,
-            false,
-            None,
-            None,
-            None,
-            None,
-        )
-        .await
+        Self::up_disks(plan, &Values::read(plan), signals, StartOptions::default()).await
     }
 
     /// Export and the Git crossing must never create a missing disk; export
@@ -196,11 +195,10 @@ impl Box {
             plan,
             &Values::read(plan),
             signals,
-            true,
-            None,
-            None,
-            None,
-            None,
+            StartOptions {
+                existing_only: true,
+                ..StartOptions::default()
+            },
         )
         .await
     }
@@ -221,28 +219,30 @@ impl Box {
             plan,
             values,
             signals,
-            false,
-            Some(profile),
-            Some(image_id),
-            Some(cancel),
-            Some(control),
+            StartOptions {
+                profile: Some(profile),
+                expected_image: Some(image_id),
+                cancel_start: Some(cancel),
+                control_ready: Some(control),
+                ..StartOptions::default()
+            },
         )
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn up_disks(
         plan: &Plan,
         values: &Values,
         signals: &mut Signals,
-        existing_only: bool,
-        profile: Option<Profile>,
-        expected_image: Option<&str>,
-        mut cancel_start: Option<tokio::sync::watch::Receiver<bool>>,
-        control_ready: Option<
-            tokio::sync::oneshot::Sender<(String, crate::core::process::Listener)>,
-        >,
+        options: StartOptions<'_>,
     ) -> Result<Box, UpError> {
+        let StartOptions {
+            existing_only,
+            profile,
+            expected_image,
+            mut cancel_start,
+            control_ready,
+        } = options;
         // The spec rules are the first refusal, before anything is created
         // or resolved. Only `box up` reads `op` itself: the project client
         // sends its values. `op` may wait on the user, so it runs once every

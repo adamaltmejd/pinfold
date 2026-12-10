@@ -12,23 +12,23 @@ const BUILD: Duration = Duration::from_secs(600);
 
 #[test]
 fn cleanup_removes_only_pinfolds_garbage() {
-    // Sabotage (run): in cli.rs, drop the `!live.contains(&project.id)`
+    // Sabotage (run): in cli/clean.rs, drop the `!live.contains(&project.id)`
     // test in `CleanPlan::idle` and the `locks.contains_key` skip in
     // `CleanPlan::remove`. The kept project's state directory is then gone.
     // Dropping only the live test passes: the owner's project lock still
     // keeps the project.
     // The idle project's state and disks going is the positive control.
-    // Sabotage (run): in cli.rs, make `CleanPlan::idle` ignore the
+    // Sabotage (run): in cli/clean.rs, make `CleanPlan::idle` ignore the
     // `Scope::Project` filter. `clean --idle 0s` from the live project's
     // folder then removes the idle project's state and disks.
-    // Sabotage (run): in cli.rs, make `current_scope` return
+    // Sabotage (run): in cli/clean.rs, make `current_scope` return
     // `Scope::NoProject`. `clean --idle 0s` from the idle project's own
     // folder then keeps its state and disks.
     // Sabotage (run): in main.rs, drop the `clean` exemption
     // from the automatic pass. A dry run from a state root whose daily
     // pass is due then removes the unpinned artifact version; `clean`
     // removing it is the control.
-    // Sabotage (not run): in cli.rs, make `project_state_exists` return
+    // Sabotage (not run): in cli/clean.rs, make `project_state_exists` return
     // false. The scoped clean then removes the idle project's image,
     // whose state is still there.
     // Sabotage (not run): in core/clean.rs's `remove_images`, drop the

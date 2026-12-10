@@ -8,11 +8,11 @@ use std::path::Path;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::config::{Config, ProjectMount};
 use crate::core::image;
 use crate::core::login::MAX_OP_VALUE;
 use crate::core::plan::{self, Env, MountKind, Plan, Source, Values, memory_mib};
 use crate::dirs;
+use crate::pi::config::{Config, ProjectMount};
 use crate::pi::{context::Context, launch, state};
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -363,7 +363,7 @@ impl Snapshot {
         let mut checked = plan.clone();
         if start {
             for folder in &config.folders {
-                crate::config::admit_folder(root, folder, &config.profile)?;
+                crate::pi::config::admit_folder(root, folder, &config.profile)?;
             }
         } else {
             checked.mounts.truncate(project_mounts);

@@ -41,9 +41,10 @@ These answer without judgment. Run them first.
   warning is a finding.
 - **Trace tables.** Three, built with `rg`, kept in the scratchpad, by
   one subagent on the docs' tier (the work is lookup, not judgment): every key
-  `config.rs` reads, to its line under `## Configuration`, to the test
-  that sets it; every verb and flag `cli.rs` parses, to its line under
-  `## CLI`, to a test; every guarantee row, to its test. A row with a gap
+  `pi/config.rs` reads, to its line under `## Configuration`, to the test
+  that sets it; every verb and flag `cli/` (`cli.rs`, `cli/clean.rs`,
+  `cli/build.rs`) parses, to its line under `## CLI`, to a test; every
+  guarantee row, to its test. A row with a gap
   is a finding: code without a spec line is yagni, and a spec line without
   a test is either an untested guarantee or a line to cut.
 - **Deferrals.** `rg -n -i 'TODO|FIXME|XXX|revisit' crates share` and the
@@ -62,9 +63,12 @@ Set the model on every call: a subagent that names none inherits the
 session's. The code modules take the family's mid tier, the one below its
 largest model (in Claude, Opus); the spec and the user-facing docs take
 the tier below that (in Claude, Sonnet), never the smallest. Modules:
-`cli`, `core/box`, `core/runtime` (all three files), `core/proxy`,
-`core/clean` with `core/image` and `core/artifacts`, `config` with
-`dirs` and `init`, `pi/`, `crates/e2e/src/lib.rs`, and the spec
+`cli/` (`cli.rs`, `cli/clean.rs`, `cli/build.rs`), `core/box`,
+`core/runtime` (including `firecracker/` and `vz/`), `core/proxy`,
+`core/clean` with `core/image` and `core/artifacts`, `dirs` and `init/`
+(`init.rs`, `bootstrap.rs`, `guest.rs`, `formatter.rs`, `builder.rs`,
+`sys.rs`, `wire.rs`, `pid1.rs`, `session.rs`), `pi/` (including
+`pi/config.rs` and `pi/session/`), `crates/e2e/src/lib.rs`, and the spec
 (ARCHITECTURE.md, `profile/`). The test files are the
 `test-audit` skill's: run its sweep in the same message and merge its
 list into step 3.

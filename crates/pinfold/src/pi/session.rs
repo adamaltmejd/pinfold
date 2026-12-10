@@ -1,6 +1,11 @@
 //! Project ownership, admission and connection leases.
 
-use std::collections::BTreeMap;
+mod owner;
+mod setup;
+
+pub(crate) use owner::owner;
+use setup::{confirm_first_run, confirm_setup, missing_image, run_setup_build};
+
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -21,17 +26,17 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, timeout_at};
 
 use crate::cli;
-use crate::config::ProjectMount;
-use crate::core::r#box::{Box, RefusalReason, Shutdown, Signals};
+use crate::core::r#box::{RefusalReason, Signals};
 use crate::core::runtime::{self, ExecContext, sockets};
 use crate::core::{clean, ownership, runs};
 use crate::formatting::terminal_text;
+use crate::pi::config::ProjectMount;
 use crate::pi::context::Context;
 use crate::pi::session_snapshot::{OpValues, Resolved, Roots, Snapshot};
 use crate::pi::session_wire::{self as wire, Intent, Reply, Request};
 use crate::pi::{launch, rex, state};
 
-const CONTROL: Duration = Duration::from_secs(10);
+pub(super) const CONTROL: Duration = Duration::from_secs(10);
 
 pub(crate) fn ended_line(reason: &str, generation: &str) -> String {
     format!(
@@ -43,10 +48,10 @@ pub(crate) fn ended_line(reason: &str, generation: &str) -> String {
 fn unavailable_at(source: &str) -> io::Error {
     io::Error::other(format!("owner-unavailable: {source}"))
 }
-fn unavailable() -> io::Error {
+pub(super) fn unavailable() -> io::Error {
     io::Error::other("owner-unavailable")
 }
-fn timed_out() -> io::Error {
+pub(super) fn timed_out() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "owner-timeout")
 }
 #[derive(Debug)]
@@ -65,7 +70,7 @@ fn is_output_failure(error: &io::Error) -> bool {
         .get_ref()
         .is_some_and(|inner| inner.is::<OutputFailure>())
 }
-fn protocol() -> io::Error {
+pub(super) fn protocol() -> io::Error {
     io::Error::other("session-protocol")
 }
 fn changed(fields: &[String], explanation: &str) -> io::Error {
@@ -74,7 +79,11 @@ fn changed(fields: &[String], explanation: &str) -> io::Error {
         fields.join(", ")
     ))
 }
-fn join_changed(fields: &[String], locator: &Locator, config: &crate::config::Config) -> io::Error {
+fn join_changed(
+    fields: &[String],
+    locator: &Locator,
+    config: &crate::pi::config::Config,
+) -> io::Error {
     let requested = &config.profile.name;
     if fields.iter().any(|field| field == "profile")
         && let Some(running) = running_profile(locator)
@@ -91,7 +100,7 @@ fn join_changed(fields: &[String], locator: &Locator, config: &crate::config::Co
         let saved = config
             .project_profile
             .as_deref()
-            .unwrap_or(crate::config::DEFAULT_PROFILE);
+            .unwrap_or(crate::pi::config::DEFAULT_PROFILE);
         let hint = if override_set && saved == running {
             "Run `unset PINFOLD_PROFILE` to use the project profile and retry.".to_owned()
         } else {
@@ -150,7 +159,7 @@ fn key(root: &Path) -> String {
     key.extend(root.as_os_str().as_bytes());
     crate::core::sha256_hex(key)
 }
-fn launch_key(root: &Path) -> String {
+pub(super) fn launch_key(root: &Path) -> String {
     format!("project-launch:{}", key(root))
 }
 fn locator_path(root: &Path) -> io::Result<PathBuf> {
@@ -169,12 +178,12 @@ pub(crate) fn recorded_root(cwd: &Path) -> io::Result<Option<PathBuf>> {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Locator {
-    version: u8,
-    root: PathBuf,
-    name: String,
-    generation: Option<String>,
-    mount: ProjectMount,
+pub(super) struct Locator {
+    pub(super) version: u8,
+    pub(super) root: PathBuf,
+    pub(super) name: String,
+    pub(super) generation: Option<String>,
+    pub(super) mount: ProjectMount,
 }
 impl Locator {
     fn validate(&self, root: &Path) -> io::Result<()> {
@@ -187,11 +196,11 @@ impl Locator {
         }
         Ok(())
     }
-    fn publish(&self) -> io::Result<()> {
+    pub(super) fn publish(&self) -> io::Result<()> {
         crate::core::write_atomic(&locator_path(&self.root)?, &serde_json::to_vec(self)?)?;
         sockets::host()?.1.sync_all()
     }
-    fn remove(&self) -> io::Result<()> {
+    pub(super) fn remove(&self) -> io::Result<()> {
         let Some(current) = read_locator(&self.root)? else {
             return Ok(());
         };
@@ -202,7 +211,7 @@ impl Locator {
         sockets::host()?.1.sync_all()
     }
 }
-fn read_locator(root: &Path) -> io::Result<Option<Locator>> {
+pub(super) fn read_locator(root: &Path) -> io::Result<Option<Locator>> {
     let Some((host, _)) = sockets::open_host(false)? else {
         return Ok(None);
     };
@@ -670,13 +679,13 @@ fn check_linux_mount(root: &Path) -> io::Result<()> {
             None => false,
         };
         if !live {
-            crate::config::project_mount(root)?;
+            crate::pi::config::project_mount(root)?;
         }
     }
     Ok(())
 }
 
-struct Lease {
+pub(super) struct Lease {
     name: String,
     generation: String,
     mount: ProjectMount,
@@ -805,7 +814,7 @@ async fn admit(
     signals: &mut Signals,
     executable: &File,
 ) -> io::Result<Option<Lease>> {
-    crate::config::check_roots_outside(root)?;
+    crate::pi::config::check_roots_outside(root)?;
     let _maintenance = maintenance(root, signals).await?;
     let mut noticed = false;
     loop {
@@ -967,7 +976,7 @@ async fn admit(
 
 async fn resolve_spec(
     root: &Path,
-    expected_mount: Option<crate::config::ProjectMount>,
+    expected_mount: Option<crate::pi::config::ProjectMount>,
     startup: bool,
     signals: &mut Signals,
 ) -> io::Result<Resolved> {
@@ -1168,237 +1177,6 @@ async fn write_diagnostics(text: String, signals: &mut Signals) -> io::Result<()
     }
 }
 
-async fn setup_answer(message: String, signals: &mut Signals) -> io::Result<Option<String>> {
-    // Reopen stdin's terminal so nonblocking reads leave its shared flags alone.
-    let terminal = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW)
-        .open(nix::unistd::ttyname(io::stdin())?)?;
-    let original = nix::sys::stat::fstat(io::stdin())?;
-    let opened = nix::sys::stat::fstat(&terminal)?;
-    if original.st_dev != opened.st_dev || original.st_ino != opened.st_ino {
-        return Err(io::Error::other("terminal changed during project setup"));
-    }
-    // SAFETY: this handle owns the nonblocking terminal descriptor.
-    let reader = unsafe { tokio::io::unix::AsyncFd::register(terminal) }?;
-    forward_diagnostics(&message, signals).await?;
-    // One byte per read: input after the newline belongs to the next prompt or the guest.
-    let mut answer = Vec::new();
-    loop {
-        let mut byte = [0];
-        let count = tokio::select! {
-            biased;
-            _ = signals.recv() => return Err(io::ErrorKind::Interrupted.into()),
-            result = reader.async_io(tokio::io::Interest::READABLE, |mut tty| tty.read(&mut byte)) => result?,
-        };
-        match byte[0] {
-            _ if count == 0 => return Ok(None),
-            b'\n' => break,
-            _ if answer.len() >= 4096 => {
-                return Err(io::Error::other("terminal answer is too long"));
-            }
-            byte => answer.push(byte),
-        }
-    }
-    let line =
-        String::from_utf8(answer).map_err(|_| io::Error::other("terminal answer is not UTF-8"))?;
-    Ok(Some(line.trim().to_owned()))
-}
-
-async fn confirm_setup(message: String, signals: &mut Signals) -> io::Result<bool> {
-    Ok(setup_answer(format!("{message} [Y/n]"), signals)
-        .await?
-        .is_some_and(|answer| {
-            answer.is_empty()
-                || answer.eq_ignore_ascii_case("y")
-                || answer.eq_ignore_ascii_case("yes")
-        }))
-}
-
-/// First-run setup for `-- CMD` (`command`) and `start` (`None`): each saved
-/// setting in turn, then what the file will hold. `repository` is
-/// discovery's marker check; setup runs no host Git. `None` when the user
-/// declines or closes the terminal.
-async fn confirm_first_run(
-    root: &Path,
-    repository: bool,
-    command: Option<&str>,
-    signals: &mut Signals,
-) -> io::Result<Option<(String, ProjectMount)>> {
-    let Some(profile) = setup_profile(signals).await? else {
-        return Ok(None);
-    };
-    let Some(mount) = setup_mount(root, repository, signals).await? else {
-        return Ok(None);
-    };
-    let (path, lines) = crate::config::setup_summary(root, &profile, mount)?;
-    forward_diagnostics(
-        &format!(
-            "These settings will be saved to {}:",
-            terminal_text(&path.to_string_lossy())
-        ),
-        signals,
-    )
-    .await?;
-    for line in lines {
-        forward_diagnostics(&format!("  {line}"), signals).await?;
-    }
-    let question = match command {
-        Some(command) => format!("Save and run {}?", terminal_text(command)),
-        None => "Save and start the box?".into(),
-    };
-    Ok(confirm_setup(question, signals)
-        .await?
-        .then_some((profile, mount)))
-}
-
-/// A set `PINFOLD_PROFILE` decides the profile; otherwise setup asks.
-async fn setup_profile(signals: &mut Signals) -> io::Result<Option<String>> {
-    let forced = crate::config::override_value("PINFOLD_PROFILE")?;
-    let name = match &forced {
-        Some(name) => name.clone(),
-        None => match setup_answer(
-            "Choose a profile (default, base, or a saved profile) [default]".into(),
-            signals,
-        )
-        .await?
-        {
-            None => return Ok(None),
-            Some(name) if name.is_empty() => crate::config::DEFAULT_PROFILE.into(),
-            Some(name) => name,
-        },
-    };
-    crate::core::profile::Profile::load(&name)?;
-    if forced.is_some() {
-        forward_diagnostics(&format!("Profile  {name}  (from PINFOLD_PROFILE)"), signals).await?;
-    }
-    Ok(Some(name))
-}
-
-/// macOS asks for the project mount; Linux has only disks and states it.
-async fn setup_mount(
-    root: &Path,
-    repository: bool,
-    signals: &mut Signals,
-) -> io::Result<Option<ProjectMount>> {
-    if !cfg!(target_os = "macos") {
-        // A Linux project is always a Git checkout.
-        forward_diagnostics(
-            "Files    disk  (the only kind on Linux; a new disk starts empty)",
-            signals,
-        )
-        .await?;
-        return Ok(Some(ProjectMount::default_kind()));
-    }
-    let share = if repository {
-        "  share  the box edits this folder directly, including .git"
-    } else {
-        "  share  the box edits this folder directly"
-    };
-    for line in [
-        format!(
-            "Files for the box in {}:",
-            terminal_text(&root.to_string_lossy())
-        ),
-        share.into(),
-        "  disk   the box works on an isolated disk; a new disk starts empty".into(),
-    ] {
-        forward_diagnostics(&line, signals).await?;
-    }
-    let Some(answer) = setup_answer("Choose [share/disk] (share)".into(), signals).await? else {
-        return Ok(None);
-    };
-    match answer.to_ascii_lowercase().as_str() {
-        "" | "share" => Ok(Some(ProjectMount::Share)),
-        "disk" => Ok(Some(ProjectMount::Disk)),
-        _ => Err(io::Error::other(format!(
-            "unknown files choice \"{}\"; answer share or disk",
-            terminal_text(&answer)
-        ))),
-    }
-}
-
-fn missing_image(result: &io::Result<Option<Lease>>) -> Option<&launch::MissingManagedImage> {
-    result.as_ref().err()?.get_ref()?.downcast_ref()
-}
-
-async fn run_setup_build(cwd: &Path, signals: &mut Signals) -> io::Result<()> {
-    use crate::core::process::AsyncCommandGuard;
-    use nix::sys::signal::{Signal, killpg};
-    use nix::unistd::Pid;
-    let mut command = tokio::process::Command::new(std::env::current_exe()?);
-    command
-        .arg("build")
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    command.as_std_mut().process_group(0);
-    let mut child = command.kill_on_drop(true).spawn_guarded()?;
-    let group = Pid::from_raw(child.id().expect("just spawned") as i32);
-    // The build's group is in the background, where `stty tostop` would stop
-    // its terminal writes. This foreground client writes them instead.
-    let mut relay = tokio::spawn(relay_output(child.stderr.take().expect("piped stderr")));
-    let status = tokio::select! {
-        biased;
-        _ = signals.recv() => {
-            // TERM lets the Linux builder retire its VM on cancellation.
-            let _ = killpg(group, Signal::SIGTERM);
-            child.wait().await?;
-            relay.abort();
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        status = child.wait() => status?,
-    };
-    tokio::select! {
-        biased;
-        _ = signals.recv() => {
-            relay.abort();
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        relayed = &mut relay => relayed
-            .map_err(|_| io::Error::other("build output relay failed"))?
-            .map_err(|error| io::Error::other(format!("build output relay failed: {error}")))?,
-    }
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(
-            "the build failed; the project box did not start",
-        ))
-    }
-}
-
-async fn relay_output(mut source: tokio::process::ChildStderr) -> io::Result<()> {
-    use tokio::io::{AsyncReadExt, Interest, unix::AsyncFd};
-    let relay = crate::core::process::StdioRelay::new(2, false)?;
-    // SAFETY: the relay owns its pipe endpoint until `into_inner`.
-    let mut sink = unsafe { AsyncFd::register_with_interest(relay, Interest::WRITABLE) }?;
-    let mut bytes = [0; 8192];
-    loop {
-        let count = source.read(&mut bytes).await?;
-        if count == 0 {
-            break;
-        }
-        let mut rest = &bytes[..count];
-        while !rest.is_empty() {
-            let written = sink
-                .async_io_mut(Interest::WRITABLE, |relay| io::Write::write(relay, rest))
-                .await?;
-            if written == 0 {
-                return Err(io::ErrorKind::WriteZero.into());
-            }
-            rest = &rest[written..];
-        }
-    }
-    let mut relay = sink.into_inner();
-    relay.close();
-    while !relay.finished()? {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    Ok(())
-}
-
 pub(crate) fn run(args: &[String]) -> io::Result<i32> {
     if args.first().is_none_or(String::is_empty) {
         return Err(io::Error::other(
@@ -1453,7 +1231,7 @@ fn client(args: Option<&[String]>) -> io::Result<i32> {
         let mut set_up = false;
         if interactive
             && admitted.as_ref().err().and_then(io::Error::get_ref)
-                .is_some_and(|cause| cause.is::<crate::config::NoConfig>())
+                .is_some_and(|cause| cause.is::<crate::pi::config::NoConfig>())
         {
             // Admission has released its locks. Validate the invoking worktree before
             // offering the share, then rediscover it after the user answers.
@@ -1466,7 +1244,7 @@ fn client(args: Option<&[String]>) -> io::Result<i32> {
             // No host Git here: a live owner's box may write `.git`. Admission
             // runs the disk's Git check and compares the owner after the save.
             current.check_metadata(mount)?;
-            if !crate::config::create(&root, Some((&profile, mount)))?.1 {
+            if !crate::pi::config::create(&root, Some((&profile, mount)))?.1 {
                 return Err(io::Error::other("project configuration appeared during setup; run the command again"));
             }
             set_up = true;
@@ -1585,729 +1363,6 @@ async fn finish_client(
         Ok(()) => {}
     }
     Ok(completed.unwrap_or_else(|| signals.last().map_or(code, |signal| 128 + signal as i32)))
-}
-
-pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
-    let descriptors: Vec<i32> = args
-        .iter()
-        .map(|arg| arg.parse().map_err(|_| protocol()))
-        .collect::<io::Result<_>>()?;
-    if descriptors.len() != 4
-        || descriptors.iter().any(|fd| *fd < 3)
-        || descriptors
-            .iter()
-            .copied()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            != 4
-    {
-        return Err(protocol());
-    }
-    // Rearm before constructing a runtime or spawning any worker/helper.
-    for fd in &descriptors {
-        if unsafe { libc::fcntl(*fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-            return Err(protocol());
-        }
-    }
-    if nix::unistd::getsid(None) != Ok(nix::unistd::getpid()) {
-        return Err(protocol());
-    }
-    let mut files = descriptors
-        .into_iter()
-        .map(|fd| unsafe { File::from_raw_fd(fd) });
-    let socket = std::os::unix::net::UnixStream::from(OwnedFd::from(files.next().expect("socket")));
-    wire::peer(&socket)?;
-    socket.set_nonblocking(true)?;
-    let launch = files.next().expect("launch");
-    let executable = files.next().expect("executable");
-    let maintenance = files.next().expect("maintenance");
-    tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?.block_on(async move {
-        let mut signals = Signals::with_hangup()?;
-        let mut stream = UnixStream::from_std(socket)?;
-        let Request::Bootstrap { root, intent, snapshot, op_values } = wire::read::<Request>(&mut stream, false).await? else { return Err(protocol()) };
-        if state::canonical(&root)? != root { return Err(protocol()); }
-        let own_executable = crate::update::working()?;
-        let own_maintenance = ownership::project_lock(&state::project_id(&root))?;
-        same_file(&executable, &own_executable)?;
-        same_file(&maintenance, &own_maintenance)?;
-        same_file(&launch, &ownership::open_lock(&launch_key(&root))?)?;
-        if unsafe { libc::flock(launch.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 { return Err(protocol()); }
-        drop((executable, maintenance));
-        let (events, mut received) = mpsc::channel(64);
-        let (reader, mut writer) = stream.into_split();
-        let initial = tokio::spawn(watch_departure(reader, 0, events.clone()));
-        let mut heartbeat = tokio::time::interval(Duration::from_secs(2));
-        let mut launch = Some(launch);
-        let mut owned_box = None;
-        let mut owned_name = None;
-        let result = async {
-        let setup_cancel = Arc::new(AtomicBool::new(false));
-        let setup_flag = setup_cancel.clone();
-        let setup_root = root.clone();
-        let expected_mount = Some(snapshot.project_mount());
-        let values = snapshot.values(op_values).map_err(|_| protocol())?;
-        let mut resolving = tokio::task::spawn_blocking(move || {
-            crate::core::process::with_cancellation(setup_flag, || Snapshot::resolve(&setup_root, expected_mount, Some(values), true))
-        });
-        let setup = loop { tokio::select! {
-            biased;
-            _ = received.recv() => { setup_cancel.store(true, Ordering::Release); let _ = resolving.await; break Err(io::Error::from(io::ErrorKind::Interrupted)) },
-            _ = signals.recv() => { setup_cancel.store(true, Ordering::Release); let _ = resolving.await; break Err(io::Error::from(io::ErrorKind::Interrupted)) },
-            _ = heartbeat.tick() => { let _ = wire::write::<Reply>(&mut writer, Reply::Starting {}).await; },
-            resolved = &mut resolving => break resolved.map_err(|_| io::Error::other("configuration worker failed")).and_then(|r| r),
-        }};
-        let resolved = setup?;
-        let fields = snapshot.differences(&resolved.snapshot);
-        if !fields.is_empty() {
-            wire::write::<Reply>(&mut writer, Reply::Error { reason: "config-changed".into(), fields }).await?;
-            return Ok(125);
-        }
-        let plan = resolved.plan;
-        let mut locator = Locator { version: 1, root: root.clone(), name: plan.name.clone(), generation: None, mount: resolved.snapshot.project_mount() };
-        owned_name = Some(locator.name.clone());
-        locator.publish()?;
-        let (cancel, cancelled) = watch::channel(false);
-        let (control_tx, mut control_rx) = tokio::sync::oneshot::channel();
-        let mut control_open = true;
-        let mut accept_open = true;
-        let mut control: Option<(String, crate::core::process::Listener)> = None;
-        let mut startup_tasks = tokio::task::JoinSet::new();
-        let mut stop_waiters: Vec<UnixStream> = Vec::new();
-        let mut stop_requested = false;
-        let mut disconnected = false;
-        let image_id = resolved.snapshot.image_id().ok_or_else(unavailable)?.to_string();
-        let values = resolved.values;
-        let started = {
-        let startup = Box::up_project(&plan, &values, resolved.config.profile, &image_id, &mut signals, cancelled, control_tx);
-        tokio::pin!(startup);
-        loop { tokio::select! {
-            biased;
-            result = &mut startup => break result,
-            bound = &mut control_rx, if control_open => {
-                control_open = false;
-                if let Ok(bound) = bound { control = Some(bound); }
-            },
-            Some(event) = received.recv() => match event {
-                Event::Depart { .. } if !disconnected => { let _ = cancel.send(true); disconnected = true; }
-                Event::Depart { .. } => {}
-                Event::Request { stream, request } => {
-                    if let Some((generation, _)) = control.as_ref() {
-                        if handle_startup_request(stream, *request, &root, generation, stop_requested, &mut stop_waiters).await {
-                            stop_requested = true;
-                            let _ = cancel.send(true);
-                        }
-                    } else {
-                        let mut stream = stream;
-                        let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await;
-                    }
-                }
-            },
-            Some(_) = startup_tasks.join_next(), if !startup_tasks.is_empty() => {},
-            _ = heartbeat.tick() => { let _ = wire::write::<Reply>(&mut writer, Reply::Starting {}).await; },
-            accepted = accept_control(control.as_ref().map(|(_, listener)| listener)), if control.is_some() && accept_open => {
-                queue_accepted(accepted, &mut accept_open, &mut startup_tasks, &events).await;
-            },
-        }}
-        };
-        if control.is_none() && control_open
-            && let Ok(bound) = control_rx.try_recv()
-        {
-            control = Some(bound);
-        }
-        // Admission compares the encoded snapshot; the started proxy holds its own headers.
-        drop(values);
-        let box_ = match started {
-            Ok(box_) => {
-                // The box holds its own copy through teardown and drops it first;
-                // every locator removal follows, so a `stop` that saw the owner
-                // leave finds the project lock free.
-                drop(own_maintenance);
-                box_
-            }
-            Err(error) => {
-                // Keep project state if startup already created a project disk so
-                // `disk list` and `clean --idle` retain its origin; early owner
-                // refusals create neither disks nor `state.json`.
-                if project_disks_exist(&root).unwrap_or(true) {
-                    let _ = state::record_run(&root);
-                }
-                drop(own_maintenance);
-                // The locator is bootstrap evidence only; failed core cleanup
-                // keeps the durable claim for checked recovery.
-                let cleanup = ownership::record(&plan.name).and_then(|record| {
-                    let clean = record.is_none();
-                    if clean { locator.remove()?; }
-                    Ok(clean)
-                });
-                let teardown_ok = matches!(cleanup, Ok(true));
-                startup_tasks.abort_all();
-                while startup_tasks.join_next().await.is_some() {}
-                if let Some((generation, _)) = control.as_ref() {
-                    notify_stopped(&mut stop_waiters, &mut received, &root, generation, teardown_ok).await;
-                }
-                cleanup?;
-                use crate::core::r#box::UpError;
-                // A refusal whose detail pinfold wrote travels as `box up`
-                // would print it; any other, which can carry a tool's
-                // output, as its token alone.
-                let reply = match &error {
-                    UpError::Refused(refusal) if refusal.reason.authored() => Reply::Refused { reason: refusal.reason.token(), detail: refusal.detail.clone() },
-                    UpError::Refused(refusal) => Reply::error(refusal.reason.token()),
-                    UpError::Control | UpError::Signal => Reply::error("stopped"),
-                    UpError::Other(_) => Reply::error("owner-unavailable"),
-                };
-                let _ = wire::write::<Reply>(&mut writer, reply).await;
-                // The client may still drain this owner's stderr, so the
-                // detail is not reported there too.
-                if matches!(error, UpError::Refused(_)) { return Ok(125); }
-                return Err(error.into());
-            }
-        };
-        let (_, listener) = control.expect("up_project binds control socket");
-        let box_ = owned_box.insert(box_);
-        let run_id = box_.run_id.clone();
-        let recorded = state::record_run(&root).and_then(|()| {
-            locator.generation = Some(run_id.clone());
-            locator.publish()
-        });
-        let stopped = if let Err(error) = recorded {
-            Some(Err(error))
-        } else if stop_requested || disconnected {
-            Some(Ok(Shutdown::Signal))
-        } else {
-            let checking = timeout_at(Instant::now() + CONTROL, box_.ended_if_ready());
-            tokio::pin!(checking);
-            loop { tokio::select! {
-                biased;
-                _ = signals.recv() => break Some(Ok(Shutdown::Signal)),
-                Some(event) = received.recv() => match event {
-                    Event::Depart { .. } => break Some(Ok(Shutdown::Signal)),
-                    Event::Request { stream, request } => {
-                        if handle_startup_request(stream, *request, &root, &run_id, false, &mut stop_waiters).await {
-                            break Some(Ok(Shutdown::Signal));
-                        }
-                    }
-                },
-                result = &mut checking => break result.map_err(|_| timed_out()).and_then(|result| result).transpose(),
-                Some(_) = startup_tasks.join_next(), if !startup_tasks.is_empty() => {},
-                _ = heartbeat.tick() => { let _ = wire::write::<Reply>(&mut writer, Reply::Starting {}).await; },
-                accepted = listener.accept(), if accept_open => {
-                    queue_accepted(accepted, &mut accept_open, &mut startup_tasks, &events).await;
-                },
-            }}
-        };
-        let relay = rex::Rex::new(&plan.name, &state::project_id(&root));
-        // A first start's Rex setup yields to stop, box exit, a signal or the client leaving.
-        let (stopped, status) = if stopped.is_none() && matches!(intent, Intent::KeepRex) {
-            let request = relay.request();
-            tokio::pin!(request);
-            loop { tokio::select! {
-                biased;
-                reason = box_.ended() => break (Some(reason), None),
-                _ = signals.recv() => break (Some(Ok(Shutdown::Signal)), None),
-                Some(event) = received.recv() => match event {
-                    Event::Depart { .. } => break (Some(Ok(Shutdown::Signal)), None),
-                    Event::Request { stream, request } => {
-                        if handle_startup_request(stream, *request, &root, &run_id, false, &mut stop_waiters).await {
-                            break (Some(Ok(Shutdown::Signal)), None);
-                        }
-                    }
-                },
-                status = &mut request => break (None, status),
-                Some(_) = startup_tasks.join_next(), if !startup_tasks.is_empty() => {},
-                _ = heartbeat.tick() => { let _ = wire::write::<Reply>(&mut writer, Reply::Starting {}).await; },
-                accepted = listener.accept(), if accept_open => {
-                    queue_accepted(accepted, &mut accept_open, &mut startup_tasks, &events).await;
-                },
-            }}
-        } else { (stopped, None) };
-        if let Some(reason) = stopped {
-            let mut box_ = owned_box.take().expect("owned box");
-            let (drain_done, drain) = spawn_drain(
-                listener,
-                accept_open,
-                startup_tasks,
-                events,
-                &mut received,
-                root.clone(),
-                run_id.clone(),
-            );
-            relay.close().await;
-            let _ = wire::write::<Reply>(&mut writer, Reply::Draining { generation: run_id.clone() }).await;
-            let reason_name = reason.as_ref().map_or("owner-unavailable", |reason| {
-                if *reason == Shutdown::Signal { "stopped" } else { reason.as_str() }
-            });
-            let down = box_.down(reason.as_ref().ok().map(Shutdown::terminal)).await
-                .and_then(|()| locator.remove());
-            if down.is_err() { runs::write_teardown_failure(&run_id); }
-            for mut waiter in stop_waiters {
-                let _ = wire::write::<Reply>(&mut waiter, Reply::Stopped { generation: run_id.clone(), teardown_ok: down.is_ok() }).await;
-            }
-            let _ = drain_done.send(Some(down.is_ok()));
-            let _ = drain.await;
-            let reason_name = if box_.audit_failed() { "audit-log" } else { reason_name };
-            let _ = wire::write::<Reply>(&mut writer, Reply::Ended {
-                generation: run_id.clone(), reason: reason_name.into(), teardown_ok: down.is_ok(),
-            }).await;
-            reason?;
-            down?;
-            return Ok(125);
-        }
-        let mut leases = BTreeMap::new();
-        let keep = !matches!(intent, Intent::Join);
-        nix::unistd::dup2_stderr(File::options().write(true).open("/dev/null")?)?;
-        let box_ = owned_box.take().expect("owned box");
-        // Commit before acknowledgement, including when that acknowledgement is lost.
-        let reply = if keep { Reply::Kept { name: plan.name.clone(), generation: run_id.clone(), rex: status } }
-            else { Reply::Admitted { name: plan.name.clone(), generation: run_id.clone() } };
-        let acknowledged = if keep {
-            wire::write::<Reply>(&mut writer, reply).await
-        } else {
-            leases.insert(0, writer);
-            wire::write::<Reply>(leases.get_mut(&0).expect("initial lease"), reply).await
-        };
-        drop(launch.take());
-        if !keep && acknowledged.is_err() { leases.remove(&0); }
-        serve(box_, &locator, &root, resolved.snapshot, listener, accept_open, startup_tasks, events, &mut received, leases, keep, relay, &mut signals).await
-        }.await;
-        initial.abort(); let _ = initial.await;
-        if result.is_err() {
-            let down = match owned_box.as_mut() { Some(box_) => box_.down(None).await, None => Ok(()) };
-            if down.is_ok() && let Some(name) = owned_name.as_ref()
-                && ownership::record(name)?.is_none()
-                && let Some(locator) = read_locator(&root)?
-                && locator.name == *name { let _ = locator.remove(); }
-            if let Err(error) = down { eprintln!("pinfold: owner cleanup: {}", terminal_text(&error.to_string())); }
-        }
-        drop(own_executable);
-        result
-    })
-}
-fn project_disks_exist(root: &Path) -> io::Result<bool> {
-    let id = state::project_id(root);
-    for name in state::disk_names(&id) {
-        match fs::symlink_metadata(runtime::disk_path(&name)?) {
-            Ok(_) => return Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(false)
-}
-
-fn same_file(a: &File, b: &File) -> io::Result<()> {
-    let (a, b) = (a.metadata()?, b.metadata()?);
-    if a.dev() != b.dev() || a.ino() != b.ino() {
-        return Err(protocol());
-    }
-    Ok(())
-}
-
-enum Event {
-    Request {
-        stream: UnixStream,
-        request: std::boxed::Box<Request>,
-    },
-    Depart {
-        id: u64,
-        leave: bool,
-        bad: bool,
-    },
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn serve(
-    mut box_: Box,
-    locator: &Locator,
-    root: &Path,
-    snapshot: Snapshot,
-    listener: crate::core::process::Listener,
-    mut accept_open: bool,
-    mut tasks: tokio::task::JoinSet<()>,
-    events: mpsc::Sender<Event>,
-    received: &mut mpsc::Receiver<Event>,
-    mut leases: BTreeMap<u64, OwnedWriteHalf>,
-    mut keep: bool,
-    relay: rex::Rex,
-    signals: &mut Signals,
-) -> io::Result<i32> {
-    let generation = box_.run_id.clone();
-    let mut next = 1u64;
-    let mut final_leave = None;
-    let mut stop_waiters: Vec<UnixStream> = Vec::new();
-    let terminal = loop {
-        if leases.is_empty() && !keep {
-            break Ok(runs::Terminal {
-                reason: "sessions-ended",
-                detail: None,
-            });
-        }
-        tokio::select! {
-            biased;
-            reason = box_.ended() => break reason.map(|reason| reason.terminal()),
-            _ = signals.recv() => break Ok(Shutdown::Signal.terminal()),
-            Some(event) = received.recv() => match event {
-                Event::Depart { id, leave, bad } => {
-                    if let Some(mut writer) = leases.remove(&id) {
-                        if bad { let _ = wire::write::<Reply>(&mut writer, Reply::error("session-protocol")).await; }
-                        if leave {
-                            if leases.is_empty() && !keep { final_leave = Some(writer); }
-                            else { let _ = wire::write::<Reply>(&mut writer, Reply::Left {}).await; }
-                        }
-                    }
-                }
-                Event::Request { mut stream, request } => {
-                    let request = *request;
-                    if !request.addresses(root, &generation) {
-                        let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await; continue;
-                    }
-                    if matches!(request, Request::Stop { .. }) {
-                        let _ = wire::write::<Reply>(&mut stream, Reply::Stopping { generation: generation.clone() }).await;
-                        stop_waiters.push(stream);
-                        break Ok(Shutdown::Signal.terminal());
-                    }
-                    if matches!(request, Request::Borrow { share_only: true, .. }) && !snapshot.is_share() {
-                        let _ = wire::write::<Reply>(&mut stream, Reply::Compatible { mount: snapshot.project_mount() }).await;
-                        continue;
-                    }
-                    let mut fields = match &request {
-                        Request::Join { snapshot: candidate, .. } | Request::Keep { snapshot: candidate, .. } => snapshot.differences(candidate),
-                        Request::Probe { roots, .. } | Request::Borrow { roots, .. } => snapshot.roots.differences(roots),
-                        _ => unreachable!(),
-                    };
-                    if fields.is_empty() && snapshot.is_share()
-                        && matches!(request, Request::Borrow { .. })
-                    {
-                        let _ = wire::write::<Reply>(&mut stream, Reply::error("share-no-crossing")).await;
-                        continue;
-                    }
-                    if fields.is_empty() && matches!(request, Request::Probe { .. } | Request::Join { .. } | Request::Keep { .. }) {
-                        fields = snapshot.repository_differences(root);
-                    }
-                    if !fields.is_empty() { let _ = wire::write::<Reply>(&mut stream, Reply::Error { reason: "config-changed".into(), fields }).await; continue; }
-                    match request {
-                        Request::Probe { .. } => { let _ = wire::write::<Reply>(&mut stream, Reply::Compatible { mount: snapshot.project_mount() }).await; },
-                        Request::Keep { rex: false, .. } => { keep = true; let _ = wire::write::<Reply>(&mut stream, Reply::Kept { name: locator.name.clone(), generation: generation.clone(), rex: None }).await; },
-                        // Relay setup runs exec helpers; admission and box_.ended() keep running.
-                        Request::Keep { rex: true, .. } => {
-                            keep = true;
-                            let (relay, name, generation) = (relay.clone(), locator.name.clone(), generation.clone());
-                            tasks.spawn(async move {
-                                // Setup cancelled by shutdown answers as a draining owner does.
-                                let reply = match relay.request().await {
-                                    Some(status) => Reply::Kept { name, generation, rex: Some(status) },
-                                    None => Reply::Draining { generation },
-                                };
-                                let _ = wire::write::<Reply>(&mut stream, reply).await;
-                            });
-                        },
-                        Request::Join { .. } | Request::Borrow { .. } => {
-                            let id = next; next += 1;
-                            let (reader, writer) = stream.into_split();
-                            leases.insert(id, writer);
-                            let reply = wire::write::<Reply>(leases.get_mut(&id).expect("registered lease"), Reply::Admitted { name: locator.name.clone(), generation: generation.clone() }).await;
-                            if reply.is_err() { leases.remove(&id); continue; }
-                            tasks.spawn(watch_departure(reader, id, events.clone()));
-                        }
-                        _ => unreachable!(),
-                    }
-                }
-            },
-            accepted = listener.accept(), if accept_open => {
-                match accepted {
-                    Ok((stream, _)) => {
-                        if wire::peer(&stream).is_ok() {
-                            tasks.spawn(read_first(stream, events.clone()));
-                        }
-                    }
-                    Err(error) if accept_fatal(&error) => {
-                        accept_open = false;
-                        break Err(error);
-                    }
-                    Err(_) => tokio::task::yield_now().await,
-                }
-            },
-            Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
-        }
-    };
-    relay.begin_close();
-    let (drain_done, drain) = spawn_drain(
-        listener,
-        accept_open,
-        tasks,
-        events,
-        received,
-        root.to_path_buf(),
-        generation.clone(),
-    );
-    let finish = async {
-        for writer in final_leave.iter_mut().chain(leases.values_mut()) {
-            let _ = wire::write::<Reply>(
-                writer,
-                Reply::Draining {
-                    generation: generation.clone(),
-                },
-            )
-            .await;
-        }
-        // Admission is now closed, before any resource teardown.
-        let mut reason = terminal
-            .as_ref()
-            .map_or("owner-unavailable", |terminal| terminal.reason)
-            .to_string();
-        let (terminal, serving_error) = match terminal {
-            Ok(terminal) => (Some(terminal), None),
-            Err(error) => (None, Some(error)),
-        };
-        relay.close().await;
-        let teardown = box_.down(terminal).await;
-        if box_.audit_failed() {
-            reason = "audit-log".into();
-        }
-        let teardown = teardown.and_then(|()| locator.remove());
-        if teardown.is_err() {
-            runs::write_teardown_failure(&generation);
-        }
-        let ended = || Reply::Ended {
-            generation: generation.clone(),
-            reason: reason.clone(),
-            teardown_ok: teardown.is_ok(),
-        };
-        if let Some(mut writer) = final_leave {
-            let reply = if teardown.is_ok() && reason == "sessions-ended" {
-                Reply::Left {}
-            } else {
-                ended()
-            };
-            let _ = wire::write::<Reply>(&mut writer, reply).await;
-        }
-        for (_, mut writer) in leases {
-            let _ = wire::write::<Reply>(&mut writer, ended()).await;
-        }
-        for mut waiter in stop_waiters {
-            let _ = wire::write::<Reply>(
-                &mut waiter,
-                Reply::Stopped {
-                    generation: generation.clone(),
-                    teardown_ok: teardown.is_ok(),
-                },
-            )
-            .await;
-        }
-        let _ = drain_done.send(Some(teardown.is_ok()));
-        teardown.and_then(|()| serving_error.map_or(Ok(0), Err))
-    };
-    let result = finish.await;
-    let _ = drain.await;
-    result
-}
-
-async fn accept_control(
-    listener: Option<&crate::core::process::Listener>,
-) -> io::Result<(UnixStream, std::os::unix::net::SocketAddr)> {
-    match listener {
-        Some(listener) => listener.accept().await,
-        None => std::future::pending().await,
-    }
-}
-
-async fn queue_accepted(
-    accepted: io::Result<(UnixStream, std::os::unix::net::SocketAddr)>,
-    accept_open: &mut bool,
-    tasks: &mut tokio::task::JoinSet<()>,
-    events: &mpsc::Sender<Event>,
-) {
-    match accepted {
-        Ok((stream, _)) => {
-            if wire::peer(&stream).is_ok() {
-                tasks.spawn(read_first(stream, events.clone()));
-            }
-        }
-        Err(error) if accept_fatal(&error) => *accept_open = false,
-        Err(_) => tokio::task::yield_now().await,
-    }
-}
-
-/// Handle a `c.sock` request arriving before `serve()` begins. Returns `true`
-/// when `Request::Stop` was accepted.
-async fn handle_startup_request(
-    mut stream: UnixStream,
-    request: Request,
-    root: &Path,
-    generation: &str,
-    draining: bool,
-    stop_waiters: &mut Vec<UnixStream>,
-) -> bool {
-    if !request.addresses(root, generation) {
-        let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await;
-        return false;
-    }
-    if matches!(request, Request::Stop { .. }) {
-        let _ = wire::write::<Reply>(
-            &mut stream,
-            Reply::Stopping {
-                generation: generation.into(),
-            },
-        )
-        .await;
-        stop_waiters.push(stream);
-        return true;
-    }
-    let reply = if draining {
-        Reply::Draining {
-            generation: generation.into(),
-        }
-    } else {
-        Reply::Starting {}
-    };
-    let _ = wire::write::<Reply>(&mut stream, reply).await;
-    false
-}
-
-/// Keep answering `c.sock` while teardown runs: `Request::Stop` waits for
-/// `Reply::Stopped`, other valid requests receive `Reply::Draining`.
-fn spawn_drain(
-    listener: crate::core::process::Listener,
-    mut accept_open: bool,
-    mut tasks: tokio::task::JoinSet<()>,
-    events: mpsc::Sender<Event>,
-    received: &mut mpsc::Receiver<Event>,
-    root: PathBuf,
-    generation: String,
-) -> (watch::Sender<Option<bool>>, tokio::task::JoinHandle<()>) {
-    let (drain_done, mut draining) = watch::channel(None::<bool>);
-    let (_, placeholder) = mpsc::channel(1);
-    let mut draining_received = std::mem::replace(received, placeholder);
-    let drain = tokio::spawn(async move {
-        let mut draining_stops: Vec<UnixStream> = Vec::new();
-        loop {
-            tokio::select! {
-                biased;
-                _ = draining.changed() => break,
-                Some(event) = draining_received.recv() => {
-                    draining_reply(event, &root, &generation, &mut draining_stops).await;
-                },
-                Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
-                accepted = listener.accept(), if accept_open => {
-                    queue_accepted(accepted, &mut accept_open, &mut tasks, &events).await;
-                },
-            }
-        }
-        let teardown_ok = draining.borrow().unwrap_or(false);
-        tasks.abort_all();
-        while tasks.join_next().await.is_some() {}
-        notify_stopped(
-            &mut draining_stops,
-            &mut draining_received,
-            &root,
-            &generation,
-            teardown_ok,
-        )
-        .await;
-    });
-    (drain_done, drain)
-}
-
-/// An accept error that ends the listener; any other is retried. The owner's
-/// stderr is /dev/null by now, so nothing is reported.
-fn accept_fatal(error: &io::Error) -> bool {
-    matches!(
-        error.raw_os_error(),
-        Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK)
-    )
-}
-
-/// Read an accepted client's first request into the owner's events.
-async fn read_first(mut stream: UnixStream, events: mpsc::Sender<Event>) {
-    match wire::read::<Request>(&mut stream, false).await {
-        Ok(request) => {
-            let _ = events
-                .send(Event::Request {
-                    stream,
-                    request: std::boxed::Box::new(request),
-                })
-                .await;
-        }
-        Err(_) => {
-            let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await;
-        }
-    }
-}
-
-/// Report a lease's end: its `Leave`, its connection closing, or a bad frame.
-async fn watch_departure(
-    mut reader: tokio::net::unix::OwnedReadHalf,
-    id: u64,
-    events: mpsc::Sender<Event>,
-) {
-    let request = wire::read::<Request>(&mut reader, true).await;
-    let leave = matches!(request, Ok(Request::Leave {}));
-    let bad = match &request {
-        Ok(_) => !leave,
-        Err(error) => error.kind() != io::ErrorKind::ConnectionAborted,
-    };
-    let _ = events.send(Event::Depart { id, leave, bad }).await;
-}
-
-async fn draining_reply(
-    event: Event,
-    root: &Path,
-    generation: &str,
-    stop_waiters: &mut Vec<UnixStream>,
-) {
-    let Event::Request {
-        mut stream,
-        request,
-    } = event
-    else {
-        return;
-    };
-    if !request.addresses(root, generation) {
-        let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await;
-        return;
-    }
-    if matches!(*request, Request::Stop { .. }) {
-        let _ = wire::write::<Reply>(
-            &mut stream,
-            Reply::Stopping {
-                generation: generation.into(),
-            },
-        )
-        .await;
-        stop_waiters.push(stream);
-        return;
-    }
-    let _ = wire::write::<Reply>(
-        &mut stream,
-        Reply::Draining {
-            generation: generation.into(),
-        },
-    )
-    .await;
-}
-
-/// Complete every waiting `Request::Stop` client (and any queued requests)
-/// once teardown has finished.
-async fn notify_stopped(
-    stop_waiters: &mut Vec<UnixStream>,
-    received: &mut mpsc::Receiver<Event>,
-    root: &Path,
-    generation: &str,
-    teardown_ok: bool,
-) {
-    while let Ok(event) = received.try_recv() {
-        draining_reply(event, root, generation, stop_waiters).await;
-    }
-    for mut waiter in stop_waiters.drain(..) {
-        let _ = wire::write::<Reply>(
-            &mut waiter,
-            Reply::Stopped {
-                generation: generation.into(),
-                teardown_ok,
-            },
-        )
-        .await;
-    }
 }
 
 pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
@@ -2502,7 +1557,7 @@ async fn stop_target(
                         generation: observed.generation.clone(),
                     }) => sent,
                 };
-                let exchange: io::Result<bool> = match send {
+                let exchange: io::Result<()> = match send {
                     Ok(()) => loop {
                         let reply = if accepted {
                             tokio::select! {
@@ -2529,7 +1584,7 @@ async fn stop_target(
                                 teardown_ok,
                             }) if generation == observed.generation => {
                                 break if teardown_ok {
-                                    Ok(true)
+                                    Ok(())
                                 } else {
                                     Err(io::Error::other("box teardown failed"))
                                 };
@@ -2543,8 +1598,7 @@ async fn stop_target(
                     Err(error) => Err(error),
                 };
                 match exchange {
-                    Ok(true) => break,
-                    Ok(false) => return Ok(false),
+                    Ok(()) => break,
                     Err(error)
                         if !accepted
                             && matches!(
@@ -2714,7 +1768,7 @@ pub(crate) async fn refuse_covering_share(cwd: &Path, signals: &mut Signals) -> 
         {
             continue;
         }
-        crate::config::check_roots_outside(root)?;
+        crate::pi::config::check_roots_outside(root)?;
         let mut noticed = false;
         let _launch = launch_lock(root, signals, &mut noticed).await?;
         let Some(locator) = read_locator(root)? else {
@@ -2790,14 +1844,14 @@ pub(crate) async fn home_ownership(
     signals: &mut Signals,
 ) -> io::Result<Option<(File, File)>> {
     check_linux_mount(root)?;
-    crate::config::check_roots_outside(root)?;
+    crate::pi::config::check_roots_outside(root)?;
     let maintenance = maintenance(root, signals).await?;
     let (launch, _, discovered) = locked_discovery(root, signals, &mut false).await?;
     Ok(discovered.is_none().then_some((maintenance, launch)))
 }
 pub(crate) async fn borrow(root: &Path, signals: &mut Signals) -> io::Result<CrossingLease> {
     check_linux_mount(root)?;
-    crate::config::check_roots_outside(root)?;
+    crate::pi::config::check_roots_outside(root)?;
     let maintenance = maintenance(root, signals).await?;
     let mut noticed = false;
     loop {
@@ -2823,7 +1877,8 @@ pub(crate) async fn borrow(root: &Path, signals: &mut Signals) -> io::Result<Cro
             }
         } else {
             if cfg!(target_os = "macos")
-                && crate::config::project_mount(root)? == Some(crate::config::ProjectMount::Share)
+                && crate::pi::config::project_mount(root)?
+                    == Some(crate::pi::config::ProjectMount::Share)
             {
                 return Err(reply_error(Reply::error("share-no-crossing")));
             }
