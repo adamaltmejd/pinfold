@@ -11,7 +11,7 @@ publish = false
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 httparse = "1.10.1"
-nix = { version = "0.32.0", default-features = false, features = ["dir", "feature", "fs", "mount", "poll", "process", "sched", "signal", "socket", "uio", "user"] }
+nix = { version = "0.32.0", default-features = false, features = ["dir", "feature", "fs", "mount", "poll", "process", "signal", "socket", "uio", "user"] }
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSError", "NSObject", "NSString", "NSURL"] }
 objc2-virtualization = { version = "0.3.2", default-features = false, features = ["std", "block2", "dispatch2", "VZBootLoader", "VZDirectoryShare", "VZDirectorySharingDeviceConfiguration", "VZDiskImageStorageDeviceAttachment", "VZEntropyDeviceConfiguration", "VZFileSerialPortAttachment", "VZLinuxBootLoader", "VZMemoryBalloonDevice", "VZMemoryBalloonDeviceConfiguration", "VZSerialPortAttachment", "VZSerialPortConfiguration", "VZSharedDirectory", "VZSingleDirectoryShare", "VZSocketDevice", "VZSocketDeviceConfiguration", "VZStorageDeviceAttachment", "VZStorageDeviceConfiguration", "VZVirtioBlockDeviceConfiguration", "VZVirtioConsoleDeviceSerialPortConfiguration", "VZVirtioEntropyDeviceConfiguration", "VZVirtioFileSystemDeviceConfiguration", "VZVirtioSocketConnection", "VZVirtioSocketDevice", "VZVirtioSocketDeviceConfiguration", "VZVirtioSocketListener", "VZVirtioTraditionalMemoryBalloonDevice", "VZVirtioTraditionalMemoryBalloonDeviceConfiguration", "VZVirtualMachine", "VZVirtualMachineConfiguration", "VZVirtualMachineDelegate"] }

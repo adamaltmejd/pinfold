@@ -196,7 +196,7 @@ fn a_projects_sessions_share_one_box() {
         ["0"]
     );
 
-    // Sabotage (run, Linux): in pi/session_snapshot.rs's `differences`,
+    // Sabotage (not run): in pi/session_snapshot.rs's `differences`,
     // drop the `allow` comparison. The client launched after the allowlist
     // changes then joins and exits 0, not 125.
     // After the file's allowlist changes, a new client is refused naming

@@ -12,17 +12,10 @@ permissions:
 
 jobs:
   build:
-    name: Build bootstrap (${{ matrix.target }})
-    # Each root builds natively: debootstrap's second stage, the closure
-    # check and the pinned Go compiler run on the guest's architecture.
-    strategy:
-      matrix:
-        include:
-          - target: linux-x64
-            runner: ubuntu-26.04
-          - target: darwin-arm64
-            runner: ubuntu-26.04-arm
-    runs-on: ${{ matrix.runner }}
+    name: Build bootstrap (darwin-arm64)
+    # Builds natively: debootstrap's second stage, the closure check and
+    # the pinned Go compiler run on the guest's architecture.
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,10 +28,10 @@ jobs:
           sudo apt-get install -y -qq debootstrap gnupg curl ca-certificates e2fsprogs
 
       - name: Build
-        run: sudo python3 builder-root/build.py ${{ matrix.target }} dist
+        run: sudo python3 builder-root/build.py darwin-arm64 dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: builder-root-${{ matrix.target }}
+          name: builder-root-darwin-arm64
           path: dist/*
           if-no-files-found: error

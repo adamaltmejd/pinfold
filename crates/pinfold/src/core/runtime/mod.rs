@@ -1,15 +1,12 @@
-//! Box runtimes: one per OS, chosen at build time. Both are pinfold's own VMs:
-//! a box is its ownership claim, and its VM runs while the images the
+//! Box runtime: pinfold's own VMs on macOS Virtualization.framework.
+//! A box is its ownership claim, and its VM runs while the images the
 //! claim records are locked (Transport).
 
 pub(crate) mod boot;
 pub(crate) mod exec_transport;
-#[cfg(target_os = "linux")]
-pub mod firecracker;
 pub(crate) mod sockets;
 pub(crate) mod terminal;
 pub(crate) mod vsock;
-#[cfg(target_os = "macos")]
 pub(crate) mod vz;
 
 use std::collections::BTreeMap;
@@ -27,13 +24,7 @@ use nix::fcntl::FlockArg;
 use crate::core::ownership;
 use vsock::Dial;
 
-/// What `box up` holds for its box: the VM it runs itself on Linux, the
-/// VM it drives through VZ on macOS.
-#[cfg(target_os = "linux")]
-pub use firecracker::{
-    Prepared, Proxy, Vm as Child, describe, down, preflight, prepare, proxy, version,
-};
-#[cfg(target_os = "macos")]
+/// What `box up` holds for its box: the VM it drives through VZ.
 pub use vz::boxes::{
     Box as Child, Prepared, Proxy, describe, down, preflight, prepare, proxy, version,
 };
@@ -213,46 +204,21 @@ pub(crate) fn tmp_image(state_dir: &Path) -> PathBuf {
 pub fn create_disk(name: &str, bytes: u64) -> io::Result<()> {
     let path = disk_path(name)?;
     fs::create_dir_all(path.parent().expect("a disk path has a directory"))?;
-    new_image(&path, bytes, &disk_mkfs_options(), None, None, None)
+    new_image(&path, bytes, &disk_mkfs_options(), None, None)
 }
 
 /// Make `path` a new sparse image of `bytes`, mode 0600, that the
-/// platform's formatter makes ext4 with `options`, copying in the tree at
-/// `input`. The image is closed before it is formatted, and removed if
-/// that fails: a formatter VM that still holds it keeps writing an
-/// unlinked file. On macOS the formatter's own deadline replaces
-/// `deadline`.
+/// formatter makes ext4 with `options`, copying in the tree at `input`.
+/// The image is closed before it is formatted, and removed if that fails:
+/// a formatter VM that still holds it keeps writing an unlinked file.
 pub(crate) fn new_image(
     path: &Path,
     bytes: u64,
     options: &[impl AsRef<str> + AsRef<std::ffi::OsStr>],
     input: Option<&Path>,
     cancel: Option<&AtomicBool>,
-    deadline: Option<Instant>,
 ) -> io::Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = deadline;
-        vz::formatter::new_image(path, bytes, options, input, cancel)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        cancel.map_or(Ok(()), crate::core::pipe::check_cancel)?;
-        let sized = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(nix::libc::O_NOFOLLOW)
-            .open(path)?
-            .set_len(bytes);
-        let made =
-            sized.and_then(|()| firecracker::vm::format(path, options, input, cancel, deadline));
-        if made.is_err() {
-            let _ = fs::remove_file(path);
-        }
-        made
-    }
+    vz::formatter::new_image(path, bytes, options, input, cancel)
 }
 
 /// The box as inventory observes it after init's ready protocol. The
@@ -287,9 +253,6 @@ pub fn exec(name: &str, context: &ExecContext<'_>, argv: &[String]) -> io::Resul
 
 /// `box exec` of this executable, for a caller that pipes its stdio.
 pub fn exec_command(name: &str, argv: &[String]) -> io::Result<std::process::Command> {
-    #[cfg(target_os = "linux")]
-    let program = PathBuf::from("/proc/self/exe");
-    #[cfg(target_os = "macos")]
     let program = std::env::current_exe()?;
     let mut command = std::process::Command::new(program);
     command

@@ -11,9 +11,9 @@ checkout's branches and the project's configured routes, and egress only through
 pinfold's allowlist. Work comes back only as git branches you fetch and
 review.
 
-This skill is for a disk project: Linux, or macOS with
-`mounts = [{ host = ".", kind = "disk" }]`. The macOS default is a share,
-where `git fetch box` refuses as `share-no-crossing`.
+This skill is for a disk project (`mounts = [{ host = ".", kind = "disk" }]`).
+The default project mount is a share, where `git fetch box` refuses as
+`share-no-crossing`.
 
 ## Before you start
 

@@ -54,11 +54,7 @@ pub(crate) fn fork_guard() -> MutexGuard<'static, ()> {
 /// Snapshot inherited descriptors while fork is excluded. Keep the guard
 /// through spawn: later descriptors must already be atomically CLOEXEC.
 pub(crate) fn open_descriptors(_guard: &MutexGuard<'_, ()>) -> io::Result<Vec<RawFd>> {
-    #[cfg(target_os = "linux")]
-    let directory = "/proc/self/fd";
-    #[cfg(target_os = "macos")]
-    let directory = "/dev/fd";
-    std::fs::read_dir(directory)?
+    std::fs::read_dir("/dev/fd")?
         .map(|entry| {
             entry?
                 .file_name()
@@ -71,7 +67,6 @@ pub(crate) fn open_descriptors(_guard: &MutexGuard<'_, ()>) -> io::Result<Vec<Ra
 
 /// Resolve the pure descriptor-query syscall wrapper before forking.
 pub(crate) fn prepare_fork() -> io::Result<()> {
-    #[cfg(target_os = "macos")]
     if unsafe {
         nix::libc::proc_pidinfo(
             nix::libc::getpid(),
@@ -90,47 +85,40 @@ pub(crate) fn prepare_fork() -> io::Result<()> {
 /// Close every inherited descriptor from `first` in a fork-only helper.
 /// The helper is single-threaded; this performs no userspace allocation.
 unsafe fn close_fds_from(first: RawFd) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        unsafe { nix::libc::syscall(nix::libc::SYS_close_range, first as u32, u32::MAX, 0u32) == 0 }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let mut entries = [nix::libc::proc_fdinfo {
-            proc_fd: 0,
-            proc_fdtype: 0,
-        }; 256];
-        loop {
-            // proc_pidinfo is a thin __proc_info syscall wrapper. Query the
-            // child, not the parent: concurrent CLOEXEC opens also reach fork.
-            let bytes = unsafe {
-                nix::libc::proc_pidinfo(
-                    nix::libc::getpid(),
-                    nix::libc::PROC_PIDLISTFDS,
-                    0,
-                    entries.as_mut_ptr().cast(),
-                    std::mem::size_of_val(&entries) as _,
-                )
-            };
-            if bytes <= 0
-                || !(bytes as usize).is_multiple_of(std::mem::size_of::<nix::libc::proc_fdinfo>())
-            {
-                return false;
+    let mut entries = [nix::libc::proc_fdinfo {
+        proc_fd: 0,
+        proc_fdtype: 0,
+    }; 256];
+    loop {
+        // proc_pidinfo is a thin __proc_info syscall wrapper. Query the
+        // child, not the parent: concurrent CLOEXEC opens also reach fork.
+        let bytes = unsafe {
+            nix::libc::proc_pidinfo(
+                nix::libc::getpid(),
+                nix::libc::PROC_PIDLISTFDS,
+                0,
+                entries.as_mut_ptr().cast(),
+                std::mem::size_of_val(&entries) as _,
+            )
+        };
+        if bytes <= 0
+            || !(bytes as usize).is_multiple_of(std::mem::size_of::<nix::libc::proc_fdinfo>())
+        {
+            return false;
+        }
+        let count = bytes as usize / std::mem::size_of::<nix::libc::proc_fdinfo>();
+        if count > entries.len() {
+            return false;
+        }
+        for entry in &entries[..count] {
+            if entry.proc_fd >= first {
+                unsafe { nix::libc::close(entry.proc_fd) };
             }
-            let count = bytes as usize / std::mem::size_of::<nix::libc::proc_fdinfo>();
-            if count > entries.len() {
-                return false;
-            }
-            for entry in &entries[..count] {
-                if entry.proc_fd >= first {
-                    unsafe { nix::libc::close(entry.proc_fd) };
-                }
-            }
-            // A full batch may have omitted descriptors. Closing its entries
-            // moves the remaining ones into the next query, including sparse fds.
-            if count < entries.len() {
-                return true;
-            }
+        }
+        // A full batch may have omitted descriptors. Closing its entries
+        // moves the remaining ones into the next query, including sparse fds.
+        if count < entries.len() {
+            return true;
         }
     }
 }

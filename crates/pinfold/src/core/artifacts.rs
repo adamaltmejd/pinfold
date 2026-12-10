@@ -32,22 +32,13 @@ static CODEX_HELPER: LazyLock<Artifact> = LazyLock::new(|| {
     helper
 });
 
-/// The guest kernel, and on Linux Firecracker.
+/// The guest kernel.
 static VMM: LazyLock<Artifact> = LazyLock::new(|| {
     toml::from_str(include_str!("../../vmm.toml")).expect("the embedded vmm.toml parses")
 });
 
-#[cfg(target_os = "linux")]
-pub fn vmm_version() -> &'static str {
-    &VMM.version
-}
-
 /// This host's `os-arch`, as the infrastructure pins name it.
-const OS_ARCH: &str = if cfg!(target_os = "macos") {
-    "darwin-arm64"
-} else {
-    "linux-x64"
-};
+const OS_ARCH: &str = "darwin-arm64";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -343,50 +334,27 @@ impl Artifact {
     }
 }
 
-/// The installed VMM: on Linux the Firecracker binary, and the guest kernel.
+/// The installed guest kernel.
 #[derive(Clone)]
 pub struct Vmm {
-    #[cfg(target_os = "linux")]
-    pub firecracker: PathBuf,
     pub kernel: PathBuf,
 }
 
 /// Install [`VMM`] for this host if the cache lacks it.
 pub fn vmm(cancel: Option<&AtomicBool>) -> io::Result<Vmm> {
     let dir = VMM.install_os_arch(OS_ARCH, cancel)?;
-    #[cfg(target_os = "linux")]
-    {
-        let (firecracker, _) = VMM
-            .version
-            .split_once('+')
-            .expect("vmm.toml's version is firecracker+kernel");
-        Ok(Vmm {
-            firecracker: dir
-                .join("firecracker")
-                .join(format!("firecracker-v{firecracker}-x86_64")),
-            kernel: dir.join("vmlinux"),
-        })
-    }
-    #[cfg(not(target_os = "linux"))]
     Ok(Vmm {
         kernel: dir.join("Image"),
     })
 }
 
-/// The `os-arch` of a host helper on this host, as its rows name it. The
-/// macOS CLI is arm64 only; Linux arm64 is unsupported.
-const HOST_OS_ARCH: &str = if cfg!(target_os = "macos") {
-    "host-darwin-arm64"
-} else {
-    "host-linux-x64"
-};
+/// The `os-arch` of a host helper on this host, as its rows name it.
+const HOST_OS_ARCH: &str = "host-darwin-arm64";
 
-/// The `aarch64-unknown-linux-musl` init the macOS CLI embeds (build.rs).
-#[cfg(target_os = "macos")]
+/// The `aarch64-unknown-linux-musl` init the CLI embeds (build.rs).
 const INIT: &[u8] = include_bytes!(env!("PINFOLD_INIT"));
 
 /// The directory of this build's initramfs, without writing it.
-#[cfg(target_os = "macos")]
 pub(crate) fn initramfs_dir() -> io::Result<PathBuf> {
     Ok(dirs::artifacts_dir()?
         .join("init")
@@ -395,8 +363,7 @@ pub(crate) fn initramfs_dir() -> io::Result<PathBuf> {
 }
 
 /// This build's init as `/init` in a newc cpio initramfs, written once per
-/// content into the artifact cache. Every macOS VM boots from it.
-#[cfg(target_os = "macos")]
+/// content into the artifact cache. Every VM boots from it.
 pub fn initramfs() -> io::Result<PathBuf> {
     let dir = initramfs_dir()?;
     dirs::install_dir(&dir, |staging| {

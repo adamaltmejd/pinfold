@@ -12,10 +12,3 @@ url = "https://github.com/openai/codex/releases/download/rust-v0.175.0/codex-app
 sha256 = "23aa986e4203bc03c56294a61d7be091c504a96eaa8ad1fb31a6ba21596a5a40"
 install = "tar.gz"
 as = "codex-app-server"
-
-[[host_helper.asset]]
-os-arch = "host-linux-x64"
-url = "https://github.com/openai/codex/releases/download/rust-v0.175.0/codex-app-server-x86_64-unknown-linux-musl.tar.gz"
-sha256 = "254a2eaf34565c5eb0eabe235a0a190ac5e7e60d177350a2c9deb01ef474bb1b"
-install = "tar.gz"
-as = "codex-app-server"

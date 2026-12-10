@@ -1,17 +1,16 @@
 # Builder bootstrap
 
-Linux image builds use the
-[digest-pinned archive](https://github.com/adamaltmejd/pinfold/releases/download/builder-root-1e9a62f3eb034bf8582f4ff5d6e42310b56c5fbc1de201336342647228fe18cd/pinfold-builder-linux-x64-1e9a62f3eb034bf8582f4ff5d6e42310b56c5fbc1de201336342647228fe18cd.tar.gz)
+Image builds use the
+[digest-pinned archive](https://github.com/adamaltmejd/pinfold/releases/download/builder-root-6fe058cbe76be641110bd861408b0441082a9f35f213630089b9b9c75a6fbc71/pinfold-builder-darwin-arm64-6fe058cbe76be641110bd861408b0441082a9f35f213630089b9b9c75a6fbc71.tar.gz)
 from a published prerelease or the verified offline cache.
 
-There is one bootstrap per host os-arch, and its guest root matches the
-host's architecture: `linux-x64` builds an amd64 root on Linux x86_64,
-`darwin-arm64` an arm64 root on Linux aarch64. Each builds natively.
+The `darwin-arm64` bootstrap builds an arm64 Linux guest root natively on
+Linux aarch64.
 Install debootstrap, GnuPG, curl 8.4+, ca-certificates, e2fsprogs, GNU tar
 and Python 3.11.4+ with `tarfile.data_filter`. Build into a new directory:
 
 ```sh
-sudo python3 builder-root/build.py linux-x64 target/builder-root
+sudo python3 builder-root/build.py darwin-arm64 target/builder-root
 cd target/builder-root
 sha256sum -c SHA256SUMS
 ```
@@ -19,8 +18,8 @@ sha256sum -c SHA256SUMS
 No installed BuildKit, Go or git is needed. `pins.json` fixes the Debian
 snapshot, signed Release, package index, archive keys, BuildKit asset and
 source commit/archive, committed Go module/vendor controls and Go compiler,
-with the index, BuildKit asset and Go compiler per os-arch.
-`packages-<os-arch>.tsv` fixes every package's name, version, architecture,
+with the index, BuildKit asset and Go compiler for `darwin-arm64`.
+`packages-darwin-arm64.tsv` fixes every package's name, version, architecture,
 SHA-256 and snapshot path. Downloads are HTTPS-only, at most 512 MiB and five
 minutes each. Debootstrap runs against the downloaded file mirror with
 signature verification required, then its installed closure is checked.
@@ -68,7 +67,7 @@ stable key for 13, from `https://ftp-master.debian.org/keys.html`:
 - `04B54C3CDCA79751B16BC6B5225629DF75B188BD`
 - `41587F7DB8C774BCCF131416762F67A0B2C39DE4`
 
-The workflow builds each os-arch on a native runner and uploads build
+The workflow builds `darwin-arm64` on a native arm64 Linux runner and uploads build
 artifacts only. Publishing is by hand: a prerelease tagged
 `builder-root-<archive-sha256>` carrying every output file.
 
@@ -78,22 +77,22 @@ those bytes. The optional offline cache accepts the same exact archive,
 independently of its sidecar manifest. With `archive` naming the tar.gz:
 
 ```sh
-digest=1e9a62f3eb034bf8582f4ff5d6e42310b56c5fbc1de201336342647228fe18cd
+digest=6fe058cbe76be641110bd861408b0441082a9f35f213630089b9b9c75a6fbc71
 printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/pinfold/artifacts/builder/$digest"
 mkdir -p "$cache"
-install -m 600 "$archive" "$cache/pinfold-builder-linux-x64-$digest.tar.gz"
+install -m 600 "$archive" "$cache/pinfold-builder-darwin-arm64-$digest.tar.gz"
 ```
 
 The CLI copies the offline archive into install staging when present;
 otherwise it downloads the pinned URL over HTTPS into that staging area.
-The archive copy or download is bounded to its pinned 122,074,383 bytes,
+The archive copy or download is bounded to its pinned 115,570,098 bytes,
 below the shared 512 MiB transfer cap, and checked against its embedded
 size and SHA-256. The CLI streams only `root.ext4` into a fixed 0600 file,
 checks its embedded raw size and SHA-256, and publishes the complete
-`linux-x64/` install atomically. Acquisition, verification and installation
+`darwin-arm64/` install atomically. Acquisition, verification and installation
 share one 300-second deadline and support cancellation. Every use verifies
 the raw root again. Damaged installed bytes are refused with
-`builder-integrity`; remove the `linux-x64/` install to reinstall. Embedded
+`builder-integrity`; remove the `darwin-arm64/` install to reinstall. Embedded
 digests remain authority if bytes at the public URL change. Completed
 images launch without this bootstrap.

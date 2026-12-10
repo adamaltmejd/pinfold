@@ -56,16 +56,12 @@ pub(crate) fn protected_paths(
     // `artifacts/init` and any directory below it may be a symlink
     // resolving elsewhere. Its top always resolves, even as a stray file;
     // the initramfs's own directory then fails with ENOTDIR and is covered
-    // by the top. On Linux the init is pinfold's own executable: protecting
-    // its directory would refuse a checkout holding a pinfold build.
-    #[cfg(target_os = "macos")]
-    {
-        paths.push(dirs::artifacts_dir()?.join("init"));
-        match dirs::resolve_host_path(&super::artifacts::initramfs_dir()?) {
-            Ok(path) => paths.push(path),
-            Err(error) if error.kind() == io::ErrorKind::NotADirectory => {}
-            Err(error) => return Err(error),
-        }
+    // by the top.
+    paths.push(dirs::artifacts_dir()?.join("init"));
+    match dirs::resolve_host_path(&super::artifacts::initramfs_dir()?) {
+        Ok(path) => paths.push(path),
+        Err(error) if error.kind() == io::ErrorKind::NotADirectory => {}
+        Err(error) => return Err(error),
     }
     paths.extend(extra);
     if let Some(profile) = profile {
@@ -94,19 +90,14 @@ pub(crate) fn protected_paths(
 
 /// Runs as the host uid, before credentials, claims or preparation writes.
 pub(crate) fn prepare(plan: &mut Plan, profile: Option<&Profile>) -> io::Result<()> {
-    // PID 1 would make and follow that destination inside a live host
-    // tree, as every macOS mount is.
+    // PID 1 would make and follow that destination inside a live host tree.
     let guests: Vec<_> = plan
         .mounts
         .iter()
         .map(|mount| guest_path(&mount.guest))
         .chain(plan.disks.iter().map(|disk| guest_path(&disk.guest)))
         .collect();
-    for parent in plan
-        .mounts
-        .iter()
-        .filter(|mount| cfg!(target_os = "macos") || mount.kind == MountKind::Share)
-    {
+    for parent in &plan.mounts {
         let parent = guest_path(&parent.guest);
         if let Some(below) = guests
             .iter()

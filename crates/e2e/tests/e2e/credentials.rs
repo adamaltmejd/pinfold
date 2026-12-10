@@ -113,17 +113,8 @@ unsafe extern "C" {
     fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64;
     fn memmem(haystack: *const c_void, len: usize, needle: *const c_void, n: usize) -> *mut c_void;
 }
-#[cfg(target_os = "linux")]
-const SEEK_DATA: c_int = 3;
-#[cfg(target_os = "linux")]
-const SEEK_HOLE: c_int = 4;
-#[cfg(target_os = "linux")]
-const O_NOFOLLOW: c_int = 0o400000;
-#[cfg(target_os = "macos")]
 const SEEK_DATA: c_int = 4;
-#[cfg(target_os = "macos")]
 const SEEK_HOLE: c_int = 3;
-#[cfg(target_os = "macos")]
 const O_NOFOLLOW: c_int = 0x100;
 const ENXIO: i32 = 6;
 
@@ -804,14 +795,7 @@ fn credentials_stay_on_the_host() {
 
     // On the host, no secret is in any process's argv while the session
     // runs; the session's own canary is.
-    let ps = run(
-        Command::new("ps").args(if cfg!(target_os = "macos") {
-            ["-axww", "-o", "args"]
-        } else {
-            ["-eww", "-o", "args"]
-        }),
-        COMMAND,
-    );
+    let ps = run(Command::new("ps").args(["-axww", "-o", "args"]), COMMAND);
     assert_eq!(ps.code, 0, "ps exit {}", ps.code);
     assert!(ps.stdout.contains(&canary), "ps shows no client argv");
     // Sabotage (not run): in pi/session.rs's `spawn_owner`, pass a `from`
@@ -829,7 +813,7 @@ fn credentials_stay_on_the_host() {
     // pinfold writes itself is searched for every secret. The
     // configuration's literal is found, in its file only, and the box's
     // synced canary on the home disk: the sweep reads disk images.
-    // Sabotage (run, Linux, test side): this is the sweep's positive
+    // Sabotage (not run, test side): this is the sweep's positive
     // control. An `extents` that returns no range for an `.ext4` file
     // leaves the canary unfound; so would a home disk the guest's sync does
     // not reach (not run).
@@ -865,9 +849,6 @@ fn credentials_stay_on_the_host() {
     // Sabotage (named): in core/box.rs's `launch_record`, add only the
     // GitHub route's resolved Basic header value. Upstream headers stay correct; only
     // the Basic needle finds it.
-    // Sabotage (named): in firecracker/vm.rs's `write_init_disk`, also
-    // copy the box's environment into the init disk's tree. The `from`
-    // value is then found in `init.ext4`, an image pinfold writes.
     let prefixes = [
         PREFIX.to_string(),
         hex(PREFIX),

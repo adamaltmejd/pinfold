@@ -21,8 +21,7 @@ const BUILD: Duration = Duration::from_secs(1800);
 /// Any other command a test runs on the host.
 pub const COMMAND: Duration = Duration::from_secs(120);
 
-/// The `pinfold` binary built from this checkout. Linux boxes run the CLI
-/// itself as PID 1, so there it is the static musl release build.
+/// The `pinfold` binary built from this checkout.
 fn pinfold() -> &'static Path {
     static BINARY: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     once(&BINARY, || {
@@ -41,10 +40,6 @@ fn pinfold() -> &'static Path {
         // CARGO_MANIFEST_*; ring's build script reruns when those change.
         remove_vars(&mut command, "CARGO_PKG_");
         remove_vars(&mut command, "CARGO_MANIFEST_");
-        if cfg!(target_os = "linux") {
-            let triple = format!("{}-unknown-linux-musl", std::env::consts::ARCH);
-            command.args(["--release", "--target", &triple]);
-        }
         let output = run(&mut command, BUILD);
         assert_eq!(output.code, 0, "cargo build -p pinfold: {}", output.stderr);
         let binary = output
@@ -58,9 +53,6 @@ fn pinfold() -> &'static Path {
             })
             .and_then(|message| message["executable"].as_str().map(PathBuf::from))
             .expect("cargo build reported the pinfold executable");
-        if cfg!(target_os = "linux") {
-            return binary;
-        }
         // VZ needs the entitlement, and Cargo links unsigned. Any later
         // build relinks its own output, even one that compiles nothing, so
         // the suite runs a signed copy it owns. The copy is signed under a
@@ -366,7 +358,7 @@ impl TestEnv {
             .expect("box up stdin")
             .write_all(spec.to_string().as_bytes())
             .expect("write the box spec");
-        // A cold Linux cache fetches the pinned VMM and kernel first.
+        // A cold cache fetches the pinned guest kernel first.
         let line = up
             .lines
             .recv_timeout(Duration::from_secs(600))
@@ -431,8 +423,7 @@ pub struct Project<'a> {
 }
 
 impl<'a> Project<'a> {
-    /// A new project, configured with `config edit` as on a first run: a
-    /// share on macOS, a disk on Linux.
+    /// A new project, configured with `config edit` as on a first run: a share.
     pub fn new(env: &'a TestEnv, name: &str) -> Project<'a> {
         let mut project = Project::unconfigured(env, name);
         let projects = env.config_home().join("pinfold/projects");
@@ -788,7 +779,7 @@ fn temp() -> PathBuf {
     fs::canonicalize(std::env::temp_dir()).expect("canonicalize the temp dir")
 }
 
-/// One cache root for the whole suite run, so the pinned VMM, kernel and
+/// One cache root for the whole suite run, so the pinned guest kernel and
 /// the default image are fetched and built once. It lives with
 /// the runner's temp files and is reused by later runs.
 fn suite_cache() -> &'static Path {
@@ -876,9 +867,7 @@ impl BoxUp {
         (line, exit_code(status))
     }
 
-    /// SIGKILL the owner and reap it. The VM ends with its owner: on Linux
-    /// every host process below the owner, the VMM among them, is gone
-    /// before this returns; on macOS launchd ends VZ's service.
+    /// SIGKILL the owner and reap it; launchd ends VZ's service.
     pub fn kill_owner(mut self) -> Leftover {
         let mut child = self.child.take().expect("a running owner");
         let leftover = Leftover {
@@ -887,14 +876,10 @@ impl BoxUp {
             owner: child.id(),
             roots: self.roots.clone(),
         };
-        #[cfg(target_os = "linux")]
-        let below = Below::of(child.id());
         child.kill().expect("SIGKILL box up");
         self.child = Some(child);
         let status = self.reap(COMMAND);
         assert_eq!(status.map(exit_code), Some(128 + 9), "box up after SIGKILL");
-        #[cfg(target_os = "linux")]
-        below.wait_gone();
         leftover
     }
 
@@ -995,94 +980,6 @@ impl Drop for BoxUp {
         self.teardown();
         if self.failed && !thread::panicking() {
             panic!("box {} did not end cleanly (see stderr)", self.name);
-        }
-    }
-}
-
-/// The host processes below an owner, the VMM among them, taken from
-/// /proc before the owner is killed.
-#[cfg(target_os = "linux")]
-pub struct Below(Vec<(u32, String)>);
-
-#[cfg(target_os = "linux")]
-impl Below {
-    /// Every live process below `pid`, with its command name; at least one.
-    pub fn of(pid: u32) -> Below {
-        // Every process in /proc that is not a zombie.
-        let parents: Vec<_> = fs::read_dir("/proc")
-            .expect("read /proc")
-            .flatten()
-            .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
-            .filter_map(|child| {
-                let (state, parent, name) = stat(child)?;
-                (state != "Z").then_some((child, parent, name))
-            })
-            .collect();
-        let mut found = Vec::new();
-        let mut frontier = vec![pid];
-        while let Some(parent) = frontier.pop() {
-            for (child, _, name) in parents.iter().filter(|(_, p, _)| *p == parent) {
-                found.push((*child, name.clone()));
-                frontier.push(*child);
-            }
-        }
-        assert!(!found.is_empty(), "no process below {pid}: no VMM");
-        Below(found)
-    }
-
-    /// The pids whose command name is `name`.
-    pub fn named(&self, name: &str) -> Vec<u32> {
-        self.0
-            .iter()
-            .filter(|(_, comm)| comm == name)
-            .map(|(pid, _)| *pid)
-            .collect()
-    }
-
-    /// Wait, bounded, until each process has exited: gone from /proc, or a
-    /// zombie no one has reaped yet.
-    pub fn wait_gone(&self) {
-        let deadline = Instant::now() + COMMAND;
-        for (pid, _) in &self.0 {
-            while !exited(*pid) {
-                assert!(Instant::now() < deadline, "{pid} did not exit");
-                thread::sleep(Duration::from_millis(10));
-            }
-        }
-    }
-}
-
-/// `/proc/PID/stat`'s state, parent pid and command name.
-#[cfg(target_os = "linux")]
-fn stat(pid: u32) -> Option<(String, u32, String)> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // `PID (COMM) STATE PPID PGRP SESSION ...`; COMM may hold spaces and
-    // parentheses.
-    let (head, tail) = stat.rsplit_once(')')?;
-    let (_, name) = head.split_once('(')?;
-    let mut fields = tail.split_whitespace();
-    let state = fields.next()?.to_string();
-    let parent = fields.next()?.parse().ok()?;
-    Some((state, parent, name.to_string()))
-}
-
-/// Whether `pid` has exited: gone from /proc (ENOENT, or ESRCH while it
-/// goes), or a zombie. A stat that cannot be read for another reason fails
-/// the test.
-#[cfg(target_os = "linux")]
-fn exited(pid: u32) -> bool {
-    const ESRCH: i32 = 3;
-    match fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Err(error)
-            if error.kind() == std::io::ErrorKind::NotFound
-                || error.raw_os_error() == Some(ESRCH) =>
-        {
-            true
-        }
-        Err(error) => panic!("read /proc/{pid}/stat: {error}"),
-        Ok(stat) => {
-            let (_, tail) = stat.rsplit_once(')').expect("a stat line");
-            tail.split_whitespace().next() == Some("Z")
         }
     }
 }

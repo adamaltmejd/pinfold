@@ -671,20 +671,6 @@ pub(crate) fn project_status(root: &Path) -> io::Result<ProjectStatus> {
     })
 }
 
-// Linux shares must refuse before first-owner locks or orphan cleanup can write.
-fn check_linux_mount(root: &Path) -> io::Result<()> {
-    if cfg!(target_os = "linux") && !ownership::lock_alive(&launch_key(root))? {
-        let live = match read_locator(root)? {
-            Some(locator) => ownership::name_alive(&locator.name)?,
-            None => false,
-        };
-        if !live {
-            crate::pi::config::project_mount(root)?;
-        }
-    }
-    Ok(())
-}
-
 struct Lease {
     name: String,
     generation: String,
@@ -1211,7 +1197,6 @@ fn client(args: Option<&[String]>) -> io::Result<i32> {
                 _ => return Err(io::Error::new(error.kind(), error.to_string())),
             },
         };
-        check_linux_mount(&root)?;
         launch::utf8(&root, "project root")?;
         let intent = if args.is_some() { Intent::Join } else if rex::wanted() { Intent::KeepRex } else { Intent::Keep };
         let discover = || -> io::Result<Context> {
@@ -1445,8 +1430,7 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
             // An owner publishes its locator before its relay and removes it
             // after. Under the launch lock with no locator, no owner holds a
             // relay and none can start, so a dead owner's Rex socket can go.
-            if cfg!(target_os = "macos")
-                && let Ok(Some(_launch)) = try_launch(&root)
+            if let Ok(Some(_launch)) = try_launch(&root)
                 && matches!(read_locator(&root), Ok(None))
             {
                 rex::remove_left(&state::project_id(&root));
@@ -1476,12 +1460,12 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
 /// The canonical project root `stop` without a name targets.
 fn here() -> io::Result<PathBuf> {
     let cwd = state::canonical(&std::env::current_dir()?)?;
-    if cfg!(target_os = "macos") && read_locator(&cwd)?.is_some() {
+    if read_locator(&cwd)?.is_some() {
         return Ok(cwd);
     }
     match Context::discover(&cwd) {
         Ok(context) => Ok(context.root),
-        Err(_) if cfg!(target_os = "macos") && state::recorded(&cwd)? => Ok(cwd),
+        Err(_) if state::recorded(&cwd)? => Ok(cwd),
         Err(error) => Err(error),
     }
 }
@@ -1835,14 +1819,12 @@ pub(crate) async fn home_ownership(
     root: &Path,
     signals: &mut Signals,
 ) -> io::Result<Option<(File, File)>> {
-    check_linux_mount(root)?;
     crate::pi::config::check_roots_outside(root)?;
     let maintenance = maintenance(root, signals).await?;
     let (launch, _, discovered) = locked_discovery(root, signals, &mut false).await?;
     Ok(discovered.is_none().then_some((maintenance, launch)))
 }
 pub(crate) async fn borrow(root: &Path, signals: &mut Signals) -> io::Result<CrossingLease> {
-    check_linux_mount(root)?;
     crate::pi::config::check_roots_outside(root)?;
     let maintenance = maintenance(root, signals).await?;
     let mut noticed = false;
@@ -1868,9 +1850,8 @@ pub(crate) async fn borrow(root: &Path, signals: &mut Signals) -> io::Result<Cro
                 other => return Err(reply_error(other)),
             }
         } else {
-            if cfg!(target_os = "macos")
-                && crate::pi::config::project_mount(root)?
-                    == Some(crate::pi::config::ProjectMount::Share)
+            if crate::pi::config::project_mount(root)?
+                == Some(crate::pi::config::ProjectMount::Share)
             {
                 return Err(reply_error(Reply::error("share-no-crossing")));
             }

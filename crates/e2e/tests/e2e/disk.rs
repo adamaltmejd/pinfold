@@ -33,10 +33,7 @@ fn refusal(started: Result<BoxUp, Value>) -> String {
 fn disks_persist_and_attach_exclusively() {
     // Sabotage (run): delete the `disk-unclean` refusal in core/disk.rs's
     // `claim`. The read-only attachment after the prune then comes ready.
-    // Sabotage (run, Linux): drop the `discard` drive field in
-    // firecracker/vm.rs's `config`.
-    // The guest's trim at stop then fails, and the image keeps the deleted
-    // file's blocks. Sabotage (run): open each writable root in init's
+    // Sabotage (run): open each writable root in init's
     // `unmount` instead of at mount; PID 1 cannot open the private root.
     // Sabotage (run): stop init's `trim` after its first range. One range
     // is 128 MiB, under the 240 MiB the check needs, wherever the file sits.
@@ -93,7 +90,7 @@ fn disks_persist_and_attach_exclusively() {
         "disk-in-use"
     );
     // Nor is the disk removed while the dead box's claim stands.
-    // Sabotage (run, Linux): in core/disk.rs's `remove`, skip a holder
+    // Sabotage (not run): in core/disk.rs's `remove`, skip a holder
     // whose `name_alive` is false. `disk rm` then removes the disk and
     // exits 0. The same skip in `record_attachments` is caught above.
     let rm = |env: &TestEnv| {

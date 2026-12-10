@@ -6,10 +6,7 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::time::Duration;
 
-#[cfg(target_os = "macos")]
-use e2e::{BASE_IMAGE, box_name};
-use e2e::{Project, TestEnv, base_image, run, tree};
-#[cfg(target_os = "macos")]
+use e2e::{BASE_IMAGE, Project, TestEnv, box_name, run, tree};
 use serde_json::json;
 
 const BUILD: Duration = Duration::from_secs(900);
@@ -24,17 +21,11 @@ fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
     // `host-path-in-project` refusal of `-- true` is then missing.
     // `config edit` succeeding and the same project running, with each
     // symlink removed, are the positive controls.
-    // On macOS the init case moves the initramfs every box boots from, so
+    // The init case moves the initramfs every box boots from, so
     // the cache root, and with it the image store, is the test's own.
-    let env = if cfg!(target_os = "macos") {
-        let env = TestEnv::own_cache("protected");
-        let built = run(env.command().args(["build", "--profile", "default"]), BUILD);
-        assert_eq!(built.code, 0, "build --profile default: {built:?}");
-        env
-    } else {
-        base_image();
-        TestEnv::new("protected")
-    };
+    let env = TestEnv::own_cache("protected");
+    let built = run(env.command().args(["build", "--profile", "default"]), BUILD);
+    assert_eq!(built.code, 0, "build --profile default: {built:?}");
     // A user profile on base's image, which each project selects.
     let profile = env.config_home().join("pinfold/profiles/e2e-profile");
     fs::create_dir_all(&profile).unwrap();
@@ -45,13 +36,10 @@ fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
     // reads it. Both commands are refused and change nothing under the
     // state or config roots or the moved directory; with the link replaced
     // by the directory, both succeed.
-    // On macOS also the supplied init's own directory, below
+    // Also the supplied init's own directory, below
     // `artifacts/init`, which the first case's control installs, in a
     // project with no configuration yet: refused, `config edit` saves none.
-    let mut cases = vec!["config", "profile"];
-    if cfg!(target_os = "macos") {
-        cases.push("init");
-    }
+    let cases = ["config", "profile", "init"];
     let mut projects: Vec<Project> = Vec::new();
     for case in cases {
         let name = format!("protected-{case}");
@@ -121,12 +109,8 @@ fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
     }
 
     read_only_folder(&env, &projects[0]);
-
-    #[cfg(target_os = "macos")]
-    {
-        share_reaches_only_its_folder(&env, &projects[1]);
-        no_mount_below_a_mount(&env);
-    }
+    share_reaches_only_its_folder(&env, &projects[1]);
+    no_mount_below_a_mount(&env);
 }
 
 /// A read-only folder inside the state root is refused at the box start,
@@ -154,17 +138,12 @@ fn read_only_folder(env: &TestEnv, project: &Project) {
     let folder = fs::canonicalize(&folder).unwrap();
     fs::write(folder.join("note"), &content).unwrap();
     let file = project.config_dir().join("pinfold.toml");
-    let kind = if cfg!(target_os = "macos") {
-        "share"
-    } else {
-        "disk"
-    };
     // The settings `config edit` and the profile case left, and one folder.
     let settings = |host: &Path| {
         fs::write(
             &file,
             format!(
-                "profile = \"e2e-profile\"\nmounts = [{{ host = \".\", kind = \"{kind}\" }}, {{ host = {:?}, guest = {guest:?} }}]\n",
+                "profile = \"e2e-profile\"\nmounts = [{{ host = \".\", kind = \"share\" }}, {{ host = {:?}, guest = {guest:?} }}]\n",
                 host.to_str().unwrap()
             ),
         )
@@ -210,7 +189,6 @@ fn read_only_folder(env: &TestEnv, project: &Project) {
 // parent as the `VZSharedDirectory` URL. The working directory then shows
 // the parent's entries, so `readlink out` prints nothing and `inside`
 // reads `2`, not `0 inside`.
-#[cfg(target_os = "macos")]
 fn share_reaches_only_its_folder(env: &TestEnv, project: &Project) {
     let outside = env.root().join("outside");
     fs::create_dir(&outside).unwrap();
@@ -235,13 +213,11 @@ fn share_reaches_only_its_folder(env: &TestEnv, project: &Project) {
     assert_eq!(out.stdout, format!("{}\n2\n0 inside\n", secret.display()));
 }
 
-/// On macOS a read-only mount whose destination lies below another
+/// A read-only mount whose destination lies below another
 /// read-only mount's is refused `spec`; the same two mounts side by side
 /// start.
 // Sabotage (not run): in core/mounts.rs's `prepare`, check below shares
-// only, dropping `cfg!(target_os = "macos") ||`. The nested `box up` is
-// then no longer refused `spec`.
-#[cfg(target_os = "macos")]
+// only. The nested `box up` is then no longer refused `spec`.
 fn no_mount_below_a_mount(env: &TestEnv) {
     let (outer, inner) = (env.root().join("outer"), env.root().join("inner"));
     fs::create_dir(&outer).unwrap();

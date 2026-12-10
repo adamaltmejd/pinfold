@@ -138,14 +138,7 @@ fn project_intro(unconfigured: &mut bool) -> io::Result<Option<Option<PathBuf>>>
     let config = if configured {
         loaded?
     } else {
-        println!(
-            "\nThe first run asks you to confirm{}:",
-            if cfg!(target_os = "macos") {
-                ", and lets you pick a disk instead"
-            } else {
-                ""
-            }
-        );
+        println!("\nThe first run asks you to confirm, and lets you pick a disk instead:");
         Config::first_run_preview(root)?
     };
     context.check_metadata(config.mount)?;
@@ -210,12 +203,8 @@ Maintenance
 
 Advanced
   profile         List profiles, or copy one to customize
-  disk            List, export or remove managed disks"
-    );
-    #[cfg(target_os = "linux")]
-    println!("  apparmor-profile  Print the AppArmor policy for installation");
-    println!(
-        "  box             Process interface for integrators
+  disk            List, export or remove managed disks
+  box             Process interface for integrators
   image           Build or remove a caller image
 
 Run pinfold COMMAND --help for options. Use --version to show the version."
@@ -223,7 +212,6 @@ Run pinfold COMMAND --help for options. Use --version to show the version."
 }
 
 const SYNTAX: &str = "\
-pinfold init
 pinfold -- CMD [args…]
 pinfold start
 pinfold stop [NAME]
@@ -235,7 +223,6 @@ pinfold profile list
 pinfold profile new NAME [--from PROFILE]
 pinfold clean [--dry-run] [--idle AGE [--all-projects]]   AGE is a whole number and s, m, h or d, like 30d
 pinfold doctor [--artifacts] [--json]
-pinfold apparmor-profile
 pinfold update [--check]
 pinfold config [ROOT] [--json]
 pinfold config edit
@@ -1156,36 +1143,6 @@ fn logins_description(config: &Config) -> String {
     }
 }
 
-/// An unconfined profile that grants only `userns`, named for and attached
-/// to this executable's path, so the VMM jail works where AppArmor restricts
-/// unprivileged user namespaces.
-#[cfg(target_os = "linux")]
-pub fn apparmor_profile(args: &[String]) -> io::Result<i32> {
-    if !args.is_empty() {
-        return Err(usage(
-            "apparmor-profile",
-            "apparmor-profile takes no arguments",
-        ));
-    }
-    let exe = std::env::current_exe()?;
-    // Pattern characters would attach the profile to other paths too.
-    let path = exe
-        .to_str()
-        .filter(|path| {
-            !path
-                .chars()
-                .any(|c| c.is_control() || "\"\\*?[]{}^".contains(c))
-        })
-        .ok_or_else(|| {
-            io::Error::other(format!(
-                "{} cannot be named in an AppArmor profile",
-                terminal_text(&exe.to_string_lossy())
-            ))
-        })?;
-    println!("abi <abi/4.0>,\n\n\"{path}\" flags=(unconfined) {{\n  userns,\n}}");
-    Ok(0)
-}
-
 pub(super) fn project_config(cwd: &Path) -> io::Result<(PathBuf, Config)> {
     let context = crate::pi::context::Context::discover(cwd)?;
     let config = Config::load(&context.root)?;
@@ -1231,7 +1188,7 @@ pub fn config(args: &[String]) -> io::Result<i32> {
     println!("Files     {}", project_files(config.mount, &root));
     for folder in &config.folders {
         println!(
-            "          {}: {} -> {}{}",
+            "          {}: {} -> {}",
             if folder.kind == crate::core::plan::MountKind::Share {
                 "Shared"
             } else {
@@ -1239,11 +1196,6 @@ pub fn config(args: &[String]) -> io::Result<i32> {
             },
             terminal_text(&folder.host.to_string_lossy()),
             terminal_text(&folder.guest.to_string_lossy()),
-            if cfg!(target_os = "linux") {
-                " (copied at each start)"
-            } else {
-                ""
-            }
         );
     }
     print_profile(&config)?;

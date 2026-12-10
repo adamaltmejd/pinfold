@@ -33,22 +33,14 @@ pub enum ProjectMount {
 
 impl ProjectMount {
     pub(crate) fn default_kind() -> Self {
-        if cfg!(target_os = "macos") {
-            Self::Share
-        } else {
-            Self::Disk
-        }
+        Self::Share
     }
 
     /// A new project file: from first-run setup, the chosen profile, then
     /// this mount, as active lines, then each other key a project file
     /// accepts as a commented example.
     fn template(self, profile: Option<&str>) -> String {
-        let kinds = if cfg!(target_os = "macos") {
-            "\"share\" lets the box edit this folder directly; \"disk\" gives it its own isolated disk"
-        } else {
-            "\"disk\" gives the box its own isolated disk"
-        };
+        let kinds = "\"share\" lets the box edit this folder directly; \"disk\" gives it its own isolated disk";
         let profile_help = "# Profile to use (default, base, or a saved profile):\n";
         // Profile::load accepts only ASCII names safe in a TOML string.
         let (chosen, example) = match profile {
@@ -101,11 +93,7 @@ impl ProjectMount {
                 Self::Disk => "disk",
                 Self::Share => "share",
             },
-            folder_share = if cfg!(target_os = "macos") {
-                "\n# A folder with kind = \"share\" is one the box can also write."
-            } else {
-                ""
-            }
+            folder_share = "\n# A folder with kind = \"share\" is one the box can also write."
         )
     }
 
@@ -138,14 +126,6 @@ impl ProjectMount {
             .iter()
             .map(|entry| entry.clone().try_into::<Mount>().map_err(|_| refused()))
             .collect::<io::Result<Vec<_>>>()?;
-        if cfg!(target_os = "linux")
-            && (mount.kind == Self::Share || folders.iter().any(|f| f.kind == MountKind::Share))
-        {
-            return Err(invalid(
-                source,
-                "spec: share mounts are unsupported on Linux",
-            ));
-        }
         Ok((mount.kind, folders))
     }
 }

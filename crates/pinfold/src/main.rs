@@ -1,3 +1,6 @@
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+compile_error!("pinfold supports macOS ARM64 (Apple silicon) hosts only");
+
 mod cli;
 mod core;
 mod dirs;
@@ -48,17 +51,12 @@ fn main() -> ExitCode {
             cli::print_help();
             return ExitCode::SUCCESS;
         }
-        // PID 1 never returns, so it never reaches `report`.
-        #[cfg(target_os = "linux")]
-        "init" => |args| init::run(args),
         "box" => cli::run,
         "build" => cli::build,
         "image" => cli::image,
         "clean" => cli::clean,
         "disk" => cli::disk,
         "doctor" => cli::doctor,
-        #[cfg(target_os = "linux")]
-        "apparmor-profile" => cli::apparmor_profile,
         "config" => cli::config,
         "profile" => cli::profile,
         "--" => session::run,
@@ -83,7 +81,7 @@ fn main() -> ExitCode {
     }
     let project = cli::project_verb(verb);
     // `update` takes the executable lock itself, exclusively.
-    let _executable = if project || matches!(verb, "init" | "update") {
+    let _executable = if project || verb == "update" {
         None
     } else {
         match update::working() {
@@ -94,7 +92,7 @@ fn main() -> ExitCode {
     // Project admission and box up install their signal handlers first.
     match (verb, args.first().map(String::as_str)) {
         _ if project => {}
-        ("init" | "update" | "doctor" | "config" | "apparmor-profile" | "remote", _)
+        ("update" | "doctor" | "config" | "remote", _)
         // A profile listing only reads.
         | ("profile", None | Some("list"))
         // `box prune` reports each box it removes; the pass would remove them silently.

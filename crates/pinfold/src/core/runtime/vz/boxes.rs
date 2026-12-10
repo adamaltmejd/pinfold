@@ -295,7 +295,7 @@ impl Box {
         directories: &[Directory],
     ) -> io::Result<Box> {
         // vda is the root disk, then the box's disks and the `/tmp` image.
-        let drives = Drives::new(plan, None, &prepared.generated, &prepared.tmp, 0)?;
+        let drives = Drives::new(plan, &prepared.generated, &prepared.tmp, 0)?;
         let boot = Boot::new(
             plan,
             values,
@@ -681,7 +681,7 @@ fn broker_client(
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .push(guest.try_clone()?);
-    // Firecracker's answer, so both clients read it alike.
+    // Acknowledge CONNECT with the vsock broker's `OK <port>\n` line.
     pipe::write_all(
         &mut client,
         format!("OK {EXEC_PORT}\n").as_bytes(),

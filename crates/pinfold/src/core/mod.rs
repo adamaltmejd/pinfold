@@ -59,20 +59,6 @@ pub(crate) fn rename_noreplace(
 ) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     let directory = directory.as_raw_fd();
-    #[cfg(target_os = "linux")]
-    // SAFETY: a live directory descriptor and terminated names.
-    let result = unsafe {
-        // Rust's bundled musl does not export the libc wrapper.
-        nix::libc::syscall(
-            nix::libc::SYS_renameat2,
-            directory,
-            old.as_ptr(),
-            directory,
-            new.as_ptr(),
-            nix::libc::RENAME_NOREPLACE,
-        ) as i32
-    };
-    #[cfg(target_os = "macos")]
     // SAFETY: a live directory descriptor and terminated names.
     let result = unsafe {
         nix::libc::renameatx_np(

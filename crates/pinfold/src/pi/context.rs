@@ -8,7 +8,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::core::{crossing, plan::guest_path};
-use crate::formatting::terminal_text;
 use crate::pi::config::ProjectMount;
 use crate::pi::state::canonical;
 
@@ -50,7 +49,7 @@ impl Context {
                         worktree: None,
                     });
                 }
-                Some(nix::libc::S_IFREG) if cfg!(target_os = "macos") => {
+                Some(nix::libc::S_IFREG) => {
                     let mut root = None;
                     for parent in ancestor.ancestors().skip(1) {
                         let directory = open_directory(parent, Path::new(""))?;
@@ -69,15 +68,6 @@ impl Context {
                 Some(_) => return Err(worktree_error()),
                 None => {}
             }
-        }
-        if cfg!(target_os = "linux") {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "not-git: {} is not a git repository; a Linux project is a Git checkout",
-                    terminal_text(&cwd.to_string_lossy())
-                ),
-            ));
         }
         Ok(Self {
             root: cwd,
@@ -222,11 +212,7 @@ fn pointer_path(base: &Path, bytes: &[u8]) -> PathBuf {
 fn open_directory(root: &Path, relative: &Path) -> io::Result<std::os::fd::OwnedFd> {
     use nix::fcntl::{OFlag, open, openat};
     use nix::sys::stat::Mode;
-    #[cfg(target_os = "linux")]
-    let search = OFlag::O_PATH;
-    #[cfg(target_os = "macos")]
-    let search = OFlag::O_SEARCH;
-    let flags = search | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let flags = OFlag::O_SEARCH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
     let mut directory = open(root, flags, Mode::empty()).map_err(|_| worktree_error())?;
     for component in relative.components() {
         let std::path::Component::Normal(name) = component else {

@@ -243,11 +243,6 @@ pub(crate) fn read_blocking<T: DeserializeOwned>(stream: &mut impl Read) -> io::
 
 pub(crate) fn peer(stream: &impl AsFd) -> io::Result<()> {
     let denied = |_| protocol(io::ErrorKind::PermissionDenied);
-    #[cfg(target_os = "linux")]
-    let uid = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials)
-        .map_err(denied)?
-        .uid();
-    #[cfg(target_os = "macos")]
     let uid = nix::unistd::getpeereid(stream).map_err(denied)?.0.as_raw();
     if uid == nix::unistd::geteuid().as_raw() {
         Ok(())

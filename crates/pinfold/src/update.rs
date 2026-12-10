@@ -138,18 +138,16 @@ pub fn working() -> io::Result<Flock<File>> {
 }
 
 fn loaded_version(path: &Path) -> io::Result<()> {
-    if cfg!(target_os = "macos") {
-        use std::os::unix::process::CommandExt;
-        // macOS reports the executable's path, not its loaded inode. A process
-        // delayed until after replacement must not start with its old pins.
-        let output = Command::new(path)
-            .arg0("pinfold")
-            .arg("--version")
-            .stdin(std::process::Stdio::null())
-            .output_guarded()?;
-        if !output.status.success() || output.stdout != format!("pinfold {VERSION}\n").as_bytes() {
-            return Err(io::Error::other("executable-replaced: rerun the command"));
-        }
+    use std::os::unix::process::CommandExt;
+    // macOS reports the executable's path, not its loaded inode. A process
+    // delayed until after replacement must not start with its old pins.
+    let output = Command::new(path)
+        .arg0("pinfold")
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .output_guarded()?;
+    if !output.status.success() || output.stdout != format!("pinfold {VERSION}\n").as_bytes() {
+        return Err(io::Error::other("executable-replaced: rerun the command"));
     }
     Ok(())
 }
@@ -213,7 +211,6 @@ pub fn run(args: &[String]) -> io::Result<i32> {
     let result = install(&release, &path, &staging);
     let _ = fs::remove_dir_all(&staging);
     result?;
-    // Linux names the replaced inode `… (deleted)` now; pass the path.
     let _ = link_helper(&path);
     println!(
         "Updated pinfold {VERSION} to {release} at {}.",
@@ -280,11 +277,7 @@ pub(crate) fn link_remedy(exe: &Path) -> String {
 }
 
 fn install(release: &str, path: &Path, staging: &Path) -> io::Result<()> {
-    let target = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => "aarch64-apple-darwin",
-        ("linux", "x86_64") => "x86_64-unknown-linux-musl",
-        _ => return Err(io::Error::other("no release binary for this host")),
-    };
+    let target = "aarch64-apple-darwin";
     let name = format!("pinfold-{release}-{target}");
     let base = format!("{DOWNLOADS}/v{release}");
     let sums = staging.join("SHA256SUMS");

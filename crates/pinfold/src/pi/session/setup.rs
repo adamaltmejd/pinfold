@@ -123,21 +123,12 @@ async fn setup_profile(signals: &mut Signals) -> io::Result<Option<String>> {
     Ok(Some(name))
 }
 
-/// macOS asks for the project mount; Linux has only disks and states it.
+/// Ask for the project mount: share or isolated disk.
 async fn setup_mount(
     root: &Path,
     repository: bool,
     signals: &mut Signals,
 ) -> io::Result<Option<ProjectMount>> {
-    if !cfg!(target_os = "macos") {
-        // A Linux project is always a Git checkout.
-        forward_diagnostics(
-            "Files    disk  (the only kind on Linux; a new disk starts empty)",
-            signals,
-        )
-        .await?;
-        return Ok(Some(ProjectMount::default_kind()));
-    }
     let share = if repository {
         "  share  the box edits this folder directly, including .git"
     } else {
@@ -192,7 +183,7 @@ pub(super) async fn run_setup_build(cwd: &Path, signals: &mut Signals) -> io::Re
     let status = tokio::select! {
         biased;
         _ = signals.recv() => {
-            // TERM lets the Linux builder retire its VM on cancellation.
+            // TERM lets the builder retire its VM on cancellation.
             let _ = killpg(group, Signal::SIGTERM);
             child.wait().await?;
             relay.abort();

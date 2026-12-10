@@ -64,7 +64,7 @@ session's. The code modules take the family's mid tier, the one below its
 largest model (in Claude, Opus); the spec and the user-facing docs take
 the tier below that (in Claude, Sonnet), never the smallest. Modules:
 `cli/` (`cli.rs`, `cli/clean.rs`, `cli/build.rs`), `core/box`,
-`core/runtime` (including `firecracker/` and `vz/`), `core/proxy`,
+`core/runtime` (including `vz/`), `core/proxy`,
 `core/clean` with `core/image` and `core/artifacts`, `dirs` and `init/`,
 `pi/` (including `pi/config.rs` and `pi/session/`),
 `crates/e2e/src/lib.rs`, and the spec
@@ -166,7 +166,7 @@ cargo clippy --all-targets --locked -- -D warnings
 cargo test -p e2e --locked
 ```
 
-The Mac suite runs here; CI runs the Linux suite on the push.
+The Mac suite runs here and on the self-hosted Mac runner in CI on the push.
 
 Write a ticket instead when the change spans modules, is a multi-module
 measured speedup, redesigns a module's internals rather than deleting
