@@ -2,7 +2,8 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::io::{self, Read, Write};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::fd::{AsFd, AsRawFd};
 #[cfg(target_os = "linux")]
@@ -227,7 +228,7 @@ impl Handoff {
 /// Log the refusals a [`Handoff`] made since the last call. Only the
 /// serving thread calls it.
 fn log_refused(refused: &Mutex<Vec<u64>>, log: &AuditLog) {
-    if log.path.is_none() {
+    if !log.has_log {
         refused
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -290,8 +291,8 @@ pub fn start(
     log: PathBuf,
 ) -> io::Result<Server> {
     let rules = Rules::new(egress, values, codex, issued)?;
-    runs::open_log(&log)?;
-    serve_with(listener, rules, Some(log))
+    let file = runs::open_log(&log)?;
+    serve_with(listener, rules, Some(file))
 }
 
 /// Serve a build's RUN steps: any name, with no routes and no log, under
@@ -306,7 +307,7 @@ pub fn start_build(listener: Incoming) -> io::Result<Server> {
     serve_with(listener, rules, None)
 }
 
-fn serve_with(listener: Incoming, rules: Rules, log: Option<PathBuf>) -> io::Result<Server> {
+fn serve_with(listener: Incoming, rules: Rules, file: Option<File>) -> io::Result<Server> {
     let rules = Arc::new(rules);
     let refused = match &listener {
         #[cfg(target_os = "linux")]
@@ -319,8 +320,11 @@ fn serve_with(listener: Incoming, rules: Rules, log: Option<PathBuf>) -> io::Res
     };
     let (failure, failed) = oneshot::channel();
     let log = Arc::new(AuditLog {
-        path: log,
-        failure: Mutex::new(Some(failure)),
+        has_log: file.is_some(),
+        state: Mutex::new(AuditState {
+            file,
+            failure: Some(failure),
+        }),
     });
     let control = Arc::new(Control::default());
     let worker_control = control.clone();
@@ -545,7 +549,7 @@ fn serve(
             }
             if workers.len() >= MAX_CONNECTIONS {
                 refuse(
-                    &mut Client::Plain(&mut client),
+                    &mut Client::plain(&mut client),
                     &log,
                     "",
                     None,
@@ -590,16 +594,17 @@ fn handle(mut socket: UnixStream, rules: &Rules, log: &AuditLog, connection: &Co
     {
         return;
     }
-    let client = &mut Client::Plain(&mut socket);
-    let Some((method, version, target, headers)) = parse_head(client, log, "") else {
+    let mut client = Client::plain(&mut socket);
+    let Some((method, version, target, headers)) = parse_head(&mut client, log, "") else {
         return;
     };
     if method == "CONNECT" {
-        return connect(&mut socket, rules, log, &target, connection);
+        let leftover = client.into_buffer();
+        return connect(&mut socket, &leftover, rules, log, &target, connection);
     }
     match parse_plain(&method, version, &target, &headers) {
-        Ok(request) => plain(client, rules, log, &request, connection),
-        Err(reason) => refuse(client, log, "", None, 400, reason),
+        Ok(request) => plain(&mut client, rules, log, &request, connection),
+        Err(reason) => refuse(&mut client, log, "", None, 400, reason),
     }
 }
 
@@ -615,10 +620,9 @@ fn parse_head(
 ) -> Option<(String, u8, String, Vec<(String, Vec<u8>)>)> {
     // A bare-LF blank line also ends the read, so it is refused below
     // instead of blocking. EOF and a head over the cap end silently.
-    let end = |head: &[u8]| head.ends_with(b"\r\n\r\n") || head.ends_with(b"\n\n");
-    let head = match read_until(client, end) {
-        Ok(head) if end(&head) => head,
-        Ok(_) => return None,
+    let head = match read_head(client) {
+        Ok(Some(head)) => head,
+        Ok(None) => return None,
         Err(error) if timed_out(&error) => {
             let _ = record(log, host, "refused", "header timeout", None);
             return None;
@@ -654,12 +658,13 @@ fn parse_head(
 /// host, with the ClientHello's SNI checked before the server is dialed.
 fn connect(
     socket: &mut UnixStream,
+    leftover: &[u8],
     rules: &Rules,
     log: &AuditLog,
     target: &str,
     connection: &Connection,
 ) {
-    let client = &mut Client::Plain(&mut *socket);
+    let client = &mut Client::plain(&mut *socket);
     let Some((host, port)) = target.rsplit_once(':').filter(|(host, _)| !host.is_empty()) else {
         return refuse(client, log, "", None, 400, "malformed request");
     };
@@ -680,7 +685,7 @@ fn connect(
         return refuse(client, log, host, Some("CONNECT"), 403, "port not allowed");
     }
     if let Some(upstream) = routed {
-        return intercept(socket, rules, log, host, upstream, connection);
+        return intercept(socket, leftover, rules, log, host, upstream, connection);
     }
     let Some(addresses) = resolve_checked(
         client,
@@ -695,17 +700,15 @@ fn connect(
         return;
     };
     // Forwarded unchanged once the SNI checks out.
-    let Some((_, hello)) = client_hello(socket, log, host) else {
+    let Some((_, hello, trailing)) = client_hello(socket, leftover, log, host) else {
         return;
     };
     if record(log, host, "allowed", "allowlisted", None).is_err() {
         return;
     }
     if let Some(server) = dial(&addresses, connection) {
-        if Deadline(server.as_fd(), IDLE_TIMEOUT)
-            .write_all(&hello)
-            .is_err()
-        {
+        let mut writer = Deadline(server.as_fd(), IDLE_TIMEOUT);
+        if writer.write_all(&hello).is_err() || writer.write_all(&trailing).is_err() {
             return;
         }
         tunnel(socket, server, log, host);
@@ -713,19 +716,24 @@ fn connect(
 }
 
 /// Answer a CONNECT with 200, then read the ClientHello the client sends
-/// only after it, with its bytes; an unreadable one or a name other than
-/// HOST is logged as refused.
+/// only after it, with its bytes and any unread pipelined bytes; an
+/// unreadable one or a name other than HOST is logged as refused.
 fn client_hello(
     socket: &mut UnixStream,
+    leftover: &[u8],
     log: &AuditLog,
     host: &str,
-) -> Option<(rustls::server::Accepted, Vec<u8>)> {
-    respond(&mut Client::Plain(&mut *socket), 200).ok()?;
-    tls::read_client_hello(socket, host)
+) -> Option<(rustls::server::Accepted, Vec<u8>, Vec<u8>)> {
+    respond(&mut Client::plain(&mut *socket), 200).ok()?;
+    let mut reader = Cursor::new(leftover).chain(&mut *socket);
+    let (accepted, hello) = tls::read_client_hello(&mut reader, host)
         .map_err(|reason| {
             let _ = record(log, host, "refused", reason, None);
         })
-        .ok()
+        .ok()?;
+    let cursor = reader.into_inner().0;
+    let trailing = leftover[cursor.position() as usize..].to_vec();
+    Some((accepted, hello, trailing))
 }
 
 /// End the box's TLS to a routed host with the box's leaf, then serve one
@@ -733,6 +741,7 @@ fn client_hello(
 /// as one that does not trust its CA does, is logged.
 fn intercept(
     socket: &mut UnixStream,
+    leftover: &[u8],
     rules: &Rules,
     log: &AuditLog,
     host: &str,
@@ -743,7 +752,7 @@ fn intercept(
         .server
         .clone()
         .expect("a box with a routed host has a TLS server");
-    let Some((accepted, _)) = client_hello(socket, log, host) else {
+    let Some((accepted, _, trailing)) = client_hello(socket, leftover, log, host) else {
         return;
     };
     let mut side = BoxSide(socket);
@@ -755,13 +764,22 @@ fn intercept(
             return;
         }
     };
+    if !trailing.is_empty() {
+        let mut pending = Cursor::new(&trailing);
+        while pending.position() < trailing.len() as u64 {
+            if server.read_tls(&mut pending).is_err() || server.process_new_packets().is_err() {
+                let _ = record(log, host, "closed", "tls handshake", None);
+                return;
+            }
+        }
+    }
     while server.is_handshaking() {
         if server.complete_io(&mut side).is_err() {
             let _ = record(log, host, "closed", "tls handshake", None);
             return;
         }
     }
-    let client = &mut Client::Tls(Box::new(StreamOwned::new(server, side)));
+    let client = &mut Client::tls(StreamOwned::new(server, side));
     let Some((method, version, target, headers)) = parse_head(client, log, host) else {
         return;
     };
@@ -1048,6 +1066,12 @@ fn dial_tls(
     Some(StreamOwned::new(connection, server))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Body {
+    Length(u64),
+    Chunked,
+}
+
 struct Plain {
     method: String,
     /// The minor version: httparse yields 0 or 1.
@@ -1062,8 +1086,8 @@ struct Plain {
     /// The headers to forward, hop-by-hop and Connection-nominated headers
     /// removed.
     headers: Vec<(String, String)>,
-    /// The request body length, from the one Content-Length.
-    content_length: u64,
+    /// The request body framing: Content-Length or HTTP/1.1 chunked.
+    body: Body,
     /// An HTTP/1.1 request's `Expect`: `Some(true)` when every member is
     /// `100-continue`, which the proxy answers itself; `Some(false)` is
     /// refused 417.
@@ -1136,6 +1160,7 @@ fn parse_request(
     headers: &[(String, Vec<u8>)],
 ) -> Result<Plain, &'static str> {
     let mut content_length = None;
+    let mut chunked = false;
     let mut forwarded = Vec::new();
     let mut nominated: Vec<&str> = Vec::new();
     // Whether the `Expect` list has a member, and whether each is
@@ -1157,7 +1182,9 @@ fn parse_request(
                 {
                     return Err("malformed request");
                 }
-                if option.eq_ignore_ascii_case("content-length") {
+                if option.eq_ignore_ascii_case("content-length")
+                    || option.eq_ignore_ascii_case("transfer-encoding")
+                {
                     return Err("ambiguous framing");
                 }
                 nominated.push(option);
@@ -1165,10 +1192,20 @@ fn parse_request(
             continue;
         }
         if name.eq_ignore_ascii_case("transfer-encoding") {
-            return Err("ambiguous framing");
+            if version != 1 || chunked || content_length.is_some() {
+                return Err("ambiguous framing");
+            }
+            let value = std::str::from_utf8(value)
+                .map_err(|_| "ambiguous framing")?
+                .trim_matches([' ', '\t']);
+            if !value.eq_ignore_ascii_case("chunked") {
+                return Err("ambiguous framing");
+            }
+            chunked = true;
+            continue;
         }
         let length = name.eq_ignore_ascii_case("content-length");
-        if length && content_length.is_some() {
+        if length && (content_length.is_some() || chunked) {
             return Err("ambiguous framing");
         }
         // Never forwarded: the proxy answers it. RFC 9110 has an HTTP/1.0
@@ -1218,6 +1255,11 @@ fn parse_request(
                 .any(|option| option.eq_ignore_ascii_case(name))
         });
     }
+    let body = if chunked {
+        Body::Chunked
+    } else {
+        Body::Length(content_length.unwrap_or(0))
+    };
     Ok(Plain {
         method: method.to_string(),
         version,
@@ -1226,7 +1268,7 @@ fn parse_request(
         host,
         port,
         headers: forwarded,
-        content_length: content_length.unwrap_or(0),
+        body,
         expect: expect.map(|(any, all)| any && all),
     })
 }
@@ -1335,10 +1377,11 @@ fn forward(
     remove: &[&str],
     report: &mut dyn FnMut(Option<u16>) -> io::Result<()>,
 ) -> io::Result<()> {
-    let Some(mut server) = server else {
+    let Some(server) = server else {
         report(None)?;
         return respond(client, 502);
     };
+    let mut server = BufReader::new(server);
     let _ = client.socket().set_read_timeout(Some(IDLE_TIMEOUT));
     let mut head = Vec::with_capacity(256);
     write!(
@@ -1361,20 +1404,30 @@ fn forward(
     {
         write!(head, "{name}: {value}\r\n")?;
     }
+    if request.body == Body::Chunked {
+        head.extend_from_slice(b"Transfer-Encoding: chunked\r\n");
+    }
     // Keep-alive is out of scope, so the upstream closes after answering.
     head.extend_from_slice(b"Connection: close\r\n\r\n");
     let mut exchange = || -> io::Result<(Vec<u8>, Option<u16>)> {
-        server.write_all(&head)?;
+        server.get_mut().write_all(&head)?;
         if request.expect == Some(true) {
             client.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
             client.flush()?;
         }
-        let mut body = Read::take(&mut *client, request.content_length);
-        io::copy(&mut body, &mut server)?;
-        server.flush()?;
-        read_status_line(&mut server)
+        match request.body {
+            Body::Length(length) => {
+                let mut body = Read::take(&mut *client, length);
+                io::copy(&mut body, server.get_mut())?;
+            }
+            Body::Chunked => {
+                copy_chunked(client, server.get_mut())?;
+            }
+        }
+        server.get_mut().flush()?;
+        read_response_head(&mut server)
     };
-    let (line, status) = match exchange() {
+    let (preamble, status) = match exchange() {
         Ok(sent) => sent,
         Err(error) => {
             report(None)?;
@@ -1382,23 +1435,115 @@ fn forward(
         }
     };
     report(status)?;
-    client.write_all(&line)?;
+    client.write_all(&preamble)?;
     io::copy(&mut server, client)?;
     client.finish();
     Ok(())
 }
 
-/// Read the upstream's response status line, ending at its LF, and return
-/// the bytes read plus the parsed code. The bytes are relayed as sent; a
-/// line that does not name an HTTP status, or no line at all, is `None`.
-fn read_status_line(server: &mut impl Read) -> io::Result<(Vec<u8>, Option<u16>)> {
-    let line = read_until(server, |line| line.ends_with(b"\n"))?;
-    let status = line
-        .strip_prefix(b"HTTP/")
+/// Strictly decode an HTTP/1.1 chunked request body and re-encode each
+/// chunk cleanly upstream, discarding chunk extensions and trailers.
+fn copy_chunked(client: &mut Client, server: &mut impl Write) -> io::Result<()> {
+    let malformed = || io::Error::new(io::ErrorKind::InvalidData, "malformed chunked body");
+    loop {
+        let line = read_crlf_line(client, MAX_HEAD)?.ok_or_else(malformed)?;
+        let size_part = match line.iter().position(|&byte| byte == b';') {
+            Some(semi) => {
+                let (mut size, ext) = (&line[..semi], &line[semi + 1..]);
+                if ext
+                    .iter()
+                    .any(|&byte| (byte < 0x20 && byte != b'\t') || byte == 0x7f)
+                {
+                    return Err(malformed());
+                }
+                while let [rest @ .., b' ' | b'\t'] = size {
+                    size = rest;
+                }
+                size
+            }
+            None => line.as_slice(),
+        };
+        if size_part.is_empty()
+            || size_part.len() > 16
+            || !size_part.iter().all(u8::is_ascii_hexdigit)
+        {
+            return Err(malformed());
+        }
+        let size_str = std::str::from_utf8(size_part).map_err(|_| malformed())?;
+        let size = u64::from_str_radix(size_str, 16).map_err(|_| malformed())?;
+        if size == 0 {
+            let mut trailer_bytes = 0usize;
+            for _ in 0..=MAX_HEADERS {
+                let trailer = read_crlf_line(client, MAX_HEAD.saturating_sub(trailer_bytes))?
+                    .ok_or_else(malformed)?;
+                if trailer.is_empty() {
+                    server.write_all(b"0\r\n\r\n")?;
+                    return Ok(());
+                }
+                trailer_bytes = trailer_bytes.saturating_add(trailer.len() + 2);
+                if trailer_bytes > MAX_HEAD {
+                    return Err(malformed());
+                }
+            }
+            return Err(malformed());
+        }
+        write!(server, "{size:x}\r\n")?;
+        let copied = io::copy(&mut Read::take(&mut *client, size), server)?;
+        if copied != size {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let mut crlf = [0u8; 2];
+        client.read_exact(&mut crlf)?;
+        if crlf != *b"\r\n" {
+            return Err(malformed());
+        }
+        server.write_all(b"\r\n")?;
+    }
+}
+
+/// Read the upstream's response status line, skipping interim 1xx header
+/// blocks (except 101) so the logged status is the final response's while
+/// relaying every byte unchanged.
+fn read_response_head(server: &mut impl BufRead) -> io::Result<(Vec<u8>, Option<u16>)> {
+    const MAX_INTERIM: usize = 8;
+    let mut preamble = read_line_capped(server, MAX_HEAD)?;
+    let mut status = parse_status_code(&preamble);
+    let mut interim = 0usize;
+    while let Some(code) = status
+        && (100..200).contains(&code)
+        && code != 101
+        && interim < MAX_INTERIM
+        && preamble.len() < MAX_HEAD
+    {
+        interim += 1;
+        let mut ended = false;
+        while preamble.len() < MAX_HEAD {
+            let line = read_line_capped(server, MAX_HEAD - preamble.len())?;
+            if line.is_empty() {
+                break;
+            }
+            let blank = line == b"\r\n" || line == b"\n";
+            preamble.extend_from_slice(&line);
+            if blank {
+                ended = true;
+                break;
+            }
+        }
+        if !ended || preamble.len() >= MAX_HEAD {
+            break;
+        }
+        let next = read_line_capped(server, MAX_HEAD - preamble.len())?;
+        status = parse_status_code(&next);
+        preamble.extend_from_slice(&next);
+    }
+    Ok((preamble, status))
+}
+
+fn parse_status_code(line: &[u8]) -> Option<u16> {
+    line.strip_prefix(b"HTTP/")
         .and_then(|rest| rest.split(|byte| *byte == b' ').nth(1))
         .and_then(|code| std::str::from_utf8(code).ok())
-        .and_then(|code| code.parse::<u16>().ok());
-    Ok((line, status))
+        .and_then(|code| code.parse::<u16>().ok())
 }
 
 pub fn hop_by_hop(name: &str) -> bool {
@@ -1416,17 +1561,68 @@ pub fn hop_by_hop(name: &str) -> bool {
     HOP_BY_HOP.iter().any(|hop| name.eq_ignore_ascii_case(hop))
 }
 
-/// Read one byte at a time until `done`, EOF or MAX_HEAD bytes.
-fn read_until(reader: &mut impl Read, done: impl Fn(&[u8]) -> bool) -> io::Result<Vec<u8>> {
+/// Read an HTTP request head from a buffered reader up to `\r\n\r\n` or
+/// `\n\n`, capped at [`MAX_HEAD`]. Returns `Ok(None)` on EOF or overflow.
+fn read_head(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     let mut bytes = Vec::with_capacity(256);
-    let mut byte = [0u8; 1];
-    while bytes.len() < MAX_HEAD && !done(&bytes) {
-        if reader.read(&mut byte)? == 0 {
+    while bytes.len() < MAX_HEAD {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(None);
+        }
+        let room = MAX_HEAD - bytes.len();
+        let slice = &available[..available.len().min(room)];
+        let mut consumed = 0;
+        let mut found = false;
+        for &byte in slice {
+            bytes.push(byte);
+            consumed += 1;
+            if bytes.ends_with(b"\r\n\r\n") || bytes.ends_with(b"\n\n") {
+                found = true;
+                break;
+            }
+        }
+        reader.consume(consumed);
+        if found {
+            return Ok(Some(bytes));
+        }
+    }
+    Ok(None)
+}
+
+/// Read one `\n`-terminated line from a buffered reader, up to `limit` bytes.
+fn read_line_capped(reader: &mut impl BufRead, limit: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(64.min(limit));
+    while bytes.len() < limit {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
             break;
         }
-        bytes.push(byte[0]);
+        let room = limit - bytes.len();
+        let slice = &available[..available.len().min(room)];
+        if let Some(pos) = slice.iter().position(|&byte| byte == b'\n') {
+            bytes.extend_from_slice(&slice[..=pos]);
+            reader.consume(pos + 1);
+            break;
+        }
+        bytes.extend_from_slice(slice);
+        let len = slice.len();
+        reader.consume(len);
     }
     Ok(bytes)
+}
+
+/// Read one strict CRLF-terminated line (returning the bytes before `\r\n`),
+/// rejecting bare CR, bare LF, EOF, or lines exceeding `limit` bytes.
+fn read_crlf_line(reader: &mut impl BufRead, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    let line = read_line_capped(reader, limit)?;
+    let Some(content) = line.strip_suffix(b"\r\n") else {
+        return Ok(None);
+    };
+    if content.contains(&b'\r') || content.contains(&b'\n') {
+        return Ok(None);
+    }
+    Ok(Some(content.to_vec()))
 }
 
 fn timed_out(error: &io::Error) -> bool {
@@ -1783,8 +1979,8 @@ fn refusal(method: Option<&str>, code: u16, reason: &str) -> String {
 
 /// The box's side of one exchange: its socket, or TLS the proxy ends on it.
 enum Client<'a> {
-    Plain(&'a mut UnixStream),
-    Tls(Box<StreamOwned<ServerConnection, BoxSide<'a>>>),
+    Plain(BufReader<&'a mut UnixStream>),
+    Tls(Box<BufReader<StreamOwned<ServerConnection, BoxSide<'a>>>>),
 }
 
 /// The box's socket under TLS, its writes on the idle deadline as a plain
@@ -1813,18 +2009,34 @@ impl Write for BoxSide<'_> {
     }
 }
 
-impl Client<'_> {
+impl<'a> Client<'a> {
+    fn plain(socket: &'a mut UnixStream) -> Self {
+        Self::Plain(BufReader::new(socket))
+    }
+
+    fn tls(stream: StreamOwned<ServerConnection, BoxSide<'a>>) -> Self {
+        Self::Tls(Box::new(BufReader::new(stream)))
+    }
+
+    fn into_buffer(self) -> Vec<u8> {
+        match self {
+            Client::Plain(reader) => reader.buffer().to_vec(),
+            Client::Tls(reader) => reader.buffer().to_vec(),
+        }
+    }
+
     fn socket(&self) -> &UnixStream {
         match self {
-            Client::Plain(socket) => socket,
-            Client::Tls(stream) => stream.sock.0,
+            Client::Plain(reader) => reader.get_ref(),
+            Client::Tls(reader) => reader.get_ref().sock.0,
         }
     }
 
     /// End the box's side for writing: TLS's close_notify, then the
     /// socket's write half.
     fn finish(&mut self) {
-        if let Client::Tls(stream) = self {
+        if let Client::Tls(reader) = self {
+            let stream = reader.get_mut();
             stream.conn.send_close_notify();
             let _ = stream.flush();
         }
@@ -1835,8 +2047,24 @@ impl Client<'_> {
 impl Read for Client<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         match self {
-            Client::Plain(socket) => socket.read(buffer),
-            Client::Tls(stream) => stream.read(buffer),
+            Client::Plain(reader) => reader.read(buffer),
+            Client::Tls(reader) => reader.read(buffer),
+        }
+    }
+}
+
+impl BufRead for Client<'_> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        match self {
+            Client::Plain(reader) => reader.fill_buf(),
+            Client::Tls(reader) => reader.fill_buf(),
+        }
+    }
+
+    fn consume(&mut self, amount: usize) {
+        match self {
+            Client::Plain(reader) => reader.consume(amount),
+            Client::Tls(reader) => reader.consume(amount),
         }
     }
 }
@@ -1845,15 +2073,15 @@ impl Read for Client<'_> {
 impl Write for Client<'_> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
         match self {
-            Client::Plain(socket) => Deadline(socket.as_fd(), IDLE_TIMEOUT).write(buffer),
-            Client::Tls(stream) => stream.write(buffer),
+            Client::Plain(reader) => Deadline(reader.get_ref().as_fd(), IDLE_TIMEOUT).write(buffer),
+            Client::Tls(reader) => reader.get_mut().write(buffer),
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
         match self {
             Client::Plain(_) => Ok(()),
-            Client::Tls(stream) => stream.flush(),
+            Client::Tls(reader) => reader.get_mut().flush(),
         }
     }
 }
@@ -1880,9 +2108,9 @@ fn record_at(
     reason: &str,
     route: Option<serde_json::Value>,
 ) -> io::Result<()> {
-    let Some(path) = &log.path else {
+    if !log.has_log {
         return Ok(());
-    };
+    }
     let mut entry = serde_json::json!({
         "time": rfc3339(time as i64),
         "host": host,
@@ -1894,23 +2122,28 @@ fn record_at(
     }
     let mut line = entry.to_string();
     line.push('\n');
-    let mut failure = log.failure.lock().unwrap_or_else(PoisonError::into_inner);
-    if failure.is_none() {
+    let mut state = log.state.lock().unwrap_or_else(PoisonError::into_inner);
+    if state.failure.is_none() {
         return Err(io::Error::other("egress audit log failed"));
     }
-    let written = runs::open_log(path).and_then(|mut file| {
-        let bytes = file
-            .metadata()?
-            .len()
-            .checked_add(line.len() as u64)
-            .ok_or_else(|| io::Error::other("egress audit log size overflow"))?;
-        if bytes > MAX_LOG_BYTES {
-            return Err(io::Error::other("egress audit log is full"));
-        }
-        file.write_all(line.as_bytes())
-    });
+    let written = state
+        .file
+        .as_mut()
+        .ok_or_else(|| io::Error::other("egress audit log closed"))
+        .and_then(|file| {
+            // fstat the held descriptor so external size changes are observed.
+            let bytes = file
+                .metadata()?
+                .len()
+                .checked_add(line.len() as u64)
+                .ok_or_else(|| io::Error::other("egress audit log size overflow"))?;
+            if bytes > MAX_LOG_BYTES {
+                return Err(io::Error::other("egress audit log is full"));
+            }
+            file.write_all(line.as_bytes())
+        });
     if written.is_err() {
-        if let Some(failure) = failure.take() {
+        if let Some(failure) = state.failure.take() {
             let _ = failure.send(());
         }
         return Err(io::Error::other("egress audit log failed"));
@@ -1918,29 +2151,34 @@ fn record_at(
     Ok(())
 }
 
+struct AuditState {
+    file: Option<File>,
+    failure: Option<oneshot::Sender<()>>,
+}
+
 /// The append lock also latches the first failure and notifies the owner.
 /// The worker's exit drops the notification, which ends recording too.
 struct AuditLog {
-    /// `None` for a build, which keeps no log.
-    path: Option<PathBuf>,
-    failure: Mutex<Option<oneshot::Sender<()>>>,
+    /// `false` for a build, which keeps no log.
+    has_log: bool,
+    state: Mutex<AuditState>,
 }
 
 impl AuditLog {
     /// Drop the owner's notification without reporting a failed append.
     fn close(&self) {
-        self.failure
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.failure.take();
+        state.file.take();
     }
 
     /// Latch a failure no append reported, notifying the owner.
     fn fail(&self) {
         if let Some(failure) = self
-            .failure
+            .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .failure
             .take()
         {
             let _ = failure.send(());
@@ -1948,9 +2186,10 @@ impl AuditLog {
     }
 
     fn failed(&self) -> bool {
-        self.failure
+        self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+            .failure
             .is_none()
     }
 }

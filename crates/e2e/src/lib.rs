@@ -1317,6 +1317,7 @@ fn serve(
     let target = parts.next().unwrap_or_default().to_string();
     let mut headers = Vec::new();
     let mut length = 0;
+    let mut chunked = false;
     loop {
         line.clear();
         if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -1329,10 +1330,33 @@ fn serve(
         if name.eq_ignore_ascii_case("content-length") {
             length = value.parse().unwrap_or(0);
         }
+        if name.eq_ignore_ascii_case("transfer-encoding") && value.eq_ignore_ascii_case("chunked") {
+            chunked = true;
+        }
         headers.push((name.to_string(), value.to_string()));
     }
     let mut sent = Vec::new();
-    let _ = reader.by_ref().take(length).read_to_end(&mut sent);
+    if chunked {
+        loop {
+            line.clear();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            let size = usize::from_str_radix(line.trim(), 16).unwrap_or(0);
+            if size == 0 {
+                break;
+            }
+            let start = sent.len();
+            sent.resize(start + size, 0);
+            if reader.read_exact(&mut sent[start..]).is_err() {
+                break;
+            }
+            let mut crlf = [0u8; 2];
+            let _ = reader.read_exact(&mut crlf);
+        }
+    } else {
+        let _ = reader.by_ref().take(length).read_to_end(&mut sent);
+    }
     seen.lock().unwrap().push(Request {
         method: method.clone(),
         target: target.clone(),
