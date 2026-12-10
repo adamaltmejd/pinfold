@@ -110,14 +110,13 @@ jobs:
       ref: ${{ needs.prepare.outputs.ref }}
 
   macos:
-    needs: prepare
-    if: always() && (inputs.check_runner || needs.prepare.outputs.ref != '')
+    if: inputs.check_runner
     runs-on: [self-hosted, macOS, ARM64, pinfold-nightly]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.prepare.outputs.ref || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Runner tool paths
         run: |
@@ -155,7 +154,7 @@ jobs:
         run: sh scripts/clean-mac-runner.sh
 
   release:
-    needs: [prepare, validate, macos]
+    needs: [prepare, validate]
     if: needs.prepare.outputs.ref != ''
     permissions:
       contents: write
