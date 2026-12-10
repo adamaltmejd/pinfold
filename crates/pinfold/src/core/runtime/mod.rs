@@ -22,12 +22,9 @@ use std::time::{Duration, Instant};
 use nix::fcntl::FlockArg;
 
 use crate::core::ownership;
-use vsock::Dial;
 
 /// What `box up` holds for its box: the VM it drives through VZ.
-pub use vz::boxes::{
-    Box as Child, Prepared, Proxy, describe, down, preflight, prepare, proxy, version,
-};
+pub use vz::boxes::{Box as Child, Prepared, describe, down, preflight, prepare, version};
 
 /// How a requested stop left the VM (Transport).
 pub enum Stopped {
@@ -40,9 +37,8 @@ pub enum Stopped {
     Exited(String),
 }
 
-/// An exit code, or `128+n` for signal `n`, as an exit status: a SIGKILLed
-/// VMM's is 137.
-pub(crate) fn exit_status(code: i32) -> ExitStatus {
+/// An exit code, or `128+n` for signal `n`, as an exit status.
+fn exit_status(code: i32) -> ExitStatus {
     <ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw((code & 0xff) << 8)
 }
 
@@ -60,7 +56,7 @@ pub struct BoxInfo {
     /// Whether its VM runs (Transport).
     pub running: bool,
     /// The box's memory limit in bytes.
-    pub memory_limit: Option<u64>,
+    pub memory_limit: u64,
 }
 
 /// One box's run facts, as `pinfold box stat` reports them. A field is
@@ -82,7 +78,7 @@ pub struct BoxStat {
 pub struct MemoryStat {
     pub current: Option<u64>,
     pub peak: Option<u64>,
-    pub limit: Option<u64>,
+    pub limit: u64,
 }
 
 /// One box's pids use and limit.
@@ -132,7 +128,7 @@ fn running(record: &ownership::Record) -> io::Result<Option<bool>> {
 fn info(record: ownership::Record, running: bool) -> Option<BoxInfo> {
     let described = record.described?;
     Some(BoxInfo {
-        memory_limit: Some(boot::memory_mib(described.memory.as_deref()) << 20),
+        memory_limit: boot::memory_mib(described.memory.as_deref()) << 20,
         running,
         id: record.name,
         labels: described.labels,
@@ -204,21 +200,7 @@ pub(crate) fn tmp_image(state_dir: &Path) -> PathBuf {
 pub fn create_disk(name: &str, bytes: u64) -> io::Result<()> {
     let path = disk_path(name)?;
     fs::create_dir_all(path.parent().expect("a disk path has a directory"))?;
-    new_image(&path, bytes, &disk_mkfs_options(), None, None)
-}
-
-/// Make `path` a new sparse image of `bytes`, mode 0600, that the
-/// formatter makes ext4 with `options`, copying in the tree at `input`.
-/// The image is closed before it is formatted, and removed if that fails:
-/// a formatter VM that still holds it keeps writing an unlinked file.
-pub(crate) fn new_image(
-    path: &Path,
-    bytes: u64,
-    options: &[impl AsRef<str> + AsRef<std::ffi::OsStr>],
-    input: Option<&Path>,
-    cancel: Option<&AtomicBool>,
-) -> io::Result<()> {
-    vz::formatter::new_image(path, bytes, options, input, cancel)
+    vz::formatter::new_image(&path, bytes, &disk_mkfs_options(), None)
 }
 
 /// The box as inventory observes it after init's ready protocol. The
@@ -275,7 +257,7 @@ pub fn stat(name: &str) -> io::Result<BoxStat> {
         memory: MemoryStat {
             current,
             peak,
-            limit: Some(boot::memory_mib(memory.as_deref()) << 20),
+            limit: boot::memory_mib(memory.as_deref()) << 20,
         },
         pids: PidsStat {
             current: pids,
@@ -339,16 +321,6 @@ pub fn list_disks() -> io::Result<Vec<DiskInfo>> {
 pub fn remove_disk(name: &str) -> io::Result<()> {
     crate::core::absent_ok(std::fs::remove_file(disk_path(name)?))
 }
-/// The `/tmp` scratch image's size (Always applied).
-pub(crate) const TMP_BYTES: u64 = 64 << 30;
-
-/// The options every host-made ext4 image starts with; each formatter puts
-/// them before its caller's.
-pub(crate) const MKFS_BASE: [&str; 4] = ["-q", "-F", "-m", "0"];
-
-/// `mkfs.ext4`'s options for a `/tmp` image. No journal: the contents go
-/// with the box, and one would allocate on every start.
-pub(crate) const TMP_MKFS_OPTIONS: [&str; 2] = ["-O", "^has_journal"];
 
 /// `mkfs.ext4`'s options for a new disk, its root the user's. Inode tables
 /// and the journal initialize lazily, so the image stays sparse.

@@ -25,7 +25,7 @@ use crate::core::ownership;
 use crate::core::plan::{Plan, Values};
 use crate::core::runtime::boot::{self, Boot, Drives};
 use crate::core::runtime::sockets::Sockets;
-use crate::core::runtime::vsock::{self, Dial};
+use crate::core::runtime::vsock;
 use crate::core::runtime::{Stopped, running, tmp_image};
 use crate::core::{artifacts, pipe, proxy};
 use crate::init::exec_wire::{FrameReader, write_frame};
@@ -106,18 +106,14 @@ pub fn describe() -> &'static str {
     "Virtualization.framework (one VM per box, pinned guest kernel)"
 }
 
-/// The box runtime's version.
+/// The box runtime's version (the macOS version).
 pub fn version() -> io::Result<String> {
-    sysctl_string(c"kern.osproductversion")
-}
-
-fn sysctl_string(name: &std::ffi::CStr) -> io::Result<String> {
     let mut bytes = [0u8; 64];
     let mut length = bytes.len();
     // SAFETY: the buffer and its length are valid for the call.
     let result = unsafe {
         nix::libc::sysctlbyname(
-            name.as_ptr(),
+            c"kern.osproductversion".as_ptr(),
             bytes.as_mut_ptr().cast(),
             &mut length,
             std::ptr::null_mut(),
@@ -135,7 +131,7 @@ fn sysctl_string(name: &std::ffi::CStr) -> io::Result<String> {
 }
 
 fn macos_major() -> io::Result<u32> {
-    let version = sysctl_string(c"kern.osproductversion")?;
+    let version = version()?;
     version
         .split('.')
         .next()
@@ -185,16 +181,6 @@ fn on_apfs(path: &Path) -> io::Result<bool> {
     Ok(nix::sys::statfs::statfs(existing)?.filesystem_type_name() == "apfs")
 }
 
-/// A box's proxy endpoint: VZ's listener for port 3128 hands each
-/// connection to the proxy through it.
-#[derive(Clone)]
-pub struct Proxy(pub(crate) proxy::Handoff);
-
-pub fn proxy(_sockets: &Sockets) -> io::Result<(proxy::Incoming, Proxy)> {
-    let (incoming, handoff) = proxy::handoff();
-    Ok((incoming, Proxy(handoff)))
-}
-
 /// What [`prepare`] made for one start.
 pub struct Prepared {
     state_dir: PathBuf,
@@ -212,7 +198,6 @@ pub struct Prepared {
 /// the `/tmp` image in the state directory. Mounts need nothing here: each
 /// is its host directory as a virtio-fs device.
 pub fn prepare(
-    _plan: &Plan,
     state_dir: &Path,
     sockets: &Sockets,
     image_id: &str,
@@ -239,19 +224,17 @@ pub fn prepare(
     })
 }
 
-/// The guest's listeners, reached through VZ. The owner's own
-/// connections are held for the VM's life.
-struct Guest(Connector);
-
-impl Dial for Guest {
-    fn dial(
+impl Connector {
+    /// Dial a guest listener through VZ and retain the connection handle for
+    /// the VM's life. The returned stream is nonblocking.
+    pub(crate) fn dial(
         &self,
         port: u32,
         deadline: Instant,
         cancel: Option<&AtomicBool>,
         operation: &str,
     ) -> io::Result<UnixStream> {
-        let (stream, held) = self.0.connect(port, || {
+        let (stream, held) = self.connect(port, || {
             pipe::remaining(deadline, cancel, operation).map(drop)
         })?;
         held.keep();
@@ -289,7 +272,7 @@ impl Box {
         prepared: Prepared,
         plan: &Plan,
         values: &Values,
-        proxy: Option<&Proxy>,
+        proxy: Option<&proxy::Handoff>,
         fills: &[Fill],
         seeding: Option<&Seeding>,
         directories: &[Directory],
@@ -317,7 +300,7 @@ impl Box {
             root: &prepared.root_disk,
             drives: &drives.images,
             console: &prepared.state_dir.join("console"),
-            proxy: proxy.map(|proxy| &proxy.0),
+            proxy,
             balloon: true,
             directories: &drives.directories,
         })?;
@@ -360,11 +343,11 @@ impl Box {
                 return Err(format!("box exited before ready: {}", detail.unwrap_or_default()));
             },
         };
-        let guest = Guest(self.connector.clone());
+        let connector = self.connector.clone();
         let cancel = self.boot_cancel.clone();
         self.handshake = Some(tokio::task::spawn_blocking(move || {
-            boot.run(stream, &guest, &cancel)?;
-            memory_stream(&guest, &cancel)
+            boot.run(stream, &connector, &cancel)?;
+            memory_stream(&connector, &cancel)
         }));
         let joined = tokio::select! {
             biased;
@@ -383,7 +366,7 @@ impl Box {
             .send(Request::Heartbeat(stream))
             .map_err(|_| "the box's watcher ended".to_string())?;
         self.connector.close_boot();
-        // Not `Guest`: each send's connection ends with it.
+        // Not `dial`: each send's connection ends with it.
         let connector = self.connector.clone();
         let clock = vsock::Clock::start(move |deadline| {
             let (stream, _held) = connector.connect(CONTROL_PORT, || {
@@ -397,8 +380,8 @@ impl Box {
         Ok(())
     }
 
-    pub fn exited(&mut self) -> io::Result<bool> {
-        Ok(self.ended.borrow().is_some())
+    pub fn exited(&self) -> bool {
+        self.ended.borrow().is_some()
     }
 
     /// Wait until the VM ends on its own or is stopped: the `exited`
@@ -435,9 +418,9 @@ impl Box {
             clock.stop().await;
         }
         let clean = self.ended.borrow().is_none() && {
-            let guest = Guest(self.connector.clone());
+            let connector = self.connector.clone();
             matches!(
-                tokio::task::spawn_blocking(move || vsock::unmount(&guest)).await,
+                tokio::task::spawn_blocking(move || vsock::unmount(&connector)).await,
                 Ok(Ok(()))
             )
         };
@@ -466,7 +449,7 @@ impl Box {
 /// samples on, and reads and discards what follows (Memory). PID 1
 /// outlives the unmount, so only a guest restart or a VM end ends the
 /// stream.
-fn memory_stream(guest: &Guest, cancel: &AtomicBool) -> io::Result<UnixStream> {
+fn memory_stream(guest: &Connector, cancel: &AtomicBool) -> io::Result<UnixStream> {
     let deadline = Instant::now() + BROKER_DEADLINE;
     let mut stream = guest.dial(CONTROL_PORT, deadline, Some(cancel), "memory stream")?;
     stream.set_nonblocking(false)?;

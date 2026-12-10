@@ -14,23 +14,11 @@ use std::time::Duration;
 
 use tokio::sync::oneshot;
 
-use crate::core::artifacts;
 use crate::core::runtime::{
     self,
     vz::{self, Config, Event, formatter},
 };
-
-/// The files that shape a converted root here, beside the shared ones.
-pub(super) const SOURCES: &[&[u8]] = &[
-    include_bytes!("vz.rs"),
-    include_bytes!("../../runtime/vz/formatter.rs"),
-    include_bytes!("../../disk.rs"),
-    include_bytes!("../../../init/formatter.rs"),
-    include_bytes!("../../../init/pid1.rs"),
-];
-/// The guest's devices: a macOS VM has no init disk.
-pub(super) const ROOT: &str = "vda";
-pub(super) const ATTACHMENTS: [&str; 3] = ["vdb", "vdc", "vdd"];
+use crate::core::{artifacts, proxy};
 
 const COMMAND_LINE: &str = "console=hvc0 reboot=k panic=1 -- init builder";
 /// How often the watcher looks for a stop request.
@@ -90,8 +78,6 @@ impl Boot {
     }
 }
 
-use crate::core::runtime::Proxy;
-
 pub(super) struct Vm {
     boot: Option<oneshot::Receiver<UnixStream>>,
     failure: Option<oneshot::Receiver<io::Error>>,
@@ -103,7 +89,7 @@ impl Vm {
     pub(super) fn start(
         boot: &Boot,
         state: &Path,
-        proxy: Option<&Proxy>,
+        proxy: Option<&proxy::Handoff>,
         drives: &[(PathBuf, bool)],
     ) -> io::Result<Self> {
         let vm = vz::Vm::start(&Config {
@@ -115,7 +101,7 @@ impl Vm {
             root: &boot.root,
             drives,
             console: &state.join("console"),
-            proxy: proxy.map(|proxy| &proxy.0),
+            proxy,
             balloon: false,
             directories: &[],
         })?;

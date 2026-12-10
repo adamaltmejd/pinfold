@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::core::pipe::{self, Bounded, check_cancel};
 use crate::core::runtime::sockets::Sockets;
+use crate::core::runtime::vz::Connector;
 use crate::formatting::terminal_text;
 use crate::init::exec_wire::{ENV, FAILED, read_frame, write_frame};
 use crate::init::wire::put;
@@ -33,19 +34,6 @@ const CLOCK_DEADLINE: Duration = Duration::from_secs(5);
 /// answering, so every exec-service handshake and request has a deadline.
 pub(crate) const EXEC_DEADLINE: Duration = Duration::from_secs(10);
 
-/// Host-initiated connections to a box's guest listeners.
-pub(crate) trait Dial {
-    /// A connection to the guest's `port`, bounded by `deadline` and
-    /// `cancel`. The stream is nonblocking.
-    fn dial(
-        &self,
-        port: u32,
-        deadline: Instant,
-        cancel: Option<&AtomicBool>,
-        operation: &str,
-    ) -> io::Result<UnixStream>;
-}
-
 /// Read the answer to a request: the payload of a frame of `kind`, or the
 /// guest's FAILED text as the error.
 pub(super) fn answer(stream: &mut impl Read, kind: u8) -> io::Result<Vec<u8>> {
@@ -61,7 +49,7 @@ pub(super) fn answer(stream: &mut impl Read, kind: u8) -> io::Result<Vec<u8>> {
 
 /// Give the exec service the box's environment, once.
 pub fn set_env(
-    guest: &impl Dial,
+    guest: &Connector,
     vars: &[(OsString, OsString)],
     cancel: &AtomicBool,
 ) -> io::Result<()> {
@@ -86,7 +74,7 @@ pub fn set_env(
 
 /// The work cgroup's memory current and peak, pids current and max, and
 /// OOM kills.
-pub fn stat(guest: &impl Dial) -> io::Result<[Option<u64>; 5]> {
+pub fn stat(guest: &Sockets) -> io::Result<[Option<u64>; 5]> {
     let deadline = Instant::now() + EXEC_DEADLINE;
     let mut stream = guest.dial(EXEC_PORT, deadline, None, "box stat")?;
     // After the handshake, each read gets its own timeout.
@@ -107,7 +95,7 @@ pub fn stat(guest: &impl Dial) -> io::Result<[Option<u64>; 5]> {
 }
 
 /// Ask PID 1 to kill the work cgroup, sync and unmount every attachment.
-pub fn unmount(guest: &impl Dial) -> io::Result<()> {
+pub fn unmount(guest: &Connector) -> io::Result<()> {
     let deadline = Instant::now() + UNMOUNT_TIMEOUT;
     let stream = guest.dial(CONTROL_PORT, deadline, None, "box unmount")?;
     let mut transport = Bounded {
@@ -177,8 +165,8 @@ impl Clock {
 
 /// The generation's vsock socket: the box owner's broker, which relays a
 /// connection it opened through VZ and answers CONNECT with `OK <port>\n`.
-impl Dial for Sockets {
-    fn dial(
+impl Sockets {
+    pub(crate) fn dial(
         &self,
         port: u32,
         deadline: Instant,

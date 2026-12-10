@@ -37,9 +37,6 @@ static VMM: LazyLock<Artifact> = LazyLock::new(|| {
     toml::from_str(include_str!("../../vmm.toml")).expect("the embedded vmm.toml parses")
 });
 
-/// This host's `os-arch`, as the infrastructure pins name it.
-const OS_ARCH: &str = "darwin-arm64";
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Builder {
@@ -53,19 +50,17 @@ struct Builder {
     recipe_sha256: String,
 }
 
-/// This host's builder bootstrap.
+/// The builder bootstrap.
 static BUILDER: LazyLock<Builder> = LazyLock::new(|| {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct PinFile {
-        builder: Vec<Builder>,
+        builder: [Builder; 1],
     }
-    toml::from_str::<PinFile>(include_str!("../../builder.toml"))
+    let [builder] = toml::from_str::<PinFile>(include_str!("../../builder.toml"))
         .expect("the embedded builder.toml parses")
-        .builder
-        .into_iter()
-        .find(|builder| builder.os_arch == OS_ARCH)
-        .expect("builder.toml pins this host's os-arch")
+        .builder;
+    builder
 });
 
 pub fn builder_identity() -> &'static str {
@@ -81,11 +76,12 @@ fn builder_dir() -> io::Result<PathBuf> {
 /// Install the pinned builder from its archive cache or public download.
 pub fn builder(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
     let version = builder_dir()?;
-    let installed = version.join(OS_ARCH);
+    let os_arch = &BUILDER.os_arch;
+    let installed = version.join(os_arch);
     let deadline = Instant::now() + DOWNLOAD_TIMEOUT;
     dirs::install_dir(&installed, |staging| {
         let archive = version.join(format!(
-            "pinfold-builder-{OS_ARCH}-{}.tar.gz",
+            "pinfold-builder-{os_arch}-{}.tar.gz",
             BUILDER.archive_sha256
         ));
         let snapshot = staging.join(".archive");
@@ -209,7 +205,7 @@ fn builder_file(
 struct Artifact {
     name: String,
     version: String,
-    asset: Vec<Asset>,
+    asset: [Asset; 1],
 }
 
 /// One pinned release asset.
@@ -238,39 +234,28 @@ enum Install {
 
 /// Install the host Codex helper and return its executable. It never enters a box.
 pub fn codex_helper(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
-    Ok(CODEX_HELPER
-        .install_os_arch(HOST_OS_ARCH, cancel)?
-        .join("codex-app-server"))
+    Ok(CODEX_HELPER.install(cancel)?.join("codex-app-server"))
 }
 
 impl Artifact {
-    /// Download and install the assets for `os_arch` if the cache lacks
-    /// them, and return their directory. A host helper's (`HOST_OS_ARCH`)
-    /// never enters a box.
-    fn install_os_arch(&self, os_arch: &str, cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
-        let assets = self.assets(os_arch);
-        let dir = self.dir(os_arch)?;
-        dirs::install_dir(&dir, |staging| {
-            assets
-                .iter()
-                .try_for_each(|asset| self.fetch(asset, staging, cancel))
-        })?;
+    fn asset(&self) -> &Asset {
+        &self.asset[0]
+    }
+
+    /// Download and install the pinned asset if the cache lacks it, and
+    /// return its directory.
+    fn install(&self, cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
+        let dir = self.dir()?;
+        dirs::install_dir(&dir, |staging| self.fetch(self.asset(), staging, cancel))?;
         Ok(dir)
     }
 
-    fn assets(&self, os_arch: &str) -> Vec<&Asset> {
-        self.asset
-            .iter()
-            .filter(|asset| asset.os_arch == os_arch)
-            .collect()
-    }
-
-    /// The cache directory for `os_arch`, installed or not.
-    fn dir(&self, os_arch: &str) -> io::Result<PathBuf> {
+    /// The cache directory for this artifact, installed or not.
+    fn dir(&self) -> io::Result<PathBuf> {
         Ok(dirs::artifacts_dir()?
             .join(&self.name)
             .join(&self.version)
-            .join(os_arch))
+            .join(&self.asset().os_arch))
     }
 
     /// Download `asset` into `staging`, verify its sha256, and install it at
@@ -334,15 +319,10 @@ impl Artifact {
     }
 }
 
-/// Install [`VMM`] for this host if the cache lacks it, returning the guest
-/// kernel path.
+/// Install [`VMM`] if the cache lacks it, returning the guest kernel path.
 pub fn kernel(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
-    let dir = VMM.install_os_arch(OS_ARCH, cancel)?;
-    Ok(dir.join("Image"))
+    Ok(VMM.install(cancel)?.join("Image"))
 }
-
-/// The `os-arch` of a host helper on this host, as its rows name it.
-const HOST_OS_ARCH: &str = "host-darwin-arm64";
 
 /// The `aarch64-unknown-linux-musl` init the CLI embeds (build.rs).
 const INIT: &[u8] = include_bytes!(env!("PINFOLD_INIT"));
@@ -393,29 +373,26 @@ struct PinAsset {
 
 /// The host helper and infrastructure cache state. Never downloads.
 pub fn pins() -> io::Result<Vec<Pin>> {
-    let pin = |artifact: &'static Artifact, os_arch: &str| -> io::Result<Pin> {
-        let dir = artifact.dir(os_arch)?;
+    let pin = |artifact: &'static Artifact| -> io::Result<Pin> {
+        let dir = artifact.dir()?;
+        let asset = artifact.asset();
         Ok(Pin {
             name: &artifact.name,
             version: &artifact.version,
             path: dir.clone(),
             cached: dirs::installed(&dir)?,
-            assets: artifact
-                .assets(os_arch)
-                .into_iter()
-                .map(|asset| PinAsset {
-                    url: &asset.url,
-                    sha256: &asset.sha256,
-                    bytes: None,
-                })
-                .collect(),
+            assets: vec![PinAsset {
+                url: &asset.url,
+                sha256: &asset.sha256,
+                bytes: None,
+            }],
             recipe_sha256: None,
         })
     };
-    let mut helper = pin(&CODEX_HELPER, HOST_OS_ARCH)?;
+    let mut helper = pin(&CODEX_HELPER)?;
     helper.path.push("codex-app-server");
-    let mut pins = vec![helper, pin(&VMM, OS_ARCH)?];
-    let path = builder_dir()?.join(OS_ARCH);
+    let mut pins = vec![helper, pin(&VMM)?];
+    let path = builder_dir()?.join(&BUILDER.os_arch);
     pins.push(Pin {
         name: "builder",
         version: &BUILDER.archive_sha256,

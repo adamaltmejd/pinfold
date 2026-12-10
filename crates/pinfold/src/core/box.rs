@@ -42,9 +42,9 @@ pub struct Box {
     project: Option<nix::fcntl::Flock<std::fs::File>>,
     child: Child,
     proxy: Option<proxy::Server>,
-    /// Held while the proxy serves: on macOS its connections stop once
-    /// every handoff is dropped.
-    _endpoint: Option<runtime::Proxy>,
+    /// Held while the proxy serves: its connections stop once every handoff
+    /// is dropped.
+    _endpoint: Option<proxy::Handoff>,
     audit_done: Option<bool>,
     /// The `exited` detail when the VM ended on its own during `down`,
     /// before the unmount reply: it overrides the caller's reason.
@@ -592,7 +592,7 @@ impl Box {
         if let Some(reason) = observed {
             return reason.map(Some);
         }
-        if self.child.exited()? {
+        if self.child.exited() {
             return self.ended().await.map(Some);
         }
         Ok(None)
@@ -798,7 +798,7 @@ struct Starting {
     sockets: runtime::sockets::Sockets,
     child: Option<Child>,
     proxy: Option<proxy::Server>,
-    endpoint: Option<runtime::Proxy>,
+    endpoint: Option<proxy::Handoff>,
     audit_done: Option<bool>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     #[allow(clippy::type_complexity)]
@@ -840,7 +840,6 @@ async fn start(
             prepare_logins(&mut resolved, &preparation_dir, &generated)?;
             let issued = issue_trust(&mut resolved)?;
             let prepared = runtime::prepare(
-                &resolved,
                 &preparation_dir,
                 &preparation_sockets,
                 &image_id,
@@ -860,7 +859,7 @@ async fn start(
     let mut egress_log = None;
     if let Some(egress) = &plan.egress {
         let log = runs::egress_log(&plan.labels[ownership::GENERATION_LABEL])?;
-        let (incoming, endpoint) = runtime::proxy(&progress.sockets)?;
+        let (incoming, endpoint) = proxy::handoff();
         progress.endpoint = Some(endpoint);
         progress.proxy = Some(proxy::start(
             incoming,

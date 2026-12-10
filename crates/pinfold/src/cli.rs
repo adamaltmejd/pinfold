@@ -1023,12 +1023,7 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
         println!("Running boxes (memory limit)");
         let rows: Vec<Vec<String>> = boxes
             .iter()
-            .map(|(name, limit)| {
-                vec![
-                    format!("  {}", terminal_text(name)),
-                    limit.map_or_else(|| "unknown".to_string(), human_size),
-                ]
-            })
+            .map(|(name, limit)| vec![format!("  {}", terminal_text(name)), human_size(*limit)])
             .collect();
         print_table(&rows);
     }
