@@ -179,8 +179,9 @@ addresses. Box egress settings do not apply to builds.
 With a share, host edits are live and the box commits in the host's
 `.git`. Export `GIT_OPTIONAL_LOCKS=0` in the shell that runs `pinfold`
 and in host tools that poll `git status` (otherwise `pinfold -- CMD`
-warns `git-optional-locks` on stderr), and avoid host Git writes while
-the box commits (see the threat model). There is no crossing; the Git
+warns `git-optional-locks` on stderr), and avoid host Git commands that
+touch the index (`git diff`, `git add`, `git commit`) while the box
+commits (see the threat model). There is no crossing; the Git
 remote refuses as `share-no-crossing`. To select disk behavior, set this
 in the project's configuration:
 

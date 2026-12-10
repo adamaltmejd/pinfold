@@ -2307,7 +2307,7 @@ Process interface, for integrators and the test suite.
 `doctor --artifacts --json` prints one JSON array: the host `codex` helper, then
 entries named `vmm` and `builder`: `name`, `version`, `path` (the helper
 executable or infrastructure install directory), `cached`, and
-`assets`, a list of `{url, sha256}` for `darwin-arm64`. Nothing is
+`assets`, a list of `{url, sha256}` for macOS ARM64. Nothing is
 downloaded. The builder asset includes `url`, `sha256` and `bytes`; its
 entry also reports the recipe identity.
 In a configured project plain `doctor`'s `Logins` line names each effective login route.
