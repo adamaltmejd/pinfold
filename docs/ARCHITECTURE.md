@@ -536,8 +536,8 @@ The box spec `up` reads from stdin:
   launch check, just before it spawns the owner. It runs the first `op`
   on the host's `PATH`, with its own environment, as `op read
   --no-newline REFERENCE`, once per distinct reference, stdin null,
-  stderr discarded, in its own process group; a cancelled launch starts
-  no further `op`. The read has a 30-second deadline and stdout is
+  stderr discarded, in its own process group; a failed read or cancelled
+  launch starts no further `op`. The read has a 30-second deadline and stdout is
   bounded to 64 KiB; on the deadline, on cancellation or on a signal
   pinfold handles, the group is killed and `op` reaped. A SIGKILL of the
   launching process leaves `op` to end on its own. A failed read refuses the start as an unset `from` variable
