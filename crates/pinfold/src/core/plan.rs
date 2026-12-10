@@ -858,47 +858,6 @@ pub struct Values {
     op_read: bool,
 }
 
-/// Each distinct source `plan` names that validation admits.
-fn distinct_sources(plan: &Plan) -> BTreeSet<Source> {
-    plan.sources()
-        .filter_map(|(_, _, source)| source.ok())
-        .collect()
-}
-
-/// Each distinct `op` reference `plan` names, in `box up`'s check order:
-/// env and injecting routes (`Spec` refusals), then login routes (`Login`
-/// refusals). Stopping on the first failure then always fails the exact
-/// reference that errored.
-fn op_sources(plan: &Plan) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    let mut ordered = Vec::new();
-    let mut push = |source: Option<Result<Source, &'static str>>| {
-        if let Some(Ok(Source::Op(reference))) = source
-            && seen.insert(reference.clone())
-        {
-            ordered.push(reference);
-        }
-    };
-    for value in plan.env.values() {
-        push(value.source());
-    }
-    if let Some(egress) = &plan.egress {
-        for route in egress.routes.values() {
-            if let Route::Inject(inject) = route {
-                for header in inject.headers.values() {
-                    push(Some(header.source()));
-                }
-            }
-        }
-        for route in egress.routes.values() {
-            if let Route::Login(login) = route {
-                push(login.source());
-            }
-        }
-    }
-    ordered
-}
-
 impl Values {
     /// A table of values another process read and sent.
     pub(crate) fn received(values: BTreeMap<Source, OsString>) -> Values {
@@ -923,23 +882,34 @@ impl Values {
     /// validation refuses is never read; nor is any `op` reference.
     pub fn read(plan: &Plan) -> Values {
         let mut values = Values::default();
-        for source in distinct_sources(plan) {
-            if let Source::From(variable) = &source
-                && let Some(value) = std::env::var_os(variable)
-            {
-                values.values.insert(source, value);
+        for (_, _, source) in plan.sources() {
+            if let Ok(Source::From(variable)) = source {
+                let key = Source::From(variable);
+                if !values.values.contains_key(&key)
+                    && let Source::From(ref variable) = key
+                    && let Some(value) = std::env::var_os(variable)
+                {
+                    values.values.insert(key, value);
+                }
             }
         }
         values
     }
 
-    /// Read each distinct `op` reference `plan` names, once, with the `op`
-    /// on PATH, stopping at the first failure so a failed or timed-out read
-    /// triggers no further `op` prompts. Only the process that starts a box
-    /// calls this.
+    /// Read each distinct `op` reference `plan` names, once, in `plan.sources()`
+    /// order (env, injecting routes, then login routes), stopping at the first
+    /// failure so a failed or timed-out read triggers no further `op` prompts.
+    /// Only the process that starts a box calls this.
     pub fn read_op(&mut self, plan: &Plan) {
         self.op_read = true;
-        for reference in op_sources(plan) {
+        let mut seen = BTreeSet::new();
+        for (_, _, source) in plan.sources() {
+            let Ok(Source::Op(reference)) = source else {
+                continue;
+            };
+            if !seen.insert(reference.clone()) {
+                continue;
+            }
             match login::op_read(&reference) {
                 Ok(value) => {
                     self.values.insert(Source::Op(reference), value.into());
@@ -1143,7 +1113,17 @@ impl Plan {
         let plan = serde_json::from_value::<Plan>(value)
             .map_err(|error| refusal(name.clone(), invalid(error)))?;
         check_reserved_labels(&plan.labels)
-            .and_then(|()| check_reserved_disks(&plan.disks))
+            .and_then(|()| match plan
+                .disks
+                .iter()
+                .find(|disk| disk.name.starts_with(PROJECT_DISK_PREFIX))
+            {
+                Some(disk) => Err(format!(
+                    "disk {:?} is pinfold's: a caller disk name may not start with {PROJECT_DISK_PREFIX}",
+                    disk.name
+                )),
+                None => Ok(()),
+            })
             .map_err(|detail| refusal(name, detail))?;
         Ok(plan)
     }
@@ -1164,7 +1144,7 @@ impl Plan {
 
     /// Each secret source the spec declares, as (`env` or `route`, the
     /// entry's name, the source or why it is malformed): env entries, then
-    /// injecting headers and login routes.
+    /// injecting headers, then login routes (`box up`'s check order).
     pub(crate) fn sources(
         &self,
     ) -> impl Iterator<Item = (&'static str, &str, Result<Source, &'static str>)> {
@@ -1172,24 +1152,29 @@ impl Plan {
             .env
             .iter()
             .filter_map(|(name, value)| Some(("env", name.as_str(), value.source()?)));
-        let routes = self
+        let inject = self
             .egress
             .iter()
             .flat_map(|egress| &egress.routes)
-            .flat_map(|(name, route)| match route {
-                Route::Inject(inject) => inject
+            .filter_map(|(name, route)| match route {
+                Route::Inject(inject) => Some((name.as_str(), inject)),
+                _ => None,
+            })
+            .flat_map(|(name, inject)| {
+                inject
                     .headers
                     .values()
-                    .map(|header| ("route", name.as_str(), header.source()))
-                    .collect(),
-                Route::Login(login) => login
-                    .source()
-                    .map(|source| ("route", name.as_str(), source))
-                    .into_iter()
-                    .collect(),
-                Route::Address(_) => Vec::new(),
+                    .map(move |header| ("route", name, header.source()))
             });
-        env.chain(routes)
+        let login = self
+            .egress
+            .iter()
+            .flat_map(|egress| &egress.routes)
+            .filter_map(|(name, route)| match route {
+                Route::Login(login) => Some(("route", name.as_str(), login.source()?)),
+                _ => None,
+            });
+        env.chain(inject).chain(login)
     }
 
     /// Whether a source is a well-formed `op` reference, which only the
@@ -1585,19 +1570,6 @@ pub(crate) fn guest_path(path: &Path) -> PathBuf {
 /// The prefix of a project's disk names. Only a project creates such a
 /// disk, so a disk of a project's names is that project's.
 pub const PROJECT_DISK_PREFIX: &str = "pin-";
-
-fn check_reserved_disks(disks: &[Disk]) -> Result<(), String> {
-    match disks
-        .iter()
-        .find(|disk| disk.name.starts_with(PROJECT_DISK_PREFIX))
-    {
-        Some(disk) => Err(format!(
-            "disk {:?} is pinfold's: a caller disk name may not start with {PROJECT_DISK_PREFIX}",
-            disk.name
-        )),
-        None => Ok(()),
-    }
-}
 
 /// Refuse a caller label in pinfold's `dev.pinfold.` namespace:
 /// `dev.pinfold.owner` drives `list`'s owner and `prune`, and the identity

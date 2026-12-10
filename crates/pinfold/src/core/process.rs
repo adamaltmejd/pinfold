@@ -287,13 +287,7 @@ impl AsFd for StdioRelay {
 
 impl Write for StdioRelay {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let count =
-            unsafe { nix::libc::write(self.as_raw_fd(), bytes.as_ptr().cast(), bytes.len()) };
-        if count < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(count as usize)
-        }
+        nix::unistd::write(self, bytes).map_err(io::Error::from)
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())

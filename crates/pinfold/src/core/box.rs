@@ -254,7 +254,15 @@ impl Box {
         let (requested, mut values) = (plan, values.clone());
         let destinations =
             login_destinations(plan).map_err(|error| refused(plan, RefusalReason::Spec, error))?;
-        let directories = generated_directories(plan, &destinations);
+        let directories: Vec<_> = destinations
+            .iter()
+            .filter_map(|destination| {
+                disk_under(plan, destination).map(|(disk, relative)| disk::Directory {
+                    disk: guest_path(&disk.guest),
+                    relative,
+                })
+            })
+            .collect();
 
         // The profile's image and home seeds are the box's to apply;
         // the runtime sees the resolved plan. Resolving writes nothing; the
@@ -410,34 +418,18 @@ impl Box {
         // Disk refusals come after the name claim; returning drops the
         // claim, which removes its record and state.
         let mut control = claim.take_startup_control();
-        let disk_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let worker_cancel = disk_cancel.clone();
         let disk_plan = plan.clone();
-        let mut preparing_disks = tokio::task::spawn_blocking(move || {
-            let result = crate::core::process::with_cancellation(worker_cancel.clone(), || {
-                disk::claim(&mut claim, &disk_plan, existing_only, &worker_cancel)
-            });
-            (claim, result)
-        });
-        let (prepared_disks, stopped) = tokio::select! {
-            biased;
-            _ = signals.recv() => {
-                disk_cancel.store(true, std::sync::atomic::Ordering::Release);
-                (preparing_disks.await, Some(UpError::Signal))
+        let ((mut claim, claimed), stopped) = run_blocking(
+            signals,
+            &mut cancel_start,
+            Some(&mut control),
+            move |worker_cancel| {
+                let result = disk::claim(&mut claim, &disk_plan, existing_only, &worker_cancel);
+                (claim, result)
             },
-            _ = cancelled(&mut cancel_start) => {
-                disk_cancel.store(true, std::sync::atomic::Ordering::Release);
-                (preparing_disks.await, Some(UpError::Control))
-            },
-            stop = control.stop_requested() => {
-                disk_cancel.store(true, std::sync::atomic::Ordering::Release);
-                let error = match stop { Ok(()) => UpError::Control, Err(error) => UpError::Other(error) };
-                (preparing_disks.await, Some(error))
-            },
-            result = &mut preparing_disks => (result, None),
-        };
-        let (mut claim, claimed) =
-            prepared_disks.map_err(|_| io::Error::other("disk preparation worker failed"))?;
+        )
+        .await
+        .map_err(|_| io::Error::other("disk preparation worker failed"))?;
         claim.restore_startup_control(control);
         if stopped.is_some() || claimed.is_err() {
             // A formatter VM still holding an image it records keeps the claim.
@@ -1118,18 +1110,6 @@ fn validate_generated(plan: &Plan, extra: &[&Path]) -> Result<(), String> {
     Ok(())
 }
 
-fn generated_directories(plan: &Plan, destinations: &[PathBuf]) -> Vec<disk::Directory> {
-    destinations
-        .iter()
-        .filter_map(|destination| {
-            disk_under(plan, destination).map(|(disk, relative)| disk::Directory {
-                disk: guest_path(&disk.guest),
-                relative,
-            })
-        })
-        .collect()
-}
-
 /// The deepest disk whose guest path holds `path`, and `path` below it.
 fn disk_under<'a>(plan: &'a Plan, path: &Path) -> Option<(&'a Disk, PathBuf)> {
     plan.disks
@@ -1357,39 +1337,56 @@ async fn take_claim(
     Ok((claim, listener))
 }
 
+async fn run_blocking<T: Send + 'static>(
+    signals: &mut Signals,
+    cancel_start: &mut Option<tokio::sync::watch::Receiver<bool>>,
+    mut control: Option<&mut ownership::StartupControl>,
+    work: impl FnOnce(std::sync::Arc<std::sync::atomic::AtomicBool>) -> T + Send + 'static,
+) -> Result<(T, Option<UpError>), tokio::task::JoinError> {
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker_cancel = cancel.clone();
+    let mut worker = tokio::task::spawn_blocking(move || {
+        crate::core::process::with_cancellation(worker_cancel.clone(), || work(worker_cancel))
+    });
+    let (result, stopped) = tokio::select! {
+        biased;
+        _ = signals.recv() => {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+            (worker.await, Some(UpError::Signal))
+        }
+        _ = cancelled(cancel_start) => {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+            (worker.await, Some(UpError::Control))
+        }
+        stopped = async {
+            match control.as_mut() {
+                Some(control) => control.stop_requested().await,
+                None => std::future::pending().await,
+            }
+        } => {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+            (worker.await, Some(stopped.map_or_else(UpError::Other, |()| UpError::Control)))
+        }
+        result = &mut worker => (result, None),
+    };
+    Ok((result?, stopped))
+}
+
 async fn startup_work<T: Send + 'static>(
     signals: &mut Signals,
     cancel_start: &mut Option<tokio::sync::watch::Receiver<bool>>,
     mut claim: Option<&mut ownership::Claim>,
     work: impl FnOnce() -> Result<T, UpError> + Send + 'static,
 ) -> Result<T, UpError> {
-    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let worker_cancel = cancel.clone();
     let mut control = claim
         .as_deref_mut()
         .map(ownership::Claim::take_startup_control);
-    let mut worker = tokio::task::spawn_blocking(move || {
-        crate::core::process::with_cancellation(worker_cancel, work)
-    });
-    let (result, stopped) = tokio::select! {
-        biased;
-        _ = signals.recv() => (Err(UpError::Signal), true),
-        _ = cancelled(cancel_start) => (Err(UpError::Control), true),
-        stopped = async {
-            match control.as_mut() {
-                Some(control) => control.stop_requested().await,
-                None => std::future::pending().await,
-            }
-        } => (Err(stopped.map_or_else(UpError::Other, |()| UpError::Control)), true),
-        result = &mut worker => (
-            result.map_err(|_| io::Error::other("startup worker failed")).map_err(UpError::Other).and_then(|result| result),
-            false,
-        ),
+    let result = match run_blocking(signals, cancel_start, control.as_mut(), move |_| work()).await
+    {
+        Ok((_, Some(stopped))) => Err(stopped),
+        Ok((result, None)) => result,
+        Err(_) => Err(UpError::Other(io::Error::other("startup worker failed"))),
     };
-    if stopped {
-        cancel.store(true, std::sync::atomic::Ordering::Release);
-        let _ = worker.await;
-    }
     if let Some(control) = control {
         let claim = claim.expect("startup control belongs to the prepared claim");
         claim.restore_startup_control(control);
