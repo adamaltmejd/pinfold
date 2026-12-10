@@ -105,10 +105,10 @@ struct Image {
     id: Option<String>,
 }
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Resources {
-    cpus: f64,
+    cpus: u32,
     memory_mib: u64,
 }
 

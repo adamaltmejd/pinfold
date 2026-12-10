@@ -1059,10 +1059,9 @@ struct Plain {
     host: String,
     /// The authority's port; 80 when it names none.
     port: u16,
-    /// The headers to forward, hop-by-hop headers removed.
+    /// The headers to forward, hop-by-hop and Connection-nominated headers
+    /// removed.
     headers: Vec<(String, String)>,
-    /// Raw Connection fields, before hop-by-hop removal.
-    connection: Vec<Vec<u8>>,
     /// The request body length, from the one Content-Length.
     content_length: u64,
     /// An HTTP/1.1 request's `Expect`: `Some(true)` when every member is
@@ -1138,13 +1137,32 @@ fn parse_request(
 ) -> Result<Plain, &'static str> {
     let mut content_length = None;
     let mut forwarded = Vec::new();
-    let mut connection = Vec::new();
+    let mut nominated: Vec<&str> = Vec::new();
     // Whether the `Expect` list has a member, and whether each is
     // `100-continue`.
     let mut expect: Option<(bool, bool)> = None;
     for (name, value) in headers {
         if name.eq_ignore_ascii_case("connection") {
-            connection.push(value.clone());
+            let value = std::str::from_utf8(value).map_err(|_| "malformed request")?;
+            for option in value
+                .split(',')
+                .map(|option| option.trim_matches([' ', '\t']))
+            {
+                if option.is_empty() {
+                    continue;
+                }
+                if !option
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+                {
+                    return Err("malformed request");
+                }
+                if option.eq_ignore_ascii_case("content-length") {
+                    return Err("ambiguous framing");
+                }
+                nominated.push(option);
+            }
+            continue;
         }
         if name.eq_ignore_ascii_case("transfer-encoding") {
             return Err("ambiguous framing");
@@ -1193,6 +1211,13 @@ fn parse_request(
         }
         forwarded.push((name.clone(), value.to_string()));
     }
+    if !nominated.is_empty() {
+        forwarded.retain(|(name, _)| {
+            !nominated
+                .iter()
+                .any(|option| option.eq_ignore_ascii_case(name))
+        });
+    }
     Ok(Plain {
         method: method.to_string(),
         version,
@@ -1201,7 +1226,6 @@ fn parse_request(
         host,
         port,
         headers: forwarded,
-        connection,
         content_length: content_length.unwrap_or(0),
         expect: expect.map(|(any, all)| any && all),
     })
@@ -1211,27 +1235,6 @@ fn parse_request(
 /// Only guest fields are removed; trusted headers are appended afterward.
 fn login_removals(request: &Plain) -> Result<Vec<&str>, (u16, &'static str)> {
     let mut remove = Vec::new();
-    for value in &request.connection {
-        let value = std::str::from_utf8(value).map_err(|_| (400, "malformed request"))?;
-        for option in value
-            .split(',')
-            .map(|option| option.trim_matches([' ', '\t']))
-        {
-            if option.is_empty() {
-                continue;
-            }
-            if !option
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
-            {
-                return Err((400, "malformed request"));
-            }
-            if option.eq_ignore_ascii_case("content-length") {
-                return Err((400, "ambiguous framing"));
-            }
-            remove.push(option);
-        }
-    }
     if let Some((_, query)) = request.target.split_once('?') {
         let mut forbidden = false;
         for field in query.split(['&', ';']) {

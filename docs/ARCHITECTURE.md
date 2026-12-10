@@ -623,8 +623,8 @@ The box spec `up` reads from stdin:
 
 - `memory` is a whole number followed by `M` or `G`, at least `256M`;
   anything else is refused as `spec`, naming it. So is a malformed `size`.
-- `cpus` is a positive whole number; anything else is refused as `spec`,
-  naming it.
+- `cpus` is a positive integer; anything else, floats included, is refused
+  as `spec`, naming it.
 - A string route value must be `host:port`, the port a number in
   1–65535; anything else is refused as `spec`, naming the route.
 - A suffix entry `.X` in `egress.allow` is refused as `spec`, naming it,
@@ -998,7 +998,12 @@ identifies it.
 - **Plain HTTP:** port 80 only, one request per connection, Content-Length
   framing only. Ambiguous framing and bare LF get 400, as does any head the
   parser rejects, folded headers included; a CONNECT head is parsed the
-  same way. `Expect` is never forwarded. On an HTTP/1.1 request, its
+  same way. Parsing also splits every `Connection` field on commas, trims
+  SP and HTAB, ignores empty members and validates every remaining member as
+  an HTTP token before hop-by-hop removal: malformed options get 400
+  `malformed request`, a nomination of `Content-Length` gets 400
+  `ambiguous framing`, and other nominated guest fields are removed ignoring
+  ASCII case. `Expect` is never forwarded. On an HTTP/1.1 request, its
   fields form one comma-separated list, empty members ignored; when it
   has a member and each,
   trimmed of SP and HTAB and compared ignoring ASCII case, is
@@ -1045,7 +1050,7 @@ identifies it.
   request (any other form, or a fragment, is an empty 400 `malformed
   request`) and serves it under
   the route rules: Host regenerated from the target, `Upgrade` dropped,
-  framing and `Expect` as for plain HTTP, `Connection: close` upstream and
+  framing, `Connection` and `Expect` as for plain HTTP, `Connection: close` upstream and
   one request per connection.
 - **Box trust:** a box with a routed host gets `/etc/ssl/certs/ca-certificates.crt`
   replaced, read-only, by the image's own file at that path followed by
@@ -1093,13 +1098,9 @@ identifies it.
     `ChatGPT-Account-ID`, `OpenAI-Organization`, `OpenAI-Project`, `Cookie`
     and `Cookie2`, and every header whose name begins `Proxy-`, ignoring
     ASCII case. Drop whole fields, including comma-separated values.
-  - Collect every `Connection` field before dropping hop-by-hop headers.
-    Split its values on commas, trim SP/HTAB, ignore empty members and
-    validate every remaining member as an HTTP token. Malformed options
-    return 400, reason `malformed request`. A nomination of `Content-Length`
-    returns 400, reason `ambiguous framing`. Remove other nominated guest
-    fields, ignoring ASCII case. Regenerate `Host` and append trusted
-    authentication after filtering; a nomination cannot suppress it.
+  - `Host` is regenerated and trusted authentication is appended after
+    `Connection`-nominated and credential header removal, so a `Connection`
+    nomination cannot suppress it.
   - Split the raw query on `&` and `;`, then each field at its first `=`,
     including fields without `=`. Strictly percent-decode names once,
     map `+` to space, compare ignoring ASCII case and treating `_` as `-`.

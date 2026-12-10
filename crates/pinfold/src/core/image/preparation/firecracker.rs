@@ -73,7 +73,7 @@ impl Vm {
         listener.set_nonblocking(true)?;
         let listener = UnixListener::from_std(listener)?;
         let plan = Plan {
-            cpus: Some(2.0),
+            cpus: Some(2),
             memory: Some("2560M".into()),
             ..Plan::default()
         };

@@ -190,7 +190,7 @@ fn every_egress_decision_is_recorded_or_the_box_stops() {
             ),
             "{launch}"
         );
-        assert_eq!(launch["cpus"].as_f64(), Some(2.0), "{launch}");
+        assert_eq!(launch["cpus"].as_u64(), Some(2), "{launch}");
     };
     let first_inspect = inspect(&first_id);
     launched(&first_inspect, &first_id, &spec);
