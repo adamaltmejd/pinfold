@@ -239,7 +239,7 @@ pub(crate) fn outdated_images(
     resolved: Option<&ImageInfo>,
 ) -> io::Result<Vec<String>> {
     if config.image.is_some() {
-        return match resolved {
+        return match resolved.filter(|info| info.runnable) {
             Some(_) => Ok(Vec::new()),
             None => Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -249,7 +249,7 @@ pub(crate) fn outdated_images(
             )),
         };
     }
-    let Some(built) = resolved else {
+    let Some(built) = resolved.filter(|info| info.runnable) else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             MissingManagedImage {

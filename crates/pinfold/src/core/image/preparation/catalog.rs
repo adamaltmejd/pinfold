@@ -575,10 +575,24 @@ struct Catalog {
 struct Image {
     labels: BTreeMap<String, String>,
     env: Vec<(String, String)>,
-    recipe: String,
-    root_sha: String,
-    root_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recipe: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root_bytes: Option<u64>,
     sources: Vec<Source>,
+}
+
+impl Image {
+    fn root(&self) -> Option<(&str, &str, u64)> {
+        match (&self.recipe, &self.root_sha, self.root_bytes) {
+            (Some(recipe), Some(root_sha), Some(root_bytes)) => {
+                Some((recipe.as_str(), root_sha.as_str(), root_bytes))
+            }
+            _ => None,
+        }
+    }
 }
 
 fn store() -> io::Result<PathBuf> {
@@ -616,7 +630,15 @@ fn read_catalog() -> io::Result<Catalog> {
     let catalog: Catalog = serde_json::from_slice(&bytes).map_err(invalid_json)?;
     for (id, image) in &catalog.images {
         digest_hex(id)?;
-        digest_hex(&image.root_sha)?;
+        match (&image.recipe, &image.root_sha, image.root_bytes) {
+            (Some(recipe), Some(root_sha), Some(root_bytes))
+                if !recipe.is_empty() && (1..=ROOT_BYTES).contains(&root_bytes) =>
+            {
+                digest_hex(root_sha)?;
+            }
+            (None, None, None) => {}
+            _ => return Err(invalid("image-store: invalid image root record")),
+        }
         for input in &image.sources {
             digest_hex(&input.digest)?;
         }
@@ -635,12 +657,9 @@ fn image_dir(id: &str) -> io::Result<PathBuf> {
     Ok(store()?.join(digest_hex(id)?))
 }
 
-fn root_path(id: &str, image: &Image) -> io::Result<PathBuf> {
-    let derivation = sha256_hex(format!("{id}\n{}\n", image.recipe));
-    Ok(image_dir(id)?.join(format!(
-        "{derivation}-{}.ext4",
-        digest_hex(&image.root_sha)?
-    )))
+fn root_path(id: &str, recipe: &str, root_sha: &str) -> io::Result<PathBuf> {
+    let derivation = sha256_hex(format!("{id}\n{recipe}\n"));
+    Ok(image_dir(id)?.join(format!("{derivation}-{}.ext4", digest_hex(root_sha)?)))
 }
 
 fn info(id: &str, reference: &str, image: &Image) -> ImageInfo {
@@ -648,6 +667,7 @@ fn info(id: &str, reference: &str, image: &Image) -> ImageInfo {
         id: id.to_string(),
         reference: reference.to_string(),
         labels: image.labels.clone(),
+        runnable: image.root().is_some(),
     }
 }
 
@@ -694,11 +714,15 @@ fn startup_lock(suffix: &str) -> io::Result<Flock<File>> {
 pub fn resolve_leased(reference: &str) -> io::Result<Result<(ImageInfo, Flock<File>), String>> {
     let _lock = startup_lock("catalog")?;
     Ok(match resolve(reference)? {
-        Some(image) => {
+        Some(image) if image.runnable => {
             digest_hex(&image.id)?;
             let lease = startup_lock(&image.id)?;
             Ok((image, lease))
         }
+        Some(_) => Err(
+            "image-missing: image has no runnable root; rebuild with pinfold build or pinfold image build"
+                .to_string(),
+        ),
         None => Err(
             "image-missing: rebuild this image with pinfold build or pinfold image build"
                 .to_string(),
@@ -719,12 +743,17 @@ pub fn root(id: &str) -> io::Result<(PathBuf, Vec<(String, String)>)> {
 }
 
 fn check_root(id: &str, image: &Image) -> io::Result<PathBuf> {
-    let path = root_path(id, image)?;
+    let Some((recipe, root_sha, root_bytes)) = image.root() else {
+        return Err(invalid(
+            "image-root: image has no runnable root; rebuild with pinfold build or pinfold image build",
+        ));
+    };
+    let path = root_path(id, recipe, root_sha)?;
     let metadata = fs::symlink_metadata(&path)?;
     if !metadata.is_file()
-        || image.root_bytes == 0
-        || image.root_bytes > ROOT_BYTES
-        || metadata.len() != image.root_bytes
+        || root_bytes == 0
+        || root_bytes > ROOT_BYTES
+        || metadata.len() != root_bytes
     {
         return Err(invalid(
             "image-root: completed root missing or damaged; rebuild image",
@@ -733,17 +762,16 @@ fn check_root(id: &str, image: &Image) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn verify_root(id: &str, image: &Image, cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
+fn verify_root(
+    id: &str,
+    image: &Image,
+    cancel: Option<&AtomicBool>,
+) -> io::Result<(PathBuf, String, u64)> {
     let path = check_root(id, image)?;
+    let (_, root_sha, root_bytes) = image.root().expect("checked root");
     let mut file = File::open(&path)?;
-    copy_checked(
-        &mut file,
-        &mut io::sink(),
-        image.root_bytes,
-        &image.root_sha,
-        cancel,
-    )?;
-    Ok(path)
+    copy_checked(&mut file, &mut io::sink(), root_bytes, root_sha, cancel)?;
+    Ok((path, root_sha.to_string(), root_bytes))
 }
 
 /// Reuse only a complete verified representation of this manifest and exact
@@ -753,12 +781,12 @@ pub fn complete_root(id: &str, recipe: &str) -> io::Result<Option<(PathBuf, Stri
     let Some(image) = catalog
         .images
         .get(id)
-        .filter(|image| image.recipe == recipe)
+        .filter(|image| image.recipe.as_deref() == Some(recipe))
     else {
         return Ok(None);
     };
     match verify_root(id, image, None) {
-        Ok(path) => Ok(Some((path, image.root_sha.clone(), image.root_bytes))),
+        Ok(verified) => Ok(Some(verified)),
         Err(error)
             if matches!(
                 error.kind(),
@@ -870,32 +898,42 @@ fn verify_layout(
 /// shared image lease cannot deadlock.
 pub fn publish(
     verified: Verified,
-    root_source: &Path,
-    root_sha: &str,
-    root_bytes: u64,
-    recipe: &str,
+    root: Option<(&Path, &str, u64, &str)>,
     tags: &[String],
     cancel: &AtomicBool,
 ) -> io::Result<(String, Option<String>)> {
     check_cancel(cancel)?;
     digest_hex(&verified.id)?;
-    digest_hex(root_sha)?;
-    if root_bytes == 0
-        || root_bytes > ROOT_BYTES
-        || tags.is_empty()
+    if tags.is_empty()
         || tags.iter().any(|tag| {
             !tag.starts_with("localhost/pinfold/") || tag.chars().any(char::is_whitespace)
         })
     {
         return Err(invalid("image-store: invalid publication"));
     }
-    let image = Image {
-        labels: verified.labels,
-        env: verified.env,
-        recipe: recipe.to_string(),
-        root_sha: root_sha.to_string(),
-        root_bytes,
-        sources: verified.sources,
+    let mut image = match root {
+        Some((_, root_sha, root_bytes, recipe)) => {
+            digest_hex(root_sha)?;
+            if root_bytes == 0 || root_bytes > ROOT_BYTES || recipe.is_empty() {
+                return Err(invalid("image-store: invalid publication"));
+            }
+            Image {
+                labels: verified.labels,
+                env: verified.env,
+                recipe: Some(recipe.to_string()),
+                root_sha: Some(root_sha.to_string()),
+                root_bytes: Some(root_bytes),
+                sources: verified.sources,
+            }
+        }
+        None => Image {
+            labels: verified.labels,
+            env: verified.env,
+            recipe: None,
+            root_sha: None,
+            root_bytes: None,
+            sources: verified.sources,
+        },
     };
     directory(&store()?)?;
     let _lease = {
@@ -921,43 +959,51 @@ pub fn publish(
         verify_existing(&verified.id, &image)?;
         layout_verified = true;
     }
-    let root = root_path(&verified.id, &image)?;
-    let staged_root = match verify_root(&verified.id, &image, Some(cancel)) {
-        Ok(_) => None,
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-            ) =>
-        {
-            let staging = target.join(format!(
-                ".root-{}-{}",
-                std::process::id(),
-                &crate::core::random_hex()?[..16]
-            ));
-            let result = (|| {
-                let mut source = File::open(root_source)?;
-                if source.metadata()?.len() != root_bytes {
-                    return Err(invalid("image-output: root size mismatch"));
+    let root_dest = match root {
+        Some((_, root_sha, _, recipe)) => Some(root_path(&verified.id, recipe, root_sha)?),
+        None => None,
+    };
+    let staged_root = match root {
+        Some((root_source, root_sha, root_bytes, _)) => {
+            match verify_root(&verified.id, &image, Some(cancel)) {
+                Ok(_) => None,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                    ) =>
+                {
+                    let staging = target.join(format!(
+                        ".root-{}-{}",
+                        std::process::id(),
+                        &crate::core::random_hex()?[..16]
+                    ));
+                    let result = (|| {
+                        let mut source = File::open(root_source)?;
+                        if source.metadata()?.len() != root_bytes {
+                            return Err(invalid("image-output: root size mismatch"));
+                        }
+                        let mut destination = new_file(&staging)?;
+                        copy_checked(
+                            &mut source,
+                            &mut destination,
+                            root_bytes,
+                            root_sha,
+                            Some(cancel),
+                        )?;
+                        destination.sync_all()?;
+                        Ok(())
+                    })();
+                    if result.is_err() {
+                        let _ = fs::remove_file(&staging);
+                    }
+                    result?;
+                    Some(staging)
                 }
-                let mut destination = new_file(&staging)?;
-                copy_checked(
-                    &mut source,
-                    &mut destination,
-                    root_bytes,
-                    root_sha,
-                    Some(cancel),
-                )?;
-                destination.sync_all()?;
-                Ok(())
-            })();
-            if result.is_err() {
-                let _ = fs::remove_file(&staging);
+                Err(error) => return Err(error),
             }
-            result?;
-            Some(staging)
         }
-        Err(error) => return Err(error),
+        None => None,
     };
     let committed = (|| {
         check_cancel(cancel)?;
@@ -974,10 +1020,16 @@ pub fn publish(
             }
             fs::remove_dir_all(&verified.directory)?;
         }
-        if let Some(staging) = &staged_root {
+        if let (Some(staging), Some(root_dest)) = (&staged_root, &root_dest) {
             check_cancel(cancel)?;
-            fs::rename(staging, &root)?;
+            fs::rename(staging, root_dest)?;
             File::open(&target)?.sync_all()?;
+        } else if root.is_none()
+            && let Some(existing) = catalog.images.get(&verified.id)
+        {
+            image.recipe = existing.recipe.clone();
+            image.root_sha = existing.root_sha.clone();
+            image.root_bytes = existing.root_bytes;
         }
         for tag in tags {
             catalog.references.insert(tag.clone(), verified.id.clone());

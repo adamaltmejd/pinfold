@@ -326,74 +326,79 @@ async fn run_transaction(
         .map_err(|_| io::Error::other("builder inputs poisoned"))?
         .sources
         .clone();
-    let recipe = sha256_hex(
-        [
-            include_bytes!("../../../../builder.toml").as_slice(),
-            include_bytes!("../../../../vmm.toml").as_slice(),
-            include_bytes!("job.rs").as_slice(),
-            include_bytes!("vz.rs").as_slice(),
-            include_bytes!("../../runtime/vz/formatter.rs").as_slice(),
-            include_bytes!("../../disk.rs").as_slice(),
-            include_bytes!("../../../../src/init/builder.rs").as_slice(),
-            include_bytes!("../../../../src/init/bootstrap.rs").as_slice(),
-            include_bytes!("../../../../src/init/formatter.rs").as_slice(),
-            include_bytes!("../../../../src/init/pid1.rs").as_slice(),
-            include_bytes!("../../../../src/init/sys.rs").as_slice(),
-            include_bytes!("../../../../src/init/wire.rs").as_slice(),
-        ]
-        .concat(),
-    );
-    let converting = {
-        let state = state.clone();
-        let cancel = cancel.clone();
-        let recipe = recipe.clone();
-        let boot = prepared.boot.clone();
-        tokio::task::spawn_blocking(move || {
-            check_cancel(&cancel)?;
-            let cached = catalog::complete_root(&verified.id, &recipe)?;
-            check_cancel(&cancel)?;
-            if cached.is_none() {
-                prepare_conversion(&verified, &state, &boot, &cancel)?;
+    let (verified, converted) = if request.convert {
+        let recipe = sha256_hex(
+            [
+                include_bytes!("../../../../builder.toml").as_slice(),
+                include_bytes!("../../../../vmm.toml").as_slice(),
+                include_bytes!("job.rs").as_slice(),
+                include_bytes!("vz.rs").as_slice(),
+                include_bytes!("../../runtime/vz/formatter.rs").as_slice(),
+                include_bytes!("../../disk.rs").as_slice(),
+                include_bytes!("../../../../src/init/builder.rs").as_slice(),
+                include_bytes!("../../../../src/init/bootstrap.rs").as_slice(),
+                include_bytes!("../../../../src/init/formatter.rs").as_slice(),
+                include_bytes!("../../../../src/init/pid1.rs").as_slice(),
+                include_bytes!("../../../../src/init/sys.rs").as_slice(),
+                include_bytes!("../../../../src/init/wire.rs").as_slice(),
+            ]
+            .concat(),
+        );
+        let converting = {
+            let state = state.clone();
+            let cancel = cancel.clone();
+            let recipe = recipe.clone();
+            let boot = prepared.boot.clone();
+            tokio::task::spawn_blocking(move || {
+                check_cancel(&cancel)?;
+                let cached = catalog::complete_root(&verified.id, &recipe)?;
+                check_cancel(&cancel)?;
+                if cached.is_none() {
+                    prepare_conversion(&verified, &state, &boot, &cancel)?;
+                }
+                Ok::<_, io::Error>((verified, cached))
+            })
+        };
+        let (verified, cached) = converting.await.map_err(io::Error::other)??;
+        let (path, sha, bytes) = if let Some(cached) = cached {
+            cached
+        } else {
+            let root_file = state.join("converted.ext4");
+            match run_job(
+                &state.join("convert"),
+                &prepared,
+                &state.join(CONVERTER_DISK),
+                &state.join("conversion-input"),
+                Phase::Convert,
+                &request.labels,
+                &root_file,
+                &cancel,
+                port,
+            )
+            .await?
+            {
+                Received::Root(sha, bytes) => (root_file, sha, bytes),
+                Received::Failed(detail) => return Err(io::Error::other(detail)),
+                _ => return Err(io::Error::other("image-output: unexpected OCI")),
             }
-            Ok::<_, io::Error>((verified, cached))
-        })
-    };
-    let (verified, cached) = converting.await.map_err(io::Error::other)??;
-    let converted = if let Some(cached) = cached {
-        cached
+        };
+        (verified, Some((path, sha, bytes, recipe)))
     } else {
-        let root_file = state.join("converted.ext4");
-        match run_job(
-            &state.join("convert"),
-            &prepared,
-            &state.join(CONVERTER_DISK),
-            &state.join("conversion-input"),
-            Phase::Convert,
-            &request.labels,
-            &root_file,
-            &cancel,
-            port,
-        )
-        .await?
-        {
-            Received::Root(sha, bytes) => (root_file, sha, bytes),
-            Received::Failed(detail) => return Err(io::Error::other(detail)),
-            _ => return Err(io::Error::other("image-output: unexpected OCI")),
-        }
+        (verified, None)
     };
     check_cancel(&cancel)?;
     let worker_cancel = cancel.clone();
     tokio::task::spawn_blocking(move || {
         check_cancel(&worker_cancel)?;
-        catalog::publish(
-            verified,
-            &converted.0,
-            &converted.1,
-            converted.2,
-            &recipe,
-            &request.tags,
-            &worker_cancel,
-        )
+        match converted {
+            Some((path, sha, bytes, recipe)) => catalog::publish(
+                verified,
+                Some((&path, &sha, bytes, &recipe)),
+                &request.tags,
+                &worker_cancel,
+            ),
+            None => catalog::publish(verified, None, &request.tags, &worker_cancel),
+        }
     })
     .await
     .map_err(io::Error::other)?

@@ -114,6 +114,7 @@ pub fn build(args: &[String]) -> io::Result<i32> {
             _ => eprintln!("pinfold: building {name} ({}/{count})", index + 1),
         }
         let base = below.as_ref().map(|built| built.id.clone());
+        let convert = index + 1 == count || (*recipe == Recipe::Profile && source == "base");
         let source = match recipe {
             Recipe::Profile => Source::Profile(source),
             Recipe::Project => Source::Project(source),
@@ -128,6 +129,7 @@ pub fn build(args: &[String]) -> io::Result<i32> {
                 share,
             },
             cache,
+            convert,
             labels: base
                 .map(|digest| (clean::BASE_LABEL.to_string(), digest))
                 .into_iter()
