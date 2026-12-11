@@ -7,7 +7,7 @@
 
 use crate::core::pipe::check_cancel;
 use crate::core::process::output_cancellable;
-use crate::core::process::{ExitWait, fork_guard, pump};
+use crate::core::process::{ExitWait, pipe, pump};
 
 use nix::fcntl::{Flock, FlockArg};
 use std::collections::{BTreeMap, HashSet};
@@ -735,41 +735,36 @@ impl BoxChild {
         stdio: [Option<File>; 3],
     ) -> io::Result<BoxChild> {
         let [stdin, stdout, stderr] = stdio;
-        let (mut child, theirs) = {
-            // The pipes must not leak into a concurrent spawn before CLOEXEC.
-            let _guard = fork_guard();
-            let mut child = BoxChild {
-                stdin: None,
-                stdout: None,
-                stderr: None,
-                stop: Arc::new(AtomicBool::new(false)),
-                worker: None,
-            };
-            let stdin: OwnedFd = match stdin {
-                Some(file) => file.into(),
-                None => {
-                    let (read, write) = io::pipe()?;
-                    child.stdin = Some(write);
-                    read.into()
-                }
-            };
-            let output = |file: Option<File>, ours: &mut Option<io::PipeReader>| {
-                io::Result::Ok(match file {
-                    Some(file) => OwnedFd::from(file),
-                    None => {
-                        let (read, write) = io::pipe()?;
-                        *ours = Some(read);
-                        write.into()
-                    }
-                })
-            };
-            let theirs = [
-                stdin,
-                output(stdout, &mut child.stdout)?,
-                output(stderr, &mut child.stderr)?,
-            ];
-            (child, theirs)
+        let mut child = BoxChild {
+            stdin: None,
+            stdout: None,
+            stderr: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            worker: None,
         };
+        let stdin: OwnedFd = match stdin {
+            Some(file) => file.into(),
+            None => {
+                let (read, write) = pipe()?;
+                child.stdin = Some(write);
+                read.into()
+            }
+        };
+        let output = |file: Option<File>, ours: &mut Option<io::PipeReader>| {
+            io::Result::Ok(match file {
+                Some(file) => OwnedFd::from(file),
+                None => {
+                    let (read, write) = pipe()?;
+                    *ours = Some(read);
+                    write.into()
+                }
+            })
+        };
+        let theirs = [
+            stdin,
+            output(stdout, &mut child.stdout)?,
+            output(stderr, &mut child.stderr)?,
+        ];
         let (name, guest) = (name.to_string(), PathBuf::from(guest_repo));
         let stop = child.stop.clone();
         child.worker = Some(std::thread::Builder::new().spawn(move || {

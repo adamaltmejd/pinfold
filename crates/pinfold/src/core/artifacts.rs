@@ -128,10 +128,7 @@ pub fn builder(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
             .stdout(output)
             .stderr(std::process::Stdio::null())
             .spawn_guarded()?;
-        if !super::process::wait_child(child, Some(deadline), cancel, "builder install")?
-            .status
-            .success()
-        {
+        if !super::process::wait_child(child, deadline, cancel, "builder install")?.success() {
             return Err(io::Error::other("builder archive extraction failed"));
         }
         builder_root(&root, deadline, cancel)?;
@@ -294,13 +291,8 @@ impl Artifact {
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .spawn_guarded()?;
-                let status = super::process::wait_child(
-                    child,
-                    Some(deadline),
-                    cancel,
-                    "artifact extraction",
-                )?
-                .status;
+                let status =
+                    super::process::wait_child(child, deadline, cancel, "artifact extraction")?;
                 if !status.success() {
                     return Err(io::Error::other(format!("tar {url}: {status}")));
                 }

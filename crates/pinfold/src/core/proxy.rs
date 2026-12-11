@@ -403,7 +403,7 @@ impl Rules {
                     }
                 }
                 Route::Login(login) => {
-                    let served = login.resolve(name, values).map_err(|error| {
+                    let served = login.resolve(values).map_err(|error| {
                         io::Error::other(format!("{} login route {name:?}: {error}", login.login))
                     })?;
                     let scope = Scope {
