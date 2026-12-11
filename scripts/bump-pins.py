@@ -11,29 +11,22 @@ Policy:
 - Versions only move up to stable releases and are never rehashed at the
   same version.
 - The host helper takes the latest stable release once its assets exist.
-  Firecracker's guest-kernel config pin waits seven full days after the
-  release was published; a missing publication time makes it ineligible.
 - Cargo dependencies take the latest stable, non-yanked version.
 - A publisher integrity failure aborts before any pin file is written.
 """
 
 import argparse
-import datetime
 import hashlib
 import json
 import os
 import re
 import tomllib
-import urllib.error
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 HOST_HELPER = ROOT / "crates" / "pinfold" / "host-helper.toml"
-VMM = ROOT / "crates" / "pinfold" / "vmm.toml"
-KERNEL = ROOT / "guest-kernel" / "pins"
 SUFFIX_LIST = ROOT / "crates" / "pinfold" / "public_suffix_list.dat"
-WAIT = datetime.timedelta(days=7)
 VERSION = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
 
 
@@ -56,17 +49,6 @@ def version(text):
     return tuple(map(int, text.split(".")))
 
 
-def old_enough(value, cutoff):
-    """Whether timestamp `value` is at or before `cutoff`; None waits for nothing."""
-    if cutoff is None:
-        return True
-    try:
-        published = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except (AttributeError, ValueError):
-        return False
-    return published.tzinfo is not None and published <= cutoff
-
-
 def verified(url, algorithm, expected):
     """The sha256 of `url`'s bytes, which must hash to the publisher's digest."""
     data = fetch(url)
@@ -80,7 +62,7 @@ def verified(url, algorithm, expected):
 # same order, or None while no version above current is eligible.
 
 
-def github(urls, cutoff):
+def github(urls):
     parts = [
         re.fullmatch(
             rf"https://github\.com/([^/]+/[^/]+)/releases/download/(.*?)({VERSION})/([^/]+)",
@@ -109,14 +91,7 @@ def github(urls, cutoff):
         return (
             not release.get("draft", True)
             and not release.get("prerelease", True)
-            and old_enough(release.get("published_at"), cutoff)
-            # Replacing an asset restarts its wait.
-            and all(
-                name in assets
-                and old_enough(assets[name].get("created_at"), cutoff)
-                and old_enough(assets[name].get("updated_at"), cutoff)
-                for name in asset_names(number(release))
-            )
+            and all(name in assets for name in asset_names(number(release)))
         )
 
     api = f"https://api.github.com/repos/{repo}/releases"
@@ -126,26 +101,9 @@ def github(urls, cutoff):
         raise ValueError(f"{repo}: latest release is not stable")
     if ceiling <= current:
         return None
-    releases = [latest]
-    # The host helper takes only the latest release. Waiting tools may take an older one.
-    if cutoff is not None and not complete(latest):
-        page = 1
-        while True:
-            batch = json.loads(fetch(f"{api}?per_page=100&page={page}", github=True))
-            releases += batch
-            if len(batch) < 100:
-                break
-            page += 1
-    eligible = [
-        (number(release), release)
-        for release in releases
-        if number(release) is not None
-        and current < number(release) <= ceiling
-        and complete(release)
-    ]
-    if not eligible:
+    if not complete(latest):
         return current, ceiling, None
-    target, release = max(eligible, key=lambda item: item[0])
+    target, release = ceiling, latest
     assets = {asset["name"]: asset for asset in release["assets"]}
     rows = []
     for name in asset_names(target):
@@ -167,114 +125,6 @@ def replace(text, old, new):
     if text.count(old) != 1:
         raise ValueError(f"{old!r} is not exactly once in its pin file")
     return text.replace(old, new)
-
-
-def latest_firecracker_config(current_text, cutoff):
-    """Find the newest stable Firecracker release older than cutoff, without
-    downloading any Firecracker binary."""
-    current = version(current_text)
-    api = "https://api.github.com/repos/firecracker-microvm/firecracker/releases"
-
-    def number(release):
-        tag = release.get("tag_name")
-        if not isinstance(tag, str) or not tag.startswith("v"):
-            return None
-        return version(tag.removeprefix("v"))
-
-    def eligible_release(release):
-        return (
-            not release.get("draft", True)
-            and not release.get("prerelease", True)
-            and old_enough(release.get("published_at"), cutoff)
-        )
-
-    latest = json.loads(fetch(f"{api}/latest", github=True))
-    ceiling = number(latest)
-    if ceiling is None:
-        raise ValueError("firecracker-microvm/firecracker: latest release is not stable")
-    if ceiling <= current:
-        return None
-    releases = [latest]
-    if cutoff is not None and not eligible_release(latest):
-        page = 1
-        while True:
-            batch = json.loads(fetch(f"{api}?per_page=100&page={page}", github=True))
-            releases += batch
-            if len(batch) < 100:
-                break
-            page += 1
-    eligible = [
-        number(release)
-        for release in releases
-        if number(release) is not None
-        and current < number(release) <= ceiling
-        and eligible_release(release)
-    ]
-    if not eligible:
-        return current_text, ".".join(map(str, ceiling)), False
-    return current_text, ".".join(map(str, max(eligible))), True
-
-
-def repin_firecracker(texts, cutoff):
-    """Move the Firecracker guest-config version in vmm.toml with the arm64
-    guest kernel release built for it and the guest config pin it implies.
-    The release must already exist: the guest-kernel workflow publishes it,
-    never this script."""
-    vmm = tomllib.loads(texts[VMM])
-    [kernel] = vmm["asset"]
-    current_firecracker, current_kernel = vmm["version"].split("+")
-    pinned = re.search(r"^KERNEL=(\S+)$", texts[KERNEL], re.MULTILINE)[1]
-    if pinned != current_kernel:
-        raise ValueError(f"vmm.toml's kernel {current_kernel} is not KERNEL={pinned}")
-    name = kernel["url"].rsplit("/", 1)[1]
-    if name != f"Image-{pinned}":
-        raise ValueError(f"vmm.toml's guest kernel is {name}")
-    update = latest_firecracker_config(current_firecracker, cutoff)
-    if update is None:
-        return
-    current, target, ready = update
-    if not ready:
-        print(f"firecracker config {current}: {target} is not yet eligible")
-        return
-    tag = f"guest-kernel-{pinned}-firecracker-v{target}"
-    try:
-        release = json.loads(
-            fetch(
-                f"https://api.github.com/repos/adamaltmejd/pinfold/releases/tags/{tag}",
-                github=True,
-            )
-        )
-    except urllib.error.HTTPError as error:
-        if error.code != 404:
-            raise
-        print(f"firecracker config {current}: {target} awaits the guest kernel release {tag}")
-        return
-    assets = {asset["name"]: asset for asset in release.get("assets", [])}
-    if name not in assets:
-        raise ValueError(f"{tag}: no {name}")
-    kernel_url, digest = (
-        assets[name]["browser_download_url"],
-        assets[name].get("digest"),
-    )
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest or ""):
-        raise ValueError(f"{kernel_url}: no publisher SHA-256")
-    kernel_sha = verified(kernel_url, "sha256", bytes.fromhex(digest[7:]))
-    config = fetch(
-        "https://raw.githubusercontent.com/firecracker-microvm/firecracker/"
-        f"v{target}/resources/guest_configs/"
-        f"microvm-kernel-ci-aarch64-{pinned.rsplit('.', 1)[0]}.config"
-    )
-    old = re.search(r"^AARCH64_CONFIG_SHA256=[0-9a-f]{64}$", texts[KERNEL], re.MULTILINE)[0]
-    texts[KERNEL] = replace(
-        texts[KERNEL], old, f"AARCH64_CONFIG_SHA256={hashlib.sha256(config).hexdigest()}"
-    )
-    print(f"firecracker config {current} -> {target}, guest kernel -> {tag}")
-    for old, new in [
-        (kernel["url"], kernel_url),
-        (kernel["sha256"], kernel_sha),
-        (f'version = "{current_firecracker}+', f'version = "{target}+'),
-    ]:
-        texts[VMM] = replace(texts[VMM], old, new)
 
 
 def repin_build_tools(texts):
@@ -390,25 +240,22 @@ def main():
         path: path.read_text()
         for path in [
             HOST_HELPER,
-            VMM,
-            KERNEL,
             ROOT / "rust-toolchain.toml",
             ROOT / "Cargo.toml",
             SUFFIX_LIST,
         ]
     }
-    cutoff = datetime.datetime.now(datetime.timezone.utc) - WAIT
     tools = []
     for helper in tomllib.loads(texts[HOST_HELPER])["host_helper"]:
         rows = [(asset["url"], asset["sha256"]) for asset in helper["asset"]]
-        tools.append((helper["name"], HOST_HELPER, rows, None))
+        tools.append((helper["name"], HOST_HELPER, rows))
 
-    for name, path, rows, wait in tools:
+    for name, path, rows in tools:
         urls = [url for url, _ in rows]
         sources = [s for prefix, s in SOURCES if urls[0].startswith(prefix)]
         if not sources:
             raise ValueError(f"{urls[0]}: no upstream source")
-        update = sources[0](urls, wait)
+        update = sources[0](urls)
         if update is None:
             continue
         current, target, new_rows = update
@@ -428,7 +275,6 @@ def main():
                 f'name = "{name}"\nversion = "{target}"',
             )
 
-    repin_firecracker(texts, cutoff)
     repin_build_tools(texts)
     repin_suffix_list(texts, args.suffix_list)
     for path, text in texts.items():
