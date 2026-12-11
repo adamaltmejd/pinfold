@@ -208,7 +208,47 @@ pub fn run(args: &[String]) -> io::Result<i32> {
             ),
         )
     })?;
-    let result = install(&release, &path, &staging);
+    let result = (|| -> io::Result<()> {
+        let name = format!("pinfold-{release}-aarch64-apple-darwin");
+        let base = format!("{DOWNLOADS}/v{release}");
+        let sums = staging.join("SHA256SUMS");
+        let binary = staging.join("pinfold");
+        eprintln!("Downloading pinfold {release}…");
+        core::download::file(
+            &format!("{base}/SHA256SUMS"),
+            &sums,
+            Duration::from_secs(300),
+            1024 * 1024,
+            None,
+        )?;
+        let (_, binary_sha) = core::download::file(
+            &format!("{base}/{name}"),
+            &binary,
+            Duration::from_secs(300),
+            256 * 1024 * 1024,
+            None,
+        )?;
+        let sums = fs::read_to_string(sums)?;
+        let mut checksums = sums.lines().filter_map(|line| {
+            let (digest, filename) = line.split_once(char::is_whitespace)?;
+            (filename.trim_start().trim_start_matches('*') == name).then_some(digest)
+        });
+        let expected = checksums
+            .next()
+            .ok_or_else(|| io::Error::other("checksum-mismatch: asset absent from SHA256SUMS"))?;
+        if checksums.next().is_some() || expected != binary_sha {
+            return Err(io::Error::other(
+                "checksum-mismatch: downloaded binary differs from SHA256SUMS",
+            ));
+        }
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
+        File::open(&binary)?.sync_all()?;
+        let _lock = installation_lock(&path)?;
+        // Preserve a missing old baseline before replacement. Notice bookkeeping
+        // must not make a verified installation fail.
+        let _ = notice_due(true);
+        fs::rename(binary, &path)
+    })();
     let _ = fs::remove_dir_all(&staging);
     result?;
     let _ = link_helper(&path);
@@ -274,48 +314,6 @@ pub(crate) fn link_remedy(exe: &Path) -> String {
     } else {
         format!("{} is taken by something other than pinfold", word(&link))
     }
-}
-
-fn install(release: &str, path: &Path, staging: &Path) -> io::Result<()> {
-    let name = format!("pinfold-{release}-aarch64-apple-darwin");
-    let base = format!("{DOWNLOADS}/v{release}");
-    let sums = staging.join("SHA256SUMS");
-    let binary = staging.join("pinfold");
-    eprintln!("Downloading pinfold {release}…");
-    core::download::file(
-        &format!("{base}/SHA256SUMS"),
-        &sums,
-        Duration::from_secs(300),
-        1024 * 1024,
-        None,
-    )?;
-    core::download::file(
-        &format!("{base}/{name}"),
-        &binary,
-        Duration::from_secs(300),
-        256 * 1024 * 1024,
-        None,
-    )?;
-    let sums = fs::read_to_string(sums)?;
-    let mut checksums = sums.lines().filter_map(|line| {
-        let (digest, filename) = line.split_once(char::is_whitespace)?;
-        (filename.trim_start().trim_start_matches('*') == name).then_some(digest)
-    });
-    let expected = checksums
-        .next()
-        .ok_or_else(|| io::Error::other("checksum-mismatch: asset absent from SHA256SUMS"))?;
-    if checksums.next().is_some() || expected != core::download::sha256_file(&binary)? {
-        return Err(io::Error::other(
-            "checksum-mismatch: downloaded binary differs from SHA256SUMS",
-        ));
-    }
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
-    File::open(&binary)?.sync_all()?;
-    let _lock = installation_lock(path)?;
-    // Preserve a missing old baseline before replacement. Notice bookkeeping
-    // must not make a verified installation fail.
-    let _ = notice_due(true);
-    fs::rename(binary, path)
 }
 
 fn installation_lock(path: &Path) -> io::Result<Flock<File>> {

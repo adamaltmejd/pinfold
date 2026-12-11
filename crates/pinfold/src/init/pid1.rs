@@ -16,15 +16,12 @@ use std::thread;
 use std::time::Duration;
 
 use super::{
-    BUNDLE, Deadline, ExecMetadata, STREAM_DIR, STREAM_END, STREAM_FILE, STREAM_SYMLINK,
-    decode_hex, export, formatting, guest,
+    Deadline, ExecMetadata, STREAM_DIR, STREAM_END, STREAM_FILE, STREAM_SYMLINK, decode_hex,
+    export, formatting, guest,
 };
 
 /// Private exec metadata is removed before restoring caller-named variables.
 pub(super) const EXEC_METADATA: &str = "PINFOLD_EXEC_METADATA";
-
-/// The most of an image's bundle pinfold copies; Debian's is about 220 KiB.
-const MAX_BUNDLE: usize = 4 * 1024 * 1024;
 
 /// The guest Rex server's socket. pinfold fixes it; guest output never names it.
 const REX_SOCKET: &str = "/home/pinfold/.local/state/rex/run/server.sock";
@@ -315,53 +312,6 @@ fn open_project_directory(root: &Path, relative: &Path) -> io::Result<OwnedFd> {
         };
     }
     Ok(directory)
-}
-
-/// The image's CA bundle below the open root `root`, walked without
-/// following a link. Box images are Debian-based, so an image without a
-/// regular file there fails the start.
-pub(super) fn image_bundle(root: &OwnedFd) -> io::Result<Vec<u8>> {
-    use nix::fcntl::OFlag;
-    let missing = || {
-        io::Error::other(format!(
-            "the image has no regular file at {BUNDLE}; box images are Debian-based with the ca-certificates package installed"
-        ))
-    };
-    let path = Path::new(BUNDLE).strip_prefix("/").expect("absolute");
-    let mut parts: Vec<_> = path.components().map(|part| part.as_os_str()).collect();
-    let file = parts.pop().expect("a file name");
-    let mut directory = nix::unistd::dup(root)?;
-    for part in parts {
-        directory = match nix::fcntl::openat(
-            &directory,
-            part,
-            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            nix::sys::stat::Mode::empty(),
-        ) {
-            Ok(directory) => directory,
-            Err(_) => return Err(missing()),
-        };
-    }
-    // Non-blocking, so a FIFO there cannot stall the open.
-    let bundle = nix::fcntl::openat(
-        &directory,
-        file,
-        OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
-        nix::sys::stat::Mode::empty(),
-    )
-    .map(fs::File::from)
-    .map_err(|_| missing())?;
-    if !bundle.metadata()?.is_file() {
-        return Err(missing());
-    }
-    let mut bytes = Vec::new();
-    bundle.take(MAX_BUNDLE as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_BUNDLE {
-        return Err(io::Error::other(format!(
-            "the image's {BUNDLE} exceeds 4 MiB"
-        )));
-    }
-    Ok(bytes)
 }
 
 /// Descriptor-relative traversal keeps a reused disk's symlinks out of

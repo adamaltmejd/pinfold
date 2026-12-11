@@ -552,7 +552,7 @@ fn credentials_stay_on_the_host() {
         ask(
             "GIT_TERMINAL_PROMPT=0 git -c http.extraHeader='AuTHorization: Bearer pfbox-g' \
              -c http.extraHeader='X-Api-Key: pfbox-gk' \
-             ls-remote https://github.com/e2e/repo.git >/dev/null 2>&1; echo ran"
+             ls-remote git@github.com:e2e/repo.git >/dev/null 2>&1; echo ran"
         ),
         ["ran"]
     );
@@ -722,44 +722,14 @@ fn credentials_stay_on_the_host() {
         credential_fields(&requests[0])
     );
 
-    // Through the Google Pi login route too, forged headers (including
-    // X-Goog-Api-Key) and `?key=` queries are refused/stripped, while `?alt=sse`
-    // succeeds with only the host's `x-goog-api-key`.
+    // Through the Google Pi login route too, forged `X-Goog-Api-Key` and
+    // `Authorization` are dropped while `?alt=sse` succeeds with only the
+    // host's `x-goog-api-key`.
     let google_url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent";
-    let google_before = decisions().len();
-    let google_upstream = google.requests().len();
-    assert_eq!(
-        ask(&curl(&format!(
-            "-d '{google_prompt}' '{google_url}?key=pfbox'"
-        ))),
-        ["403"]
-    );
-    let google_lines = decisions()[google_before..].to_vec();
-    assert_eq!(google_lines.len(), 1, "{google_lines:?}");
-    assert_eq!(
-        (
-            &google_lines[0]["host"],
-            &google_lines[0]["decision"],
-            &google_lines[0]["reason"]
-        ),
-        (
-            &serde_json::json!("generativelanguage.googleapis.com"),
-            &serde_json::json!("refused"),
-            &serde_json::json!("login credential query")
-        ),
-        "{}",
-        google_lines[0]
-    );
-    assert_eq!(
-        google.requests().len(),
-        google_upstream,
-        "the refused Google query reached the fixture"
-    );
     assert_eq!(
         ask(&curl(&format!(
             "-d '{google_prompt}' \
              -H 'X-Goog-Api-Key: pfbox-ga' -H 'Authorization: Bearer pfbox-gb' \
-             -H 'X-E2E-Nominated: pfbox-gn' -H 'Connection: x-e2e-nominated' \
              '{google_url}?alt=sse'"
         ))),
         ["200"]
@@ -770,11 +740,6 @@ fn credentials_stay_on_the_host() {
         only_credential(&requests[0], "x-goog-api-key", &google_login),
         "credential fields at the Google fixture: {:?}",
         credential_fields(&requests[0])
-    );
-    assert_eq!(
-        requests[0].header("x-e2e-nominated"),
-        Vec::<&str>::new(),
-        "the nominated field on Google route"
     );
 
     // Control: Claude and Pi each complete one exchange with their fixture

@@ -4,12 +4,12 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak, mpsc};
 
 use std::thread;
 use std::time::{Duration, Instant};
@@ -115,16 +115,14 @@ struct Control {
     connections: Mutex<Vec<Weak<Connection>>>,
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 impl Control {
     fn stop(&self) {
         self.cancelled.store(true, Ordering::Release);
-        for connection in self
-            .connections
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .filter_map(Weak::upgrade)
-        {
+        for connection in lock(&self.connections).iter().filter_map(Weak::upgrade) {
             connection.stop();
         }
     }
@@ -143,28 +141,19 @@ impl Connection {
 
     fn stop(&self) {
         let _ = self.client.shutdown(Shutdown::Both);
-        if let Some(server) = self
-            .server
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-        {
+        if let Some(server) = lock(&self.server).as_ref() {
             let _ = server.shutdown(Shutdown::Both);
         }
     }
 
     fn set_server(&self, server: &TcpStream) -> io::Result<()> {
-        let mut slot = self.server.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slot = lock(&self.server);
         if self.cancelled() {
             let _ = server.shutdown(Shutdown::Both);
             return Err(io::ErrorKind::Interrupted.into());
         }
         *slot = Some(server.try_clone()?);
         Ok(())
-    }
-
-    fn clear_server(&self) {
-        *self.server.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
 
@@ -202,7 +191,7 @@ impl Handoff {
                     let _ = (&client).write(refusal(None, 503, "connection cap").as_bytes());
                 }
                 // Held only to push; the drain records after releasing it.
-                let mut pending = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut pending = lock(&self.refused);
                 if pending.len() <= MAX_PENDING_REFUSALS {
                     pending.push(now());
                 }
@@ -217,13 +206,10 @@ impl Handoff {
 /// serving thread calls it.
 fn log_refused(refused: &Mutex<Vec<u64>>, log: &AuditLog) {
     if !log.has_log {
-        refused
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        lock(refused).clear();
         return;
     }
-    let pending = std::mem::take(&mut *refused.lock().unwrap_or_else(PoisonError::into_inner));
+    let pending = std::mem::take(&mut *lock(refused));
     let overflowed = pending.len() > MAX_PENDING_REFUSALS;
     for time in pending {
         let _ = record_at(log, time, "", "refused", "connection cap", None);
@@ -403,7 +389,7 @@ impl Rules {
                     }
                 }
                 Route::Login(login) => {
-                    let served = login.resolve(name, values).map_err(|error| {
+                    let served = login.resolve(values).map_err(|error| {
                         io::Error::other(format!("{} login route {name:?}: {error}", login.login))
                     })?;
                     let scope = Scope {
@@ -462,23 +448,6 @@ impl Rules {
     }
 }
 
-/// The TLS client for `https` routes, built on the first one. It verifies
-/// against the host's roots; roots that fail to load are skipped, and with
-/// none every `https` route fails verification. ring is rustls's only
-/// provider feature, so `builder` picks it.
-fn tls_config() -> Arc<ClientConfig> {
-    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
-    let config = CONFIG.get_or_init(|| {
-        let mut roots = RootCertStore::empty();
-        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
-        let config = ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        Arc::new(config)
-    });
-    Arc::clone(config)
-}
-
 fn serve(
     listener: Incoming,
     rules: Arc<Rules>,
@@ -517,10 +486,7 @@ fn serve(
                 server: Mutex::new(None),
             });
             {
-                let mut connections = control
-                    .connections
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
+                let mut connections = lock(&control.connections);
                 connections.retain(|connection| connection.strong_count() > 0);
                 connections.push(Arc::downgrade(&connection));
                 if connection.cancelled() {
@@ -563,7 +529,9 @@ fn serve(
     }
     // The owner's notification sees the worker's exit, which ends
     // recording.
-    log.close();
+    let mut state = lock(&log.state);
+    state.failure.take();
+    state.file.take();
     joined
 }
 
@@ -612,8 +580,13 @@ fn parse_head(
         }
         Err(_) => return None,
     };
+    // httparse accepts bare LF, so require CRLF line endings here.
     let head = head.as_slice();
-    if !head_well_formed(head) {
+    if !head.iter().enumerate().all(|(index, byte)| match byte {
+        b'\n' => index > 0 && head[index - 1] == b'\r',
+        b'\r' => head.get(index + 1) == Some(&b'\n'),
+        _ => true,
+    }) {
         refuse(client, log, host, None, 400, "ambiguous framing");
         return None;
     }
@@ -739,30 +712,32 @@ fn intercept(
         return;
     };
     let mut side = BoxSide(socket);
-    let mut server = match accepted.into_connection(config) {
-        Ok(server) => server,
-        Err((_, mut alert)) => {
-            let _ = alert.write_all(&mut side);
-            let _ = record(log, host, "closed", "tls handshake", None);
-            return;
-        }
-    };
-    if !trailing.is_empty() {
+    let handshake = (|| -> Result<ServerConnection, ()> {
+        let mut server = match accepted.into_connection(config) {
+            Ok(server) => server,
+            Err((_, mut alert)) => {
+                let _ = alert.write_all(&mut side);
+                return Err(());
+            }
+        };
         let mut pending = Cursor::new(&trailing);
         while pending.position() < trailing.len() as u64 {
             if server.read_tls(&mut pending).is_err() || server.process_new_packets().is_err() {
-                let _ = record(log, host, "closed", "tls handshake", None);
-                return;
+                return Err(());
             }
         }
-    }
-    while server.is_handshaking() {
-        if server.complete_io(&mut side).is_err() {
-            let _ = record(log, host, "closed", "tls handshake", None);
-            return;
+        while server.is_handshaking() {
+            if server.complete_io(&mut side).is_err() {
+                return Err(());
+            }
         }
-    }
-    let client = &mut Client::tls(StreamOwned::new(server, side));
+        Ok(server)
+    })();
+    let Ok(server) = handshake else {
+        let _ = record(log, host, "closed", "tls handshake", None);
+        return;
+    };
+    let client = &mut Client::Tls(Box::new(BufReader::new(StreamOwned::new(server, side))));
     let Some((method, version, target, headers)) = parse_head(client, log, host) else {
         return;
     };
@@ -886,16 +861,26 @@ fn route(
     if request.expect == Some(false) {
         return deny(client, 417, "expectation unsupported");
     }
-    if let Some(scope) = upstream.scope()
-        && let Err((status, reason)) = check_scope(scope, request)
-    {
-        return deny(client, status, reason);
+    let mut scope_removals = Vec::new();
+    if let Some(scope) = upstream.scope() {
+        if let Err((status, reason)) = check_scope(scope, request) {
+            return deny(client, status, reason);
+        }
+        if !scope.methods.is_empty() {
+            scope_removals.extend([
+                "X-HTTP-Method-Override",
+                "X-HTTP-Method",
+                "X-Method-Override",
+            ]);
+        }
+        if !scope.paths.is_empty() {
+            scope_removals.extend(["X-Original-URL", "X-Rewrite-URL"]);
+        }
     }
-    let login_policy = matches!(
+    let mut remove = if matches!(
         upstream,
         Upstream::Inject { login: true, .. } | Upstream::Codex { .. }
-    );
-    let mut remove = if login_policy {
+    ) {
         match login_removals(request) {
             Ok(remove) => remove,
             Err((status, reason)) => {
@@ -905,18 +890,7 @@ fn route(
     } else {
         Vec::new()
     };
-    if let Some(scope) = upstream.scope() {
-        if !scope.methods.is_empty() {
-            remove.extend([
-                "X-HTTP-Method-Override",
-                "X-HTTP-Method",
-                "X-Method-Override",
-            ]);
-        }
-        if !scope.paths.is_empty() {
-            remove.extend(["X-Original-URL", "X-Rewrite-URL"]);
-        }
-    }
+    remove.extend(scope_removals);
     let (target, host, base_path, headers) = match upstream {
         Upstream::Address(target) => (target, &request.authority, "", Cow::Borrowed(&[][..])),
         Upstream::Inject {
@@ -1055,8 +1029,18 @@ fn dial_tls(
     host: &str,
     request: &Connection,
 ) -> Option<StreamOwned<ClientConnection, DeadlineStream>> {
+    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    let config = Arc::clone(CONFIG.get_or_init(|| {
+        let mut roots = RootCertStore::empty();
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        Arc::new(
+            ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        )
+    }));
     let name = ServerName::try_from(host.to_string()).ok()?;
-    let mut connection = ClientConnection::new(tls_config(), name).ok()?;
+    let mut connection = ClientConnection::new(config, name).ok()?;
     let mut server = DeadlineStream(Some(dial(addresses, request)?));
     while connection.is_handshaking() {
         connection.complete_io(&mut server).ok()?;
@@ -1282,10 +1266,7 @@ fn check_scope(scope: &Scope, request: &Plain) -> Result<(), (u16, &'static str)
     if scope.paths.is_empty() {
         return Ok(());
     }
-    let path = request
-        .target
-        .split_once('?')
-        .map_or(request.target.as_str(), |(path, _)| path);
+    let path = request.target.split('?').next().unwrap_or("");
     if !path.starts_with('/') || path.contains("//") || path.contains(['\\', ';']) {
         return Err((403, "route scope"));
     }
@@ -1533,9 +1514,6 @@ fn copy_chunked(client: &mut Client, server: &mut impl Write) -> io::Result<()> 
                     return Ok(());
                 }
                 trailer_bytes = trailer_bytes.saturating_add(trailer.len() + 2);
-                if trailer_bytes > MAX_HEAD {
-                    return Err(malformed());
-                }
             }
             return Err(malformed());
         }
@@ -1684,16 +1662,6 @@ fn timed_out(error: &io::Error) -> bool {
     )
 }
 
-/// A head with only CRLF line endings. httparse accepts bare LF, so this
-/// framing check is done on the bytes; a folded header it rejects itself.
-fn head_well_formed(head: &[u8]) -> bool {
-    head.iter().enumerate().all(|(index, byte)| match byte {
-        b'\n' => index > 0 && head[index - 1] == b'\r',
-        b'\r' => head.get(index + 1) == Some(&b'\n'),
-        _ => true,
-    })
-}
-
 /// A system resolver may not return. Its worker holds only the name and
 /// lookup parameters; cancellation discards its result without dialing.
 fn lookup(
@@ -1717,20 +1685,7 @@ fn lookup(
         .name("proxy-lookup".into())
         .spawn(move || {
             let _slot = slot;
-            let resolved = if checked {
-                network::resolve(&host, port)
-            } else {
-                let addresses: Vec<SocketAddr> = (host.as_str(), port)
-                    .to_socket_addrs()
-                    .map(|addresses| addresses.collect())
-                    .unwrap_or_default();
-                if addresses.is_empty() {
-                    Err(network::ResolveError::Unresolved)
-                } else {
-                    Ok(addresses)
-                }
-            };
-            let _ = send.send(resolved);
+            let _ = send.send(network::resolve(&host, port, checked));
         })
         .map_err(|_| network::ResolveError::Unresolved)?;
     let deadline = Instant::now() + LOOKUP_TIMEOUT;
@@ -1769,7 +1724,7 @@ fn dial(addresses: &[SocketAddr], connection: &Connection) -> Option<TcpStream> 
         if let Some(server) = dial_one(address, attempt_deadline, connection) {
             return Some(server);
         }
-        connection.clear_server();
+        *lock(&connection.server) = None;
     }
     None
 }
@@ -1845,10 +1800,7 @@ fn copy_direction(reader: impl AsFd, writer: impl AsFd, activity: &Mutex<Instant
     let fd = reader.as_fd();
     let mut ready = [PollFd::new(fd, PollFlags::POLLIN)];
     loop {
-        let elapsed = activity
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .elapsed();
+        let elapsed = lock(activity).elapsed();
         let Some(remaining) = IDLE_TIMEOUT.checked_sub(elapsed) else {
             return CopyEnd::Idle;
         };
@@ -1873,7 +1825,7 @@ fn copy_direction(reader: impl AsFd, writer: impl AsFd, activity: &Mutex<Instant
                 CopyEnd::Failed
             };
         }
-        *activity.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        *lock(activity) = Instant::now();
     }
 }
 
@@ -1950,10 +1902,7 @@ fn refuse(
 /// A route request's log fields: its method, its path without the query,
 /// and the upstream's status, null when none arrived.
 fn route_fields(request: &Plain, status: Option<u16>) -> serde_json::Value {
-    let path = request
-        .target
-        .split_once('?')
-        .map_or(request.target.as_str(), |(path, _)| path);
+    let path = request.target.split('?').next().unwrap_or("");
     serde_json::json!({ "method": request.method, "path": path, "status": status })
 }
 
@@ -2057,10 +2006,6 @@ impl<'a> Client<'a> {
         Self::Plain(BufReader::new(socket))
     }
 
-    fn tls(stream: StreamOwned<ServerConnection, BoxSide<'a>>) -> Self {
-        Self::Tls(Box::new(BufReader::new(stream)))
-    }
-
     fn socket(&self) -> &UnixStream {
         match self {
             Client::Plain(reader) => reader.get_ref(),
@@ -2158,7 +2103,7 @@ fn record_at(
     }
     let mut line = entry.to_string();
     line.push('\n');
-    let mut state = log.state.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut state = lock(&log.state);
     if state.failure.is_none() {
         return Err(io::Error::other("egress audit log failed"));
     }
@@ -2201,31 +2146,14 @@ struct AuditLog {
 }
 
 impl AuditLog {
-    /// Drop the owner's notification without reporting a failed append.
-    fn close(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.failure.take();
-        state.file.take();
-    }
-
     /// Latch a failure no append reported, notifying the owner.
     fn fail(&self) {
-        if let Some(failure) = self
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .failure
-            .take()
-        {
+        if let Some(failure) = lock(&self.state).failure.take() {
             let _ = failure.send(());
         }
     }
 
     fn failed(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .failure
-            .is_none()
+        lock(&self.state).failure.is_none()
     }
 }

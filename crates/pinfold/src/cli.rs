@@ -189,7 +189,7 @@ pub fn print_help() {
 Project
   -- CMD          Run a command in the project box
   config          Show or edit this project's settings
-  build           Build the selected image, then its home.sh step
+  build           Build images for this project or a profile
   start           Keep the box running between commands
   stop            Shut down the project box, or another project's by NAME
   events          Show or follow egress events for this project's box
@@ -341,7 +341,50 @@ fn up(args: &[String]) -> io::Result<i32> {
                 Err(refusal) => return Ok(refused_box(&refusal)),
             }
         };
-        match hold_up(&plan, signals).await {
+        let box_result = async {
+            let mut box_ = match Box::up(&plan, &mut signals).await {
+                Ok(box_) => box_,
+                Err(UpError::Refused(refusal)) => return Ok(refused_box(&refusal)),
+                Err(UpError::Signal | UpError::Control) => {
+                    return Ok(down(Some(&plan.name), None, Shutdown::Signal));
+                }
+                Err(UpError::Other(error)) => return Err(error),
+            };
+            let ready = (|| {
+                let egress_log = box_
+                    .egress_log
+                    .as_deref()
+                    .map(|path| utf8(path, "egress log"))
+                    .transpose()?;
+                let line = serde_json::to_string(&serde_json::json!({
+                    "event": "ready",
+                    "box": &plan.name,
+                    "run_id": &box_.run_id,
+                    "owner": std::process::id(),
+                    "labels": &box_.labels,
+                    "image": { "id": &box_.image_id, "ref": &box_.image_ref },
+                    "egress_log": egress_log,
+                }))
+                .map_err(io::Error::other)?;
+                let mut stdout = io::stdout();
+                writeln!(stdout, "{line}")?;
+                stdout.flush()
+            })();
+            if let Err(error) = ready {
+                // No ready reached the caller: a failed start retains no run.
+                // Removed even when teardown fails, as `Box::up`'s abort does.
+                let down = box_.down(None).await;
+                if let Err(cleanup) = crate::core::runs::remove(&box_.run_id) {
+                    eprintln!("pinfold: startup cleanup: {cleanup}");
+                }
+                down?;
+                return Err(error);
+            }
+            let shutdown = box_.hold(&mut signals).await?;
+            Ok(down(Some(&plan.name), Some(&box_.run_id), shutdown))
+        }
+        .await;
+        match box_result {
             Ok(code) => Ok(code),
             Err(error) => {
                 println!(
@@ -363,49 +406,6 @@ fn up(args: &[String]) -> io::Result<i32> {
     // ends `up` first.
     runtime.shutdown_background();
     result
-}
-
-async fn hold_up(plan: &Plan, mut signals: Signals) -> io::Result<i32> {
-    let mut box_ = match Box::up(plan, &mut signals).await {
-        Ok(box_) => box_,
-        Err(UpError::Refused(refusal)) => return Ok(refused_box(&refusal)),
-        Err(UpError::Signal | UpError::Control) => {
-            return Ok(down(Some(&plan.name), None, Shutdown::Signal));
-        }
-        Err(UpError::Other(error)) => return Err(error),
-    };
-    let ready = (|| {
-        let egress_log = box_
-            .egress_log
-            .as_deref()
-            .map(|path| utf8(path, "egress log"))
-            .transpose()?;
-        let line = serde_json::to_string(&serde_json::json!({
-            "event": "ready",
-            "box": &plan.name,
-            "run_id": &box_.run_id,
-            "owner": std::process::id(),
-            "labels": &box_.labels,
-            "image": { "id": &box_.image_id, "ref": &box_.image_ref },
-            "egress_log": egress_log,
-        }))
-        .map_err(io::Error::other)?;
-        let mut stdout = io::stdout();
-        writeln!(stdout, "{line}")?;
-        stdout.flush()
-    })();
-    if let Err(error) = ready {
-        // No ready reached the caller: a failed start retains no run.
-        // Removed even when teardown fails, as `Box::up`'s abort does.
-        let down = box_.down(None).await;
-        if let Err(cleanup) = crate::core::runs::remove(&box_.run_id) {
-            eprintln!("pinfold: startup cleanup: {cleanup}");
-        }
-        down?;
-        return Err(error);
-    }
-    let shutdown = box_.hold(&mut signals).await?;
-    Ok(down(Some(&plan.name), Some(&box_.run_id), shutdown))
 }
 
 /// `name` is null when a signal ends `up` before its spec parses, and
@@ -482,8 +482,10 @@ fn stat(args: &[String]) -> io::Result<i32> {
     if found("stat", &name)?.is_none() {
         return Ok(3);
     }
-    let report = serde_json::to_string(&runtime::stat(&name)?).map_err(io::Error::other)?;
-    println!("{report}");
+    println!(
+        "{}",
+        serde_json::to_string(&runtime::stat(&name)?).map_err(io::Error::other)?
+    );
     Ok(0)
 }
 
@@ -560,47 +562,86 @@ fn inspect(args: &[String]) -> io::Result<i32> {
 /// `box events RUN [--limit N] [--after CURSOR] [--follow]`: one page of
 /// the run's egress log, or a live JSON-lines stream with `--follow`. Every
 /// argument is checked before any path is built.
+struct EventsOptions<'a> {
+    limit: usize,
+    after: Option<&'a str>,
+    follow: bool,
+    json: bool,
+}
+
+impl EventsOptions<'_> {
+    fn cursor(&self, verb: &str, run_id: &str) -> io::Result<Option<runs::Cursor>> {
+        self.after
+            .map(|value| {
+                runs::Cursor::parse(run_id, value).ok_or_else(|| {
+                    usage(
+                        verb,
+                        &format!("--after {value:?} is not a cursor of this run"),
+                    )
+                })
+            })
+            .transpose()
+    }
+}
+
+fn parse_events_options<'a>(
+    verb: &str,
+    args: &'a [String],
+    allow_json: bool,
+) -> io::Result<EventsOptions<'a>> {
+    let mut limit = None;
+    let mut after = None;
+    let mut follow = false;
+    let mut json = false;
+    let mut options = args.iter();
+    while let Some(option) = options.next() {
+        match option.as_str() {
+            "--follow" => follow = true,
+            "--json" if allow_json => json = true,
+            "--limit" => {
+                let value = options
+                    .next()
+                    .ok_or_else(|| usage(verb, "--limit needs a value"))?;
+                limit = Some(
+                    value
+                        .parse()
+                        .ok()
+                        .filter(|limit| (1..=runs::MAX_EVENTS).contains(limit))
+                        .ok_or_else(|| {
+                            usage(verb, &format!("--limit {value:?} is not 1 to 100"))
+                        })?,
+                );
+            }
+            "--after" => {
+                let value = options
+                    .next()
+                    .ok_or_else(|| usage(verb, "--after needs a value"))?;
+                after = Some(value.as_str());
+            }
+            _ => return Err(usage(verb, &format!("unknown events option {option:?}"))),
+        }
+    }
+    if follow && limit.is_some() {
+        return Err(usage(verb, "--follow cannot be combined with --limit"));
+    }
+    Ok(EventsOptions {
+        limit: limit.unwrap_or(runs::MAX_EVENTS),
+        after,
+        follow,
+        json,
+    })
+}
+
+/// `box events RUN [--limit N] [--after CURSOR] [--follow]`: one page of
+/// the box's proxy log, or live events with `--follow`.
 fn events(args: &[String]) -> io::Result<i32> {
     let Some((run_id, options)) = args.split_first() else {
         return Err(usage("box events", "events needs a run id"));
     };
     let run_id = parse_run_id("box events", run_id)?;
-    let mut limit = None;
-    let mut after = None;
-    let mut follow = false;
-    let mut options = options.iter();
-    while let Some(option) = options.next() {
-        match option.as_str() {
-            "--follow" => {
-                follow = true;
-            }
-            "--limit" => {
-                let Some(value) = options.next() else {
-                    return Err(usage("box events", "--limit needs a value"));
-                };
-                limit = Some(parse_events_limit("box events", value)?);
-            }
-            "--after" => {
-                let Some(value) = options.next() else {
-                    return Err(usage("box events", "--after needs a value"));
-                };
-                after = Some(parse_events_cursor("box events", run_id, value)?);
-            }
-            _ => {
-                return Err(usage(
-                    "box events",
-                    &format!("unknown events option {option:?}"),
-                ));
-            }
-        }
-    }
-    if follow {
-        if limit.is_some() {
-            return Err(usage(
-                "box events",
-                "--follow cannot be combined with --limit",
-            ));
-        }
+    let options = parse_events_options("box events", options, false)?;
+    let after = options.cursor("box events", run_id)?;
+    if options.follow {
         return match runs::follow_events(run_id, after)? {
             Some(()) => Ok(0),
             None => no_run("events", run_id),
@@ -609,25 +650,8 @@ fn events(args: &[String]) -> io::Result<i32> {
     answer(
         "events",
         run_id,
-        runs::events(run_id, limit.unwrap_or(runs::MAX_EVENTS), after)?,
+        runs::events(run_id, options.limit, after)?,
     )
-}
-
-fn parse_events_limit(verb: &str, value: &str) -> io::Result<usize> {
-    value
-        .parse()
-        .ok()
-        .filter(|limit| (1..=runs::MAX_EVENTS).contains(limit))
-        .ok_or_else(|| usage(verb, &format!("--limit {value:?} is not 1 to 100")))
-}
-
-fn parse_events_cursor(verb: &str, run_id: &str, value: &str) -> io::Result<runs::Cursor> {
-    runs::Cursor::parse(run_id, value).ok_or_else(|| {
-        usage(
-            verb,
-            &format!("--after {value:?} is not a cursor of this run"),
-        )
-    })
 }
 
 /// `pinfold stat [--json]`: memory, PIDs and OOM kills for this project's running box.
@@ -638,19 +662,20 @@ pub fn project_stat(args: &[String]) -> io::Result<i32> {
         _ => return Err(usage("stat", "unexpected arguments")),
     };
     let root = crate::pi::session::current_project_root()?;
-    let Some((name, generation)) = crate::pi::session::live_box(&root)? else {
-        return Err(io::Error::other("no box running for this project"));
-    };
-    if generation.is_none() {
+    let (name, Some(_)) = crate::pi::session::live_box(&root)?
+        .ok_or_else(|| io::Error::other("no box running for this project"))?
+    else {
         return Err(io::Error::other("project box is starting"));
-    }
+    };
     if runtime::inspect(&name)?.is_none() {
         return Err(io::Error::other("no box running for this project"));
     }
     let stats = runtime::stat(&name)?;
     if json {
-        let report = serde_json::to_string(&stats).map_err(io::Error::other)?;
-        println!("{report}");
+        println!(
+            "{}",
+            serde_json::to_string(&stats).map_err(io::Error::other)?
+        );
         return Ok(0);
     }
     let opt_size = |bytes: Option<u64>| bytes.map_or_else(|| "n/a".to_string(), human_size);
@@ -674,49 +699,17 @@ pub fn project_stat(args: &[String]) -> io::Result<i32> {
 /// `pinfold events [--limit N] [--after CURSOR] [--follow] [--json]`:
 /// egress events for this project's running or latest box run.
 pub fn project_events(args: &[String]) -> io::Result<i32> {
-    let mut limit = None;
-    let mut after_raw: Option<&str> = None;
-    let mut follow = false;
-    let mut json = false;
-    let mut options = args.iter();
-    while let Some(option) = options.next() {
-        match option.as_str() {
-            "--follow" => follow = true,
-            "--json" => json = true,
-            "--limit" => {
-                let Some(value) = options.next() else {
-                    return Err(usage("events", "--limit needs a value"));
-                };
-                limit = Some(parse_events_limit("events", value)?);
-            }
-            "--after" => {
-                let Some(value) = options.next() else {
-                    return Err(usage("events", "--after needs a value"));
-                };
-                after_raw = Some(value.as_str());
-            }
-            _ => {
-                return Err(usage(
-                    "events",
-                    &format!("unknown events option {option:?}"),
-                ));
-            }
-        }
-    }
-    if follow && limit.is_some() {
-        return Err(usage("events", "--follow cannot be combined with --limit"));
-    }
+    let options = parse_events_options("events", args, true)?;
     let root = crate::pi::session::current_project_root()?;
     let run_id = match crate::pi::session::live_box(&root)? {
         Some((_, Some(generation))) => generation,
         _ => runs::latest_for_project(&crate::pi::state::project_id(&root))?
             .ok_or_else(|| io::Error::other("no runs found for this project"))?,
     };
-    let after = after_raw
-        .map(|value| parse_events_cursor("events", &run_id, value))
-        .transpose()?;
-    if follow {
-        let outcome = if json {
+    let after = options.cursor("events", &run_id)?;
+    let no_runs = || io::Error::other("no runs found for this project");
+    if options.follow {
+        let outcome = if options.json {
             runs::follow_events(&run_id, after)?
         } else {
             let mut stdout = io::stdout();
@@ -725,21 +718,15 @@ pub fn project_events(args: &[String]) -> io::Result<i32> {
                 stdout.flush()
             })?
         };
-        if outcome.is_none() {
-            return Err(io::Error::other("no runs found for this project"));
-        }
-        return Ok(0);
+        return outcome.map(|()| 0).ok_or_else(no_runs);
     }
-    let Some(page) = runs::events(&run_id, limit.unwrap_or(runs::MAX_EVENTS), after)? else {
-        return Err(io::Error::other("no runs found for this project"));
-    };
-    if json {
+    let page = runs::events(&run_id, options.limit, after)?.ok_or_else(no_runs)?;
+    if options.json {
         println!("{page}");
         return Ok(0);
     }
     match page["state"].as_str() {
         Some("not-applicable") => println!("No egress log for this run."),
-        Some("unavailable") => return Err(io::Error::other("egress log is unavailable")),
         Some("available") => {
             let items = page["events"].as_array().map(Vec::as_slice).unwrap_or(&[]);
             if items.is_empty() {
@@ -850,15 +837,38 @@ pub fn disk(args: &[String]) -> io::Result<i32> {
     match args {
         [verb] if verb == "list" => {
             let attached = disk::attachments(None)?;
+            let mut disks = runtime::list_disks()?;
+            if json {
+                for found in disks {
+                    let clean = !disk::unclean(&found.name)?;
+                    let boxes: Vec<_> = attached
+                        .get(&found.name)
+                        .into_iter()
+                        .flatten()
+                        .map(|(name, readonly)| {
+                            serde_json::json!({ "box": name, "readonly": readonly })
+                        })
+                        .collect();
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "name": found.name,
+                            "size": found.size,
+                            "allocated": found.allocated,
+                            "attached": boxes,
+                            "clean": clean,
+                        })
+                    );
+                }
+                return Ok(0);
+            }
             let mut origins = BTreeMap::new();
-            if !json {
-                for project in crate::pi::state::state_dirs()? {
-                    for name in crate::pi::state::disk_names(&project.id) {
-                        origins.insert(name, project.root.clone());
-                    }
+            for project in crate::pi::state::state_dirs()? {
+                for name in crate::pi::state::disk_names(&project.id) {
+                    origins.insert(name, project.root.clone());
                 }
             }
-            let mut disks = runtime::list_disks()?;
+            disks.sort_by(|left, right| left.name.cmp(&right.name));
             let mut rows = vec![
                 [
                     "NAME",
@@ -871,65 +881,39 @@ pub fn disk(args: &[String]) -> io::Result<i32> {
                 .map(String::from)
                 .to_vec(),
             ];
-            if !json {
-                disks.sort_by(|left, right| left.name.cmp(&right.name));
-            }
             for found in disks {
                 let clean = !disk::unclean(&found.name)?;
-                if !json {
-                    let holders = attached
-                        .get(&found.name)
-                        .into_iter()
-                        .flatten()
-                        .map(|(name, readonly)| {
-                            format!(
-                                "{} ({})",
-                                terminal_text(name),
-                                if *readonly { "ro" } else { "rw" }
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let origin = origins
-                        .get(&found.name)
-                        .map(|root| terminal_text(&root.to_string_lossy()))
-                        .unwrap_or_else(|| "—".to_string());
-                    rows.push(vec![
-                        terminal_text(&found.name),
-                        human_size(found.allocated),
-                        human_size(found.size),
-                        if clean { "clean" } else { "unclean" }.to_string(),
-                        if holders.is_empty() {
-                            "—".to_string()
-                        } else {
-                            holders
-                        },
-                        origin,
-                    ]);
-                    continue;
-                }
-                let boxes: Vec<_> = attached
+                let holders = attached
                     .get(&found.name)
                     .into_iter()
                     .flatten()
-                    .map(
-                        |(name, readonly)| serde_json::json!({ "box": name, "readonly": readonly }),
-                    )
-                    .collect();
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "name": found.name,
-                        "size": found.size,
-                        "allocated": found.allocated,
-                        "attached": boxes,
-                        "clean": clean,
+                    .map(|(name, readonly)| {
+                        format!(
+                            "{} ({})",
+                            terminal_text(name),
+                            if *readonly { "ro" } else { "rw" }
+                        )
                     })
-                );
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let origin = origins
+                    .get(&found.name)
+                    .map(|root| terminal_text(&root.to_string_lossy()))
+                    .unwrap_or_else(|| "—".to_string());
+                rows.push(vec![
+                    terminal_text(&found.name),
+                    human_size(found.allocated),
+                    human_size(found.size),
+                    if clean { "clean" } else { "unclean" }.to_string(),
+                    if holders.is_empty() {
+                        "—".to_string()
+                    } else {
+                        holders
+                    },
+                    origin,
+                ]);
             }
-            if !json {
-                print_table(&rows);
-            }
+            print_table(&rows);
             Ok(0)
         }
         [verb, name] if verb == "rm" && name == "--all" => {
@@ -1108,8 +1092,24 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
                 configuration = Some(config_report(root, config, &reference, &resolved)?);
             }
             image = Some(reference);
-            if config.mount == crate::pi::config::ProjectMount::Disk {
-                findings.extend(helper_finding());
+            if config.mount == crate::pi::config::ProjectMount::Disk
+                && let Ok(exe) = crate::update::installed()
+            {
+                let finding = match crate::update::helper_on_path() {
+                    None => Some(format!(
+                        "Git remote: no git-remote-pinfold on PATH; {}",
+                        crate::update::link_remedy(&exe)
+                    )),
+                    Some(helper) if fs::canonicalize(&helper).ok().as_ref() != Some(&exe) => {
+                        Some(format!(
+                            "Git remote: {} is not this pinfold ({})",
+                            helper.to_string_lossy(),
+                            exe.to_string_lossy()
+                        ))
+                    }
+                    Some(_) => None,
+                };
+                findings.extend(finding);
             }
         }
         Err(error) => findings.push(error.to_string()),
@@ -1185,7 +1185,29 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
         println!("Image     {}", terminal_text(&image));
     }
     if let Ok((_, config)) = &project {
-        println!("Logins    {}", logins_description(config));
+        let logins: Vec<String> = config
+            .routes
+            .iter()
+            .filter_map(|(name, route)| match route {
+                Route::Login(login) => Some(format!(
+                    "{} ({})",
+                    terminal_text(name),
+                    terminal_text(&match &login.provider {
+                        Some(provider) => format!("{} {provider}", login.login),
+                        None => login.login.clone(),
+                    })
+                )),
+                _ => None,
+            })
+            .collect();
+        println!(
+            "Logins    {}",
+            if logins.is_empty() {
+                "none; agents log in inside the box".to_string()
+            } else {
+                logins.join(", ")
+            }
+        );
     }
     if !boxes.is_empty() {
         println!("Running boxes (memory limit)");
@@ -1204,23 +1226,6 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
 
 /// A disk project's Git remote needs `git-remote-pinfold` on PATH, and
 /// Git runs whichever pinfold that one resolves to.
-fn helper_finding() -> Option<String> {
-    let exe = crate::update::installed().ok()?;
-    let Some(helper) = crate::update::helper_on_path() else {
-        return Some(format!(
-            "Git remote: no git-remote-pinfold on PATH; {}",
-            crate::update::link_remedy(&exe)
-        ));
-    };
-    (fs::canonicalize(&helper).ok()? != exe).then(|| {
-        format!(
-            "Git remote: {} is not this pinfold ({})",
-            helper.to_string_lossy(),
-            exe.to_string_lossy()
-        )
-    })
-}
-
 fn profile_override(config: &Config) -> String {
     match config.project_profile.as_deref() {
         Some(saved)
@@ -1282,30 +1287,6 @@ fn print_table(rows: &[Vec<String>]) {
 }
 
 /// The login routes, whose credentials stay on the host, from configuration
-/// alone: no value, and not whether a variable is set.
-fn logins_description(config: &Config) -> String {
-    let logins: Vec<String> = config
-        .routes
-        .iter()
-        .filter_map(|(name, route)| match route {
-            Route::Login(login) => Some(format!(
-                "{} ({})",
-                terminal_text(name),
-                terminal_text(&match &login.provider {
-                    Some(provider) => format!("{} {provider}", login.login),
-                    None => login.login.clone(),
-                })
-            )),
-            _ => None,
-        })
-        .collect();
-    if logins.is_empty() {
-        "none; agents log in inside the box".to_string()
-    } else {
-        logins.join(", ")
-    }
-}
-
 pub(super) fn project_config(cwd: &Path) -> io::Result<(PathBuf, Config)> {
     let context = crate::pi::context::Context::discover(cwd)?;
     let config = Config::load(&context.root)?;
@@ -1725,8 +1706,9 @@ pub fn profile(args: &[String]) -> io::Result<i32> {
 
 /// Every profile, built in or the user's, with where it lives. Inside a configured project, `*` marks the selected one.
 fn profile_list() -> io::Result<i32> {
+    let user_dir = profile::user_dir()?;
     let mut names: BTreeSet<String> = profile::BUILT_IN.map(String::from).into();
-    for entry in dirs::entries(&profile::user_dir()?)? {
+    for entry in dirs::entries(&user_dir)? {
         if let Some(name) = entry.file_name().to_str()
             && entry.path().is_dir()
             && profile::check_name("profile", name).is_ok()
@@ -1746,7 +1728,7 @@ fn profile_list() -> io::Result<i32> {
             ""
         };
         // A user directory wins whole, as `Profile::link` decides.
-        let dir = profile::user_dir()?.join(&name);
+        let dir = user_dir.join(&name);
         let place = if dir.is_dir() {
             format!("{} (editable)", terminal_text(&dir.to_string_lossy()))
         } else {
@@ -1759,30 +1741,6 @@ fn profile_list() -> io::Result<i32> {
 }
 
 fn profile_new(args: &[String]) -> io::Result<()> {
-    let (name, from) = parse_profile_new(args)?;
-    profile::check_name("profile", &name)?;
-    let source = Profile::link(&from);
-    let profiles = profile::user_dir()?;
-    fs::create_dir_all(&profiles)?;
-    let target = profiles.join(&name);
-    fs::create_dir(&target).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!(
-                "profile {name:?} at {}: {error}",
-                terminal_text(&target.to_string_lossy())
-            ),
-        )
-    })?;
-    let result = source.and_then(|source| profile::write_profile(&source, &target));
-    if result.is_err() {
-        // Do not leave a half-written profile behind to load or block a retry.
-        let _ = fs::remove_dir_all(&target);
-    }
-    result
-}
-
-fn parse_profile_new(args: &[String]) -> io::Result<(String, String)> {
     let mut name = None;
     let mut from = None;
     let mut args = args.iter();
@@ -1806,5 +1764,25 @@ fn parse_profile_new(args: &[String]) -> io::Result<(String, String)> {
         }
     }
     let name = name.ok_or_else(|| usage("profile", "profile new needs a name"))?;
-    Ok((name, from.unwrap_or_else(|| "default".to_string())))
+    let from = from.unwrap_or_else(|| "default".to_string());
+    profile::check_name("profile", &name)?;
+    let source = Profile::link(&from);
+    let profiles = profile::user_dir()?;
+    fs::create_dir_all(&profiles)?;
+    let target = profiles.join(&name);
+    fs::create_dir(&target).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "profile {name:?} at {}: {error}",
+                terminal_text(&target.to_string_lossy())
+            ),
+        )
+    })?;
+    let result = source.and_then(|source| profile::write_profile(&source, &target));
+    if result.is_err() {
+        // Do not leave a half-written profile behind to load or block a retry.
+        let _ = fs::remove_dir_all(&target);
+    }
+    result
 }

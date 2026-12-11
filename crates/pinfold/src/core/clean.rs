@@ -165,26 +165,16 @@ pub fn remove_orphan(
     generation: Option<&str>,
     _lock: &Flock<File>,
 ) -> io::Result<bool> {
-    let mut removed = false;
-    if let Some(current) = runtime::inspect(name)? {
-        if current
-            .labels
-            .get(ownership::GENERATION_LABEL)
-            .map(String::as_str)
-            != generation
-        {
+    if let Some(record) = ownership::record(name)? {
+        if Some(record.generation.as_str()) != generation {
             return Ok(false);
         }
-        removed = true;
+        let removed = !record.retiring && record.described.is_some();
+        ownership::remove_record(name, &record.generation)?;
+        return Ok(removed);
     }
-    if let Some(record) = ownership::record(name)? {
-        if Some(record.generation.as_str()) == generation {
-            ownership::remove_record(name, &record.generation)?;
-        }
-    } else {
-        let _ = fs::remove_dir_all(dirs::box_state_dir(name)?);
-    }
-    Ok(removed)
+    let _ = fs::remove_dir_all(dirs::box_state_dir(name)?);
+    Ok(false)
 }
 
 /// Inventory is advisory. A restarted generation is never removed by it.

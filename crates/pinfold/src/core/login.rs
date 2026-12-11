@@ -393,14 +393,8 @@ pub const CODEX_CONFIG: &str = "model_provider = \"pinfold\"\n\
 
 /// Claude's system settings carry only placeholders.
 pub const CLAUDE_CONFIG_DIR: &str = "/etc/claude-code";
-
-pub fn claude_config() -> String {
-    serde_json::json!({"env": {
-        "CLAUDE_CODE_OAUTH_TOKEN": LOGIN_PLACEHOLDER,
-        "ANTHROPIC_API_KEY": "",
-    }})
-    .to_string()
-}
+pub const CLAUDE_CONFIG: &str =
+    r#"{"env":{"ANTHROPIC_API_KEY":"","CLAUDE_CODE_OAUTH_TOKEN":"pinfold-placeholder"}}"#;
 
 /// The box environment a github login route sets: a placeholder token for
 /// `gh`, and SSH remotes rewritten to HTTPS.

@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::time::Duration;
 
 use super::{human_size, println, usage};
 use crate::core::{artifacts, clean, disk, image, profile, runs, runtime};
@@ -12,7 +11,72 @@ use crate::dirs;
 use crate::formatting::terminal_text;
 
 pub fn clean(args: &[String]) -> io::Result<i32> {
-    let (dry_run, idle) = parse_clean(args)?;
+    let mut dry_run = false;
+    let mut age = None;
+    let mut all_projects = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--dry-run" => dry_run = true,
+            "--idle" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| usage("clean", "--idle needs an age like 30d"))?;
+                let invalid = || {
+                    usage(
+                        "clean",
+                        &format!(
+                            "invalid age {value:?}; an age is a whole number and a unit, s, m, h or d"
+                        ),
+                    )
+                };
+                let mut chars = value.chars();
+                let seconds = match chars.next_back() {
+                    Some('s') => 1,
+                    Some('m') => 60,
+                    Some('h') => 60 * 60,
+                    Some('d') => 24 * 60 * 60,
+                    _ => return Err(invalid()),
+                };
+                age = Some(
+                    chars
+                        .as_str()
+                        .parse::<u64>()
+                        .ok()
+                        .and_then(|number| number.checked_mul(seconds))
+                        .ok_or_else(invalid)?,
+                );
+            }
+            "--all-projects" => all_projects = true,
+            option => {
+                return Err(usage("clean", &format!("unknown clean option {option:?}")));
+            }
+        }
+    }
+    let idle = match (age, all_projects) {
+        (None, true) => return Err(usage("clean", "--all-projects needs --idle AGE")),
+        (None, false) => None,
+        (Some(age), true) => Some(Idle {
+            age,
+            scope: Scope::All,
+        }),
+        (Some(age), false) => Some(Idle {
+            age,
+            scope: match (|| -> io::Result<Option<String>> {
+                let context = crate::pi::context::Context::discover(&std::env::current_dir()?)?;
+                match crate::pi::config::project_mount(&context.root)? {
+                    Some(mount) => context.check_metadata(mount)?,
+                    // Without a configuration the mount is unknown.
+                    None if context.worktree.is_some() => return Ok(None),
+                    None => {}
+                }
+                Ok(Some(crate::pi::state::project_id(&context.root)))
+            })() {
+                Ok(Some(id)) => Scope::Project(id),
+                _ => Scope::NoProject,
+            },
+        }),
+    };
     let plan = CleanPlan::measure(idle.as_ref())?;
     let total = human_size(plan.total());
     let action = if dry_run {
@@ -66,7 +130,7 @@ pub fn clean(args: &[String]) -> io::Result<i32> {
             .collect();
         let removal = plan.remove();
         // A failed measurement leaves the removal's outcome as it was.
-        match CleanPlan::measure(idle.as_ref()) {
+        match CleanPlan::measure(None) {
             Ok(mut after) => {
                 // The same projects as before: one started meanwhile kept
                 // its state.
@@ -145,37 +209,6 @@ fn retired_name(label: &str, source: &str) -> String {
     format!("{}-{source}", label.trim_start_matches("dev.pinfold."))
 }
 
-/// Remove the images of every source gone now. A project's go under its
-/// exclusive ownership, with its state's absence checked again: a first
-/// start resolves its image before it records its state, under shared
-/// ownership.
-fn retire_images() -> io::Result<()> {
-    for (label, source, _) in retired_sources(&BTreeSet::new())? {
-        let name = terminal_text(&retired_name(label, &source));
-        let _lock = if label == clean::PROJECT_LABEL {
-            match crate::core::ownership::try_project_lock(&source)? {
-                Some(lock) if !project_state_exists(&source)? => Some(lock),
-                _ => continue,
-            }
-        } else {
-            None
-        };
-        match clean::remove_images(Some(label), &source) {
-            Ok(removed) if !removed.in_use.is_empty() => {
-                println!("pinfold clean: retired image {name}: a box uses it; kept")
-            }
-            Ok(_) => {}
-            Err(error) => {
-                let _ = writeln!(
-                    io::stderr(),
-                    "pinfold clean: retired image {name}: {error}; kept"
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
 fn disks_text(count: usize) -> String {
     format!("{count} disk{}", if count == 1 { "" } else { "s" })
 }
@@ -220,10 +253,10 @@ struct IdleProject {
     attached: Vec<(String, String)>,
 }
 
-/// `--idle`: the age, and which projects it may select.
+/// `--idle`: the age in seconds, and which projects it may select.
 #[derive(Clone)]
 pub(super) struct Idle {
-    age: Duration,
+    age: u64,
     scope: Scope,
 }
 
@@ -485,7 +518,32 @@ impl CleanPlan {
             }
         }
         drop(locks);
-        if let Err(error) = retire_images() {
+        if let Err(error) = (|| -> io::Result<()> {
+            for (label, source, _) in retired_sources(&BTreeSet::new())? {
+                let name = terminal_text(&retired_name(label, &source));
+                let _lock = if label == clean::PROJECT_LABEL {
+                    match crate::core::ownership::try_project_lock(&source)? {
+                        Some(lock) if !project_state_exists(&source)? => Some(lock),
+                        _ => continue,
+                    }
+                } else {
+                    None
+                };
+                match clean::remove_images(Some(label), &source) {
+                    Ok(removed) if !removed.in_use.is_empty() => {
+                        println!("pinfold clean: retired image {name}: a box uses it; kept")
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        let _ = writeln!(
+                            io::stderr(),
+                            "pinfold clean: retired image {name}: {error}; kept"
+                        );
+                    }
+                }
+            }
+            Ok(())
+        })() {
             let _ = writeln!(io::stderr(), "pinfold clean: retired images: {error}; kept");
         }
         if let Err(error) = clean::keep_newest_images(None) {
@@ -511,85 +569,6 @@ impl CleanPlan {
             Scope::NoProject => false,
         };
         let since_run = crate::core::now().saturating_sub(project.last_run);
-        in_scope && !live.contains(&project.id) && since_run >= idle.age.as_secs()
+        in_scope && !live.contains(&project.id) && since_run >= idle.age
     }
-}
-
-/// The project the current folder resolves to, as project commands
-/// resolve it and check its mount. A folder they would refuse, such as a
-/// linked worktree of a disk project, selects none.
-fn current_scope() -> Scope {
-    let accepted = || -> io::Result<Option<String>> {
-        let context = crate::pi::context::Context::discover(&std::env::current_dir()?)?;
-        match crate::pi::config::project_mount(&context.root)? {
-            Some(mount) => context.check_metadata(mount)?,
-            // Without a configuration the mount is unknown.
-            None if context.worktree.is_some() => return Ok(None),
-            None => {}
-        }
-        Ok(Some(crate::pi::state::project_id(&context.root)))
-    };
-    match accepted() {
-        Ok(Some(id)) => Scope::Project(id),
-        _ => Scope::NoProject,
-    }
-}
-
-fn parse_clean(args: &[String]) -> io::Result<(bool, Option<Idle>)> {
-    let mut dry_run = false;
-    let mut idle = None;
-    let mut all_projects = false;
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--dry-run" => dry_run = true,
-            "--idle" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| usage("clean", "--idle needs an age like 30d"))?;
-                idle = Some(parse_age(value)?);
-            }
-            "--all-projects" => all_projects = true,
-            option => {
-                return Err(usage("clean", &format!("unknown clean option {option:?}")));
-            }
-        }
-    }
-    let idle = match (idle, all_projects) {
-        (None, true) => return Err(usage("clean", "--all-projects needs --idle AGE")),
-        (None, false) => None,
-        (Some(age), true) => Some(Idle {
-            age,
-            scope: Scope::All,
-        }),
-        (Some(age), false) => Some(Idle {
-            age,
-            scope: current_scope(),
-        }),
-    };
-    Ok((dry_run, idle))
-}
-
-fn parse_age(value: &str) -> io::Result<Duration> {
-    let invalid = || {
-        usage(
-            "clean",
-            &format!("invalid age {value:?}; an age is a whole number and a unit, s, m, h or d"),
-        )
-    };
-    let mut chars = value.chars();
-    let seconds = match chars.next_back() {
-        Some('s') => 1,
-        Some('m') => 60,
-        Some('h') => 60 * 60,
-        Some('d') => 24 * 60 * 60,
-        _ => return Err(invalid()),
-    };
-    chars
-        .as_str()
-        .parse::<u64>()
-        .ok()
-        .and_then(|number| number.checked_mul(seconds))
-        .map(Duration::from_secs)
-        .ok_or_else(invalid)
 }

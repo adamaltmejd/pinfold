@@ -96,21 +96,19 @@ pub fn builder(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
                 cancel,
             )?;
         } else {
-            super::download::file(
+            let (total, actual) = super::download::file(
                 &BUILDER.url,
                 &snapshot,
                 super::pipe::remaining(deadline, cancel, "builder install")?,
                 limit,
                 cancel,
             )?;
-            builder_file(
-                &snapshot,
-                limit,
-                &BUILDER.archive_sha256,
-                None,
-                deadline,
-                cancel,
-            )?;
+            if total != limit {
+                return Err(io::Error::other("builder-integrity: size mismatch"));
+            }
+            if actual != BUILDER.archive_sha256 {
+                return Err(io::Error::other("builder-integrity: checksum mismatch"));
+            }
         }
         let root = staging.join("root.ext4");
         let output = fs::File::options()
@@ -128,10 +126,7 @@ pub fn builder(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
             .stdout(output)
             .stderr(std::process::Stdio::null())
             .spawn_guarded()?;
-        if !super::process::wait_child(child, Some(deadline), cancel, "builder install")?
-            .status
-            .success()
-        {
+        if !super::process::wait_child(child, deadline, cancel, "builder install")?.success() {
             return Err(io::Error::other("builder archive extraction failed"));
         }
         builder_root(&root, deadline, cancel)?;
@@ -263,8 +258,8 @@ impl Artifact {
     fn fetch(&self, asset: &Asset, staging: &Path, cancel: Option<&AtomicBool>) -> io::Result<()> {
         let url = &asset.url;
         let download = staging.join(".download");
-        super::download::file(url, &download, DOWNLOAD_TIMEOUT, DOWNLOAD_LIMIT, cancel)?;
-        let actual = super::download::sha256_file(&download)?;
+        let (_, actual) =
+            super::download::file(url, &download, DOWNLOAD_TIMEOUT, DOWNLOAD_LIMIT, cancel)?;
         if actual != asset.sha256 {
             return Err(io::Error::other(format!(
                 "{} {} {url}: checksum mismatch: expected {}, got {actual}",
@@ -294,13 +289,8 @@ impl Artifact {
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .spawn_guarded()?;
-                let status = super::process::wait_child(
-                    child,
-                    Some(deadline),
-                    cancel,
-                    "artifact extraction",
-                )?
-                .status;
+                let status =
+                    super::process::wait_child(child, deadline, cancel, "artifact extraction")?;
                 if !status.success() {
                     return Err(io::Error::other(format!("tar {url}: {status}")));
                 }

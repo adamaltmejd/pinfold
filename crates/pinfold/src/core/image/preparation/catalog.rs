@@ -82,26 +82,32 @@ struct Header {
     size: u64,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Success {}
-
-fn frame_header(stream: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
+pub(super) fn frame_header_with(
+    stream: &mut impl Read,
+    limit: impl FnOnce(u8) -> usize,
+    error: &str,
+) -> io::Result<(u8, Vec<u8>)> {
     let mut prefix = [0u8; 5];
     stream.read_exact(&mut prefix)?;
     let length = u32::from_be_bytes(prefix[1..].try_into().unwrap()) as usize;
-    if length > HEADER_MAX {
-        return Err(invalid("image-output: header limit"));
+    if length > limit(prefix[0]) {
+        return Err(invalid(error));
     }
     let mut bytes = vec![0; length];
     stream.read_exact(&mut bytes)?;
     Ok((prefix[0], bytes))
 }
 
+fn frame_header(stream: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
+    frame_header_with(stream, |_| HEADER_MAX, "image-output: header limit")
+}
+
 /// After E, `end` lets the VMM end the stream: under VZ the guest waits
 /// for the owner to stop the VM instead of exiting.
 fn success(stream: &mut impl Read, bytes: &[u8], end: &dyn Fn()) -> io::Result<()> {
-    serde_json::from_slice::<Success>(bytes).map_err(invalid_json)?;
+    if bytes != b"{}" {
+        return Err(invalid("image-output: malformed end frame"));
+    }
     end();
     let mut trailing = [0];
     if stream.read(&mut trailing)? != 0 {
@@ -113,7 +119,7 @@ fn success(stream: &mut impl Read, bytes: &[u8], end: &dyn Fn()) -> io::Result<(
 /// A handled job failure is clean only after its final empty end frame and EOF.
 pub(super) fn receive_failure_end(stream: &mut impl Read, end: &dyn Fn()) -> io::Result<()> {
     let (kind, bytes) = frame_header(stream)?;
-    if kind != b'E' || bytes.as_slice() != b"{}" {
+    if kind != b'E' {
         return Err(invalid("image-output: missing clean failure end"));
     }
     success(stream, &bytes, end)
@@ -587,26 +593,11 @@ fn key(suffix: &str) -> io::Result<String> {
     ))
 }
 
-fn catalog_lock() -> io::Result<Flock<File>> {
-    Flock::lock(
-        ownership::open_lock(&key("catalog")?)?,
-        FlockArg::LockExclusive,
-    )
-    .map_err(|(_, error)| error.into())
-}
-
-fn catalog_shared_lock() -> io::Result<Flock<File>> {
-    Flock::lock(
-        ownership::open_lock(&key("catalog")?)?,
-        FlockArg::LockShared,
-    )
-    .map_err(|(_, error)| error.into())
-}
-
-fn shared_lease(id: &str) -> io::Result<Flock<File>> {
-    digest_hex(id)?;
-    Flock::lock(ownership::open_lock(&key(id)?)?, FlockArg::LockShared)
-        .map_err(|(_, error)| error.into())
+fn lock(suffix: &str, mode: FlockArg) -> io::Result<Flock<File>> {
+    if suffix != "catalog" {
+        digest_hex(suffix)?;
+    }
+    Flock::lock(ownership::open_lock(&key(suffix)?)?, mode).map_err(|(_, error)| error.into())
 }
 
 /// Whether an image has a live reader. The catalog lock prevents new snapshots
@@ -684,31 +675,28 @@ pub fn resolve(reference: &str) -> io::Result<Option<ImageInfo>> {
         .map(|image| info(id, reference, image)))
 }
 
-fn startup_lock(key: &str, operation: FlockArg) -> io::Result<Flock<File>> {
-    let mut file = ownership::open_lock(key)?;
+fn startup_lock(suffix: &str) -> io::Result<Flock<File>> {
+    let mut file = ownership::open_lock(&key(suffix)?)?;
     loop {
         if crate::core::process::is_cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
         }
-        match Flock::lock(file, operation) {
+        match Flock::lock(file, FlockArg::LockSharedNonblock) {
             Ok(lock) => return Ok(lock),
             Err((held, nix::errno::Errno::EWOULDBLOCK)) => file = held,
             Err((_, error)) => return Err(error.into()),
         }
-        match nix::poll::poll(&mut [], 20u16) {
-            Ok(_) | Err(nix::errno::Errno::EINTR) => {}
-            Err(error) => return Err(error.into()),
-        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
 /// Resolve and protect the same generation before starting a box.
 pub fn resolve_leased(reference: &str) -> io::Result<Result<(ImageInfo, Flock<File>), String>> {
-    let _lock = startup_lock(&key("catalog")?, FlockArg::LockSharedNonblock)?;
+    let _lock = startup_lock("catalog")?;
     Ok(match resolve(reference)? {
         Some(image) => {
             digest_hex(&image.id)?;
-            let lease = startup_lock(&key(&image.id)?, FlockArg::LockSharedNonblock)?;
+            let lease = startup_lock(&image.id)?;
             Ok((image, lease))
         }
         None => Err(
@@ -888,7 +876,7 @@ pub fn publish(
     recipe: &str,
     tags: &[String],
     cancel: &AtomicBool,
-) -> io::Result<Option<String>> {
+) -> io::Result<(String, Option<String>)> {
     check_cancel(cancel)?;
     digest_hex(&verified.id)?;
     digest_hex(root_sha)?;
@@ -911,23 +899,26 @@ pub fn publish(
     };
     directory(&store()?)?;
     let _lease = {
-        let _shared = catalog_shared_lock()?;
+        let _shared = lock("catalog", FlockArg::LockShared)?;
         check_cancel(cancel)?;
-        shared_lease(&verified.id)?
+        lock(&verified.id, FlockArg::LockShared)?
     };
     let target = image_dir(&verified.id)?;
     directory(&target)?;
     let layout = target.join("oci");
-    let mut layout_verified = false;
-    if layout.exists() {
+    let verify_existing = |id: &str, image: &Image| {
         verify_stored_layout(
             &layout,
-            &verified.id,
+            id,
             &image.labels,
             &image.env,
             cancel,
             "image-store: existing OCI identity mismatch",
-        )?;
+        )
+    };
+    let mut layout_verified = false;
+    if layout.exists() {
+        verify_existing(&verified.id, &image)?;
         layout_verified = true;
     }
     let root = root_path(&verified.id, &image)?;
@@ -970,7 +961,7 @@ pub fn publish(
     };
     let committed = (|| {
         check_cancel(cancel)?;
-        let _lock = catalog_lock()?;
+        let _lock = lock("catalog", FlockArg::LockExclusive)?;
         check_cancel(cancel)?;
         let mut catalog = read_catalog()?;
         if !layout.exists() {
@@ -979,18 +970,9 @@ pub fn publish(
             File::open(&target)?.sync_all()?;
         } else {
             if !layout_verified {
-                verify_stored_layout(
-                    &layout,
-                    &verified.id,
-                    &image.labels,
-                    &image.env,
-                    cancel,
-                    "image-store: existing OCI identity mismatch",
-                )?;
+                verify_existing(&verified.id, &image)?;
             }
-            if verified.directory != layout {
-                fs::remove_dir_all(&verified.directory)?;
-            }
+            fs::remove_dir_all(&verified.directory)?;
         }
         if let Some(staging) = &staged_root {
             check_cancel(cancel)?;
@@ -1000,8 +982,9 @@ pub fn publish(
         for tag in tags {
             catalog.references.insert(tag.clone(), verified.id.clone());
         }
+        let id = verified.id.clone();
         catalog.images.insert(verified.id, image);
-        commit(&catalog, Some(cancel))
+        commit(&catalog, Some(cancel)).map(|durability| (id, durability))
     })();
     if committed.is_err()
         && let Some(staging) = &staged_root
@@ -1040,7 +1023,7 @@ pub fn base_metadata(cancel: &AtomicBool) -> io::Result<Vec<BaseMetadata>> {
     if !store()?.join("catalog.json").exists() {
         return Ok(Vec::new());
     }
-    let _lock = catalog_shared_lock()?;
+    let _lock = lock("catalog", FlockArg::LockShared)?;
     let catalog = read_catalog()?;
     let mut references: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for (reference, id) in &catalog.references {
@@ -1082,7 +1065,7 @@ pub fn lease_bases(
         return Ok(Vec::new());
     }
     let leased = {
-        let _lock = catalog_shared_lock()?;
+        let _lock = lock("catalog", FlockArg::LockShared)?;
         let catalog = read_catalog()?;
         let mut leased = Vec::with_capacity(ids.len());
         for id in ids {
@@ -1091,7 +1074,7 @@ pub fn lease_bases(
                 .images
                 .get(id)
                 .ok_or_else(|| invalid("image-base-changed: selected local base was removed"))?;
-            let guard = shared_lease(id)?;
+            let guard = lock(id, FlockArg::LockShared)?;
             let layout = image_dir(id)?.join("oci");
             leased.push((
                 id.clone(),
@@ -1137,7 +1120,7 @@ fn verify_stored_layout(
 /// Remove a reference; a last reference is retained while a box or build owns
 /// its image. Catalog replacement precedes removal of immutable bytes.
 pub fn remove(reference: &str) -> io::Result<()> {
-    let _lock = catalog_lock()?;
+    let _lock = lock("catalog", FlockArg::LockExclusive)?;
     let mut catalog = read_catalog()?;
     let Some(id) = catalog.references.get(reference).cloned() else {
         return Ok(());
@@ -1176,7 +1159,7 @@ pub fn collect_unreferenced() -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     }
-    let _lock = catalog_lock()?;
+    let _lock = lock("catalog", FlockArg::LockExclusive)?;
     let catalog = read_catalog()?;
     let mut removed = false;
     for entry in fs::read_dir(&directory)? {

@@ -10,9 +10,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 
 use crate::core::clean;
 use crate::core::disk::Seeding;
-use crate::core::plan::{
-    Disk, Env, Login, Mount, MountKind, Plan, Route, Values, guest_path, valid_name,
-};
+use crate::core::plan::{Disk, Env, Mount, MountKind, Plan, Route, Values, guest_path, valid_name};
 use crate::core::profile::{Profile, Seed};
 use crate::core::runs::{self, Terminal};
 use crate::core::runtime::{self, BoxInfo, Child, Prepared, Stopped};
@@ -451,11 +449,8 @@ impl Box {
         // Dropping a start part-way tears nothing down, so a signal ends it
         // here and `child` says what to remove.
         claim.starting();
+        let sockets = claim.sockets().clone();
         let mut progress = Starting {
-            claimed,
-            directories,
-            destinations,
-            sockets: claim.sockets().clone(),
             child: None,
             proxy: None,
             endpoint: None,
@@ -466,16 +461,90 @@ impl Box {
         };
         let starting = async {
             runs::create(&run_id)?;
-            let (observed, egress_log) = start(
-                &mut plan,
-                &values,
-                &identity.id,
-                seeding.as_ref(),
-                &state_dir,
-                codex,
-                &mut progress,
-            )
-            .await?;
+            // Render nonsecret route files only after the claim.
+            let mut resolved = plan.clone();
+            let preparation_dir = state_dir.to_path_buf();
+            let preparation_sockets = sockets.clone();
+            let cancel = progress.cancel.clone();
+            let id = identity.id.clone();
+            let worker = progress
+                .preparing
+                .insert(tokio::task::spawn_blocking(move || {
+                    prepare_logins(&mut resolved, &preparation_dir, &destinations)?;
+                    let issued = issue_trust(&mut resolved)?;
+                    let prepared = runtime::prepare(
+                        &preparation_dir,
+                        &preparation_sockets,
+                        &id,
+                        &cancel,
+                        &destinations,
+                    )?;
+                    Ok((resolved, prepared, issued))
+                }));
+            let prepared = worker.await;
+            progress.preparing.take();
+            let (resolved, prepared, issued) = prepared.map_err(|error| {
+                io::Error::other(format!("preparation worker failed: {error}"))
+            })??;
+            plan = resolved;
+
+            // The proxy comes up before the box, so it is listening when the
+            // runtime forwards to it.
+            let mut egress_log = None;
+            if let Some(egress) = &plan.egress {
+                let log = runs::egress_log(&plan.labels[ownership::GENERATION_LABEL])?;
+                let (incoming, endpoint) = proxy::handoff();
+                progress.endpoint = Some(endpoint);
+                progress.proxy = Some(proxy::start(
+                    incoming,
+                    egress,
+                    &values,
+                    codex,
+                    issued,
+                    log.clone(),
+                )?);
+                egress_log = Some(log);
+            }
+
+            // A signal that arrived during the steps above wins the select here,
+            // before the runtime is asked to create anything.
+            tokio::task::yield_now().await;
+            let (booting_plan, booting_values, endpoint, fills, seeding, directories) = (
+                plan.clone(),
+                values.clone(),
+                progress.endpoint.clone(),
+                claimed.fills,
+                seeding,
+                directories,
+            );
+            let booting = progress
+                .booting
+                .insert(tokio::task::spawn_blocking(move || {
+                    runtime::Child::up(
+                        prepared,
+                        &booting_plan,
+                        &booting_values,
+                        endpoint.as_ref(),
+                        &fills,
+                        seeding.as_ref(),
+                        &directories,
+                    )
+                }));
+            let booted = booting.await;
+            progress.booting.take();
+            let child =
+                progress.child.insert(booted.map_err(|error| {
+                    io::Error::other(format!("startup worker failed: {error}"))
+                })??);
+            tokio::select! {
+                biased;
+                _ = audit_failure(&mut progress.proxy, &mut progress.audit_done) => return Err(Stop::Failed(io::Error::other("audit-log: egress logging failed"))),
+                ready = child.ready() => ready.map_err(Stop::NotReady)?,
+            }
+            // A new disk holds its `from` once the guest is ready, so it stays
+            // even if a later step fails.
+            disk::filled(&claimed.created).map_err(Stop::Failed)?;
+            let observed = runtime::finish_start(&plan.name)?;
             // Last before ready: every ready run has a launch record, and a
             // run that fails to start leaves none.
             runs::write_launch(&run_id, launch_record(&plan, &observed, &image))?;
@@ -795,7 +864,6 @@ impl From<io::Error> for Stop {
 
 /// Startup resources retained when its future is cancelled.
 struct Starting {
-    sockets: runtime::sockets::Sockets,
     child: Option<Child>,
     proxy: Option<proxy::Server>,
     endpoint: Option<proxy::Handoff>,
@@ -805,113 +873,6 @@ struct Starting {
     preparing: Option<tokio::task::JoinHandle<Result<(Plan, Prepared, Option<ca::Issued>), Stop>>>,
     /// The runtime's start, off the owner's thread: VZ's may take 30 s.
     booting: Option<tokio::task::JoinHandle<io::Result<Child>>>,
-    /// The disks claimed for the box, which a failed start releases.
-    claimed: disk::Claimed,
-    directories: Vec<disk::Directory>,
-    /// The login configuration directories, from the spec's checked logins.
-    destinations: Vec<PathBuf>,
-}
-
-/// The start after the claim: route files, seeds, proxy, runtime, readiness.
-/// The runtime child goes into `child` as soon as it exists, so a failure, or
-/// a signal at any await, removes exactly that. Returns the box's labels as
-/// the runtime reports them, and the egress log the proxy was given (`None`
-/// without `egress`).
-#[allow(clippy::too_many_arguments)]
-async fn start(
-    plan: &mut Plan,
-    values: &Values,
-    image_id: &str,
-    seeding: Option<&Seeding>,
-    state_dir: &Path,
-    codex: Option<login::Token>,
-    progress: &mut Starting,
-) -> Result<(BoxInfo, Option<PathBuf>), Stop> {
-    // Render nonsecret route files only after the claim.
-    let mut resolved = plan.clone();
-    let preparation_dir = state_dir.to_path_buf();
-    let preparation_sockets = progress.sockets.clone();
-    let cancel = progress.cancel.clone();
-    let image_id = image_id.to_string();
-    let generated = progress.destinations.clone();
-    let worker = progress
-        .preparing
-        .insert(tokio::task::spawn_blocking(move || {
-            prepare_logins(&mut resolved, &preparation_dir, &generated)?;
-            let issued = issue_trust(&mut resolved)?;
-            let prepared = runtime::prepare(
-                &preparation_dir,
-                &preparation_sockets,
-                &image_id,
-                &cancel,
-                &generated,
-            )?;
-            Ok((resolved, prepared, issued))
-        }));
-    let prepared = worker.await;
-    progress.preparing.take();
-    let (resolved, prepared, issued) = prepared
-        .map_err(|error| io::Error::other(format!("preparation worker failed: {error}")))??;
-    *plan = resolved;
-
-    // The proxy comes up before the box, so it is listening when the
-    // runtime forwards to it.
-    let mut egress_log = None;
-    if let Some(egress) = &plan.egress {
-        let log = runs::egress_log(&plan.labels[ownership::GENERATION_LABEL])?;
-        let (incoming, endpoint) = proxy::handoff();
-        progress.endpoint = Some(endpoint);
-        progress.proxy = Some(proxy::start(
-            incoming,
-            egress,
-            values,
-            codex,
-            issued,
-            log.clone(),
-        )?);
-        egress_log = Some(log);
-    }
-
-    // A signal that arrived during the steps above wins the select here,
-    // before the runtime is asked to create anything.
-    tokio::task::yield_now().await;
-    let (booting_plan, booting_values, endpoint, fills, seeding, directories) = (
-        plan.clone(),
-        values.clone(),
-        progress.endpoint.clone(),
-        progress.claimed.fills.clone(),
-        seeding.cloned(),
-        progress.directories.clone(),
-    );
-    let booting = progress
-        .booting
-        .insert(tokio::task::spawn_blocking(move || {
-            runtime::Child::up(
-                prepared,
-                &booting_plan,
-                &booting_values,
-                endpoint.as_ref(),
-                &fills,
-                seeding.as_ref(),
-                &directories,
-            )
-        }));
-    let booted = booting.await;
-    progress.booting.take();
-    let child = progress.child.insert(
-        booted.map_err(|error| io::Error::other(format!("startup worker failed: {error}")))??,
-    );
-    tokio::select! {
-        biased;
-        _ = audit_failure(&mut progress.proxy, &mut progress.audit_done) => return Err(Stop::Failed(io::Error::other("audit-log: egress logging failed"))),
-        ready = child.ready() => ready.map_err(Stop::NotReady)?,
-    }
-    // A new disk holds its `from` once the guest is ready, so it stays
-    // even if a later step fails.
-    disk::filled(&progress.claimed.created).map_err(Stop::Failed)?;
-    progress.claimed.created.clear();
-    let actual = runtime::finish_start(&plan.name)?;
-    Ok((actual, egress_log))
 }
 
 /// The launch record's fields from the prepared plan and the started box.
@@ -1122,10 +1083,6 @@ fn disk_under<'a>(plan: &'a Plan, path: &Path) -> Option<(&'a Disk, PathBuf)> {
 
 /// Render route names and provider metadata, never resolved credentials.
 fn prepare_logins(plan: &mut Plan, state_dir: &Path, destinations: &[PathBuf]) -> io::Result<()> {
-    let logins: Vec<(String, Login)> = plan
-        .logins()
-        .map(|(route, login)| (route.to_owned(), login.clone()))
-        .collect();
     // Every host the box can reach by name: allowed, then routed.
     let (reachable, routed) = plan
         .egress
@@ -1137,11 +1094,25 @@ fn prepare_logins(plan: &mut Plan, state_dir: &Path, destinations: &[PathBuf]) -
             (reachable.join(","), !routed.is_empty())
         })
         .unwrap_or_default();
+    let has_github = plan.logins().any(|(_, login)| login.is_github());
+    let pi_providers = destinations
+        .iter()
+        .any(|destination| {
+            destination != Path::new(login::CLAUDE_CONFIG_DIR)
+                && destination != Path::new(login::CODEX_CONFIG_DIR)
+        })
+        .then(|| {
+            plan.logins()
+                .filter(|(_, login)| login.is_pi())
+                .map(|(_, login)| login.pi_provider().map_err(io::Error::other))
+                .collect::<io::Result<Vec<_>>>()
+        })
+        .transpose()?;
     plan.env
         .entry("PINFOLD_ALLOW".to_owned())
         .or_insert(Env::Exact(reachable));
     // `validate` refused a caller entry for any of these names.
-    if logins.iter().any(|(_, login)| login.is_github()) {
+    if has_github {
         for (name, value) in login::GITHUB_ENV {
             plan.env
                 .insert(name.to_owned(), Env::Exact(value.to_owned()));
@@ -1155,16 +1126,16 @@ fn prepare_logins(plan: &mut Plan, state_dir: &Path, destinations: &[PathBuf]) -
     }
     for destination in destinations {
         let (name, file, contents) = if destination == Path::new(login::CLAUDE_CONFIG_DIR) {
-            ("claude", "managed-settings.json", login::claude_config())
+            (
+                "claude",
+                "managed-settings.json",
+                login::CLAUDE_CONFIG.to_owned(),
+            )
         } else if destination == Path::new(login::CODEX_CONFIG_DIR) {
             ("codex", "config.toml", login::CODEX_CONFIG.to_owned())
         } else {
-            let providers = logins
-                .iter()
-                .filter(|(_, login)| login.is_pi())
-                .map(|(_, login)| login.pi_provider().map_err(io::Error::other))
-                .collect::<io::Result<Vec<_>>>()?;
-            ("login", "index.ts", login::pi_extension(&providers))
+            let providers = pi_providers.as_deref().unwrap_or(&[]);
+            ("login", "index.ts", login::pi_extension(providers))
         };
         let dir = state_dir.join(name);
         fs::create_dir(&dir)?;

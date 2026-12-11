@@ -107,14 +107,11 @@ pub(crate) enum Event {
     Boot(UnixStream),
     /// The VM stopped without the owner's request.
     Stopped(String),
-    /// The completion of the owner's stop.
-    StopDone(Result<(), String>),
 }
 
 /// A running VM. The boot listener stays until [`Connector::close_boot`].
 pub(crate) struct Vm {
     connector: Connector,
-    sender: Sender<Event>,
     events: Receiver<Event>,
 }
 
@@ -263,18 +260,21 @@ impl Delegate {
     }
 }
 
-/// A VZ completion handler that sends its error-or-null as `event`.
-fn completion(
-    sender: Sender<Event>,
-    event: fn(Result<(), String>) -> Event,
+/// A VZ completion handler that sends its error-or-null on `sender`.
+fn completion<T: Send + 'static>(
+    sender: Sender<T>,
+    event: impl FnOnce(Result<(), String>) -> T + Send + 'static,
 ) -> RcBlock<dyn Fn(*mut NSError)> {
+    let event = RefCell::new(Some(event));
     RcBlock::new(move |error: *mut NSError| {
         // SAFETY: VZ passes a valid error or null.
         let result = match unsafe { error.as_ref() } {
             None => Ok(()),
             Some(error) => Err(described(error)),
         };
-        let _ = sender.send(event(result));
+        if let Some(event) = event.borrow_mut().take() {
+            let _ = sender.send(event(result));
+        }
     })
 }
 
@@ -319,7 +319,6 @@ impl Vm {
         queue.exec_sync(|| built = Some(build(config, queue_ref, into, sending)));
         let vm = Self {
             connector: Connector { queue, machine },
-            sender,
             events,
         };
         built.expect("the queue ran the build")?;
@@ -382,35 +381,28 @@ impl Vm {
     /// already stopped, and VZ's error state, fail it. A stop it cannot
     /// confirm ends the process ([`unconfirmed`]).
     pub(crate) fn stop(self) -> io::Result<()> {
-        let (machine, sender) = (Arc::clone(&self.connector.machine), self.sender.clone());
+        let machine = Arc::clone(&self.connector.machine);
+        let (sender, stopped) = mpsc::channel();
         self.connector.queue.exec_async(move || {
             let guard = machine.lock().unwrap_or_else(|error| error.into_inner());
             let vm = &guard.0.as_ref().expect("the VM is built").vm;
             // SAFETY: on the VM's queue.
             unsafe {
                 if vm.state() == VZVirtualMachineState::Stopped {
-                    let _ = sender.send(Event::StopDone(Err(
-                        "the VM stopped before its stop was requested".into(),
-                    )));
+                    let _ = sender.send(Err("the VM stopped before its stop was requested".into()));
                 } else if vm.canStop() {
-                    vm.stopWithCompletionHandler(&completion(sender.clone(), Event::StopDone));
+                    vm.stopWithCompletionHandler(&completion(sender, |result| result));
                 } else {
-                    let _ = sender.send(Event::StopDone(Err(format!(
+                    let _ = sender.send(Err(format!(
                         "VZ cannot stop a VM in state {}",
                         vm.state().0
-                    ))));
+                    )));
                 }
             }
         });
-        let deadline = Instant::now() + STOP_TIMEOUT;
-        let done = loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            match self.events.recv_timeout(remaining) {
-                Ok(Event::StopDone(result)) => break result,
-                Ok(_) => {}
-                Err(_) => unconfirmed("VZ stop timed out"),
-            }
-        };
+        let done = stopped
+            .recv_timeout(STOP_TIMEOUT)
+            .unwrap_or_else(|_| unconfirmed("VZ stop timed out"));
         match (done, self.state()) {
             (Ok(()), State::Stopped) => Ok(()),
             (Err(error), State::Stopped | State::Error) => {
@@ -438,6 +430,19 @@ fn unconfirmed(what: &str) -> ! {
 }
 
 impl Connector {
+    /// Dial a guest listener through VZ and retain the connection handle for
+    /// the VM's life. The returned stream is nonblocking.
+    pub(crate) fn dial(
+        &self,
+        port: u32,
+        check: impl Fn() -> io::Result<()>,
+    ) -> io::Result<UnixStream> {
+        let (stream, held) = self.connect(port, check)?;
+        held.keep();
+        stream.set_nonblocking(true)?;
+        Ok(stream)
+    }
+
     /// Connect to the guest's listener on `port`, while `check`, the
     /// caller's deadline and cancellation, passes. The connection stays
     /// open until its [`Held`] drops.

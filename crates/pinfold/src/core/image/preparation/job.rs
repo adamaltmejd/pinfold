@@ -204,7 +204,7 @@ fn job_images(state: &Path) -> Vec<PathBuf> {
     ]
 }
 
-pub fn build(request: BuildRequest) -> io::Result<Result<(), String>> {
+pub fn build(request: BuildRequest) -> io::Result<Result<String, String>> {
     crate::core::runtime::preflight()?;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -212,7 +212,7 @@ pub fn build(request: BuildRequest) -> io::Result<Result<(), String>> {
         .block_on(transaction(request))
 }
 
-async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
+async fn transaction(request: BuildRequest) -> io::Result<Result<String, String>> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let cancel = Arc::new(AtomicBool::new(false));
@@ -235,13 +235,7 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
     claim.starting();
     let mut proxy = None;
     let result = {
-        let work = run_transaction(
-            request,
-            state.clone(),
-            cancel.clone(),
-            &mut claim,
-            &mut proxy,
-        );
+        let work = run_transaction(request, state.clone(), cancel.clone(), &mut proxy);
         tokio::pin!(work);
         tokio::select! {
             result = &mut work => result,
@@ -278,13 +272,13 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<(), String>> {
         eprintln!("pinfold: build cleanup: {error}");
     }
     match result {
-        Ok(durability_error) => {
+        Ok((id, durability_error)) => {
             if let Some(error) = durability_error {
                 eprintln!(
                     "pinfold: image-store: build committed; crash durability not confirmed: {error}"
                 );
             }
-            Ok(Ok(()))
+            Ok(Ok(id))
         }
         Err(error) => Ok(Err(error.to_string())),
     }
@@ -294,9 +288,8 @@ async fn run_transaction(
     request: BuildRequest,
     state: PathBuf,
     cancel: Arc<AtomicBool>,
-    claim: &mut Claim,
     proxy: &mut Option<(proxy::Server, proxy::Handoff)>,
-) -> io::Result<Option<String>> {
+) -> io::Result<(String, Option<String>)> {
     let preparing = {
         let state = state.clone();
         let cancel = cancel.clone();
@@ -305,8 +298,7 @@ async fn run_transaction(
             Ok::<_, io::Error>((request, prepared))
         })
     };
-    let prepared = watch_worker(preparing, &cancel, claim).await?;
-    let (request, prepared) = prepared;
+    let (request, prepared) = preparing.await.map_err(io::Error::other)??;
     check_cancel(&cancel)?;
     let (incoming, port) = proxy::handoff();
     let server = proxy::start_build(incoming)?;
@@ -320,7 +312,6 @@ async fn run_transaction(
         &request.labels,
         &state.join("oci"),
         &cancel,
-        claim,
         port,
     )
     .await?;
@@ -367,8 +358,7 @@ async fn run_transaction(
             Ok::<_, io::Error>((verified, cached))
         })
     };
-    let conversion = watch_worker(converting, &cancel, claim).await?;
-    let (verified, cached) = conversion;
+    let (verified, cached) = converting.await.map_err(io::Error::other)??;
     let converted = if let Some(cached) = cached {
         cached
     } else {
@@ -382,7 +372,6 @@ async fn run_transaction(
             &request.labels,
             &root_file,
             &cancel,
-            claim,
             port,
         )
         .await?
@@ -394,7 +383,7 @@ async fn run_transaction(
     };
     check_cancel(&cancel)?;
     let worker_cancel = cancel.clone();
-    let publishing = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         check_cancel(&worker_cancel)?;
         catalog::publish(
             verified,
@@ -405,8 +394,9 @@ async fn run_transaction(
             &request.tags,
             &worker_cancel,
         )
-    });
-    watch_publication(publishing, &cancel, claim).await
+    })
+    .await
+    .map_err(io::Error::other)?
 }
 
 fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Result<Prepared> {
@@ -781,7 +771,6 @@ async fn run_job(
     expected: &BTreeMap<String, String>,
     output_path: &Path,
     cancel: &Arc<AtomicBool>,
-    claim: &mut Claim,
     port: &proxy::Handoff,
 ) -> io::Result<Received> {
     check_cancel(cancel)?;
@@ -799,13 +788,13 @@ async fn run_job(
             if phase.egress() {
                 let file = catalog::new_file(&selected_disk)?;
                 file.set_len(SELECTED_BYTES)?;
-                Ok(Some(file))
+                Ok::<_, io::Error>(Some(file))
             } else {
                 Ok(None)
             }
         })
     };
-    let handoff = watch_worker(formatting, cancel, claim).await?;
+    let handoff = formatting.await.map_err(io::Error::other)??;
     check_cancel(cancel)?;
     let mut drives = vec![(work.to_path_buf(), true), (disk, false)];
     if handoff.is_some() {
@@ -825,7 +814,6 @@ async fn run_job(
             stream = vm.boot() => stream,
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => Err(io::Error::other("resource: builder job deadline")),
             _ = cancelled(cancel) => Err(io::ErrorKind::Interrupted.into()),
-            _ = claim.stop_requested() => { cancel.store(true, Ordering::Release); Err(io::ErrorKind::Interrupted.into()) },
         }?;
         stream.set_nonblocking(true)?;
         let end = vm.ender();
@@ -869,15 +857,17 @@ async fn run_job(
             let mut handoff = handoff;
             let mut lookup_open = phase.egress();
             loop {
-                let mut prefix = [0; 5];
-                reader.read_exact(&mut prefix)?;
-                let length = u32::from_be_bytes(prefix[1..].try_into().unwrap()) as usize;
-                let kind = prefix[0];
-                if length > if matches!(kind, b'Q' | b'L') { JSON_BYTES } else { LOG_BYTES } {
-                    return Err(io::Error::other("image-output: job reply limit"));
-                }
-                let mut payload = vec![0; length];
-                reader.read_exact(&mut payload)?;
+                let (kind, payload) = catalog::frame_header_with(
+                    &mut reader,
+                    |kind| {
+                        if matches!(kind, b'Q' | b'L') {
+                            JSON_BYTES
+                        } else {
+                            LOG_BYTES
+                        }
+                    },
+                    "image-output: job reply limit",
+                )?;
                 match kind {
                 b'Q' if lookup_open => {
                     let mut inputs = inputs.lock().map_err(|_| io::Error::other("builder inputs poisoned"))?;
@@ -930,11 +920,6 @@ async fn run_job(
                 let _ = reader.await;
                 Err(io::Error::other("resource: builder job deadline"))
             },
-            _ = claim.stop_requested() => {
-                cancel.store(true, Ordering::Release);
-                let _ = reader.await;
-                Err(io::ErrorKind::Interrupted.into())
-            },
         }
     }.await;
     // The job's own error says more than the VM's; the VM's still fails an
@@ -942,7 +927,7 @@ async fn run_job(
     let stopped = vm.stop().await;
     let received = received.and_then(|received| stopped.map(|()| received))?;
     if phase.egress() && matches!(&received, Received::Oci(_) | Received::Failed(_)) {
-        clean_cache(prepared, cancel, claim).await?;
+        clean_cache(prepared, cancel).await?;
     }
     Ok(received)
 }
@@ -954,64 +939,27 @@ fn mark_unclean(dirty: &Path) -> io::Result<()> {
     File::open(dirty.parent().expect("cache marker has a parent"))?.sync_all()
 }
 
-async fn clean_cache(
-    prepared: &Prepared,
-    cancel: &Arc<AtomicBool>,
-    claim: &mut Claim,
-) -> io::Result<()> {
+async fn clean_cache(prepared: &Prepared, cancel: &Arc<AtomicBool>) -> io::Result<()> {
     let cache_disk = prepared.cache_disk.clone();
     let dirty = prepared.dirty.clone();
     let worker_cancel = cancel.clone();
-    let cleaning = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         check_cancel(&worker_cancel)?;
         File::open(cache_disk)?.sync_all()?;
         check_cancel(&worker_cancel)?;
         fs::remove_file(&dirty)?;
         File::open(dirty.parent().expect("cache marker has a parent"))?.sync_all()
-    });
+    })
+    .await
+    .map_err(io::Error::other)??;
     // The marker goes only after the VM's stop and the cache's sync, so a
     // failure here leaves a clean cache or its marker; neither needs undoing.
-    watch_worker(cleaning, cancel, claim)
-        .await
-        .and_then(|()| check_cancel(cancel))
+    check_cancel(cancel)
 }
 
 async fn cancelled(cancel: &AtomicBool) {
     while !cancel.load(Ordering::Acquire) {
         tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-async fn watch_worker<T>(
-    mut worker: tokio::task::JoinHandle<io::Result<T>>,
-    cancel: &AtomicBool,
-    claim: &mut Claim,
-) -> io::Result<T> {
-    tokio::select! {
-        result = &mut worker => result.map_err(io::Error::other)?,
-        _ = claim.stop_requested() => {
-            cancel.store(true, Ordering::Release);
-            let _ = worker.await;
-            Err(io::ErrorKind::Interrupted.into())
-        },
-    }
-}
-
-async fn watch_publication(
-    mut worker: tokio::task::JoinHandle<io::Result<Option<String>>>,
-    cancel: &AtomicBool,
-    claim: &mut Claim,
-) -> io::Result<Option<String>> {
-    let stopped = tokio::select! {
-        result = &mut worker => return result.map_err(io::Error::other)?,
-        _ = claim.stop_requested() => io::Error::from(io::ErrorKind::Interrupted),
-    };
-    cancel.store(true, Ordering::Release);
-    // A request before the rename prevents publication. If the worker already
-    // committed, its visible generation and successful outcome must agree.
-    match worker.await.map_err(io::Error::other)? {
-        Ok(committed) => Ok(committed),
-        Err(_) => Err(stopped),
     }
 }
 

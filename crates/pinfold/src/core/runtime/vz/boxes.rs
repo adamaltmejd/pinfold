@@ -53,12 +53,10 @@ pub fn preflight() -> io::Result<()> {
         Ok(major) => missing.push(format!("macos: macOS {major} is older than 26")),
         Err(error) => missing.push(format!("macos: {error}")),
     }
-    match entitled() {
-        Ok(true) => {}
-        Ok(false) => missing.push(
+    if !entitled() {
+        missing.push(
             "entitlement: pinfold is not signed with com.apple.security.virtualization".to_string(),
-        ),
-        Err(error) => missing.push(format!("entitlement: {error}")),
+        );
     }
     match on_apfs(&crate::dirs::state_dir()?) {
         Ok(true) => {}
@@ -150,7 +148,7 @@ unsafe extern "C" {
 
 /// Whether this process's code signature grants the virtualization
 /// entitlement: its XML entitlements blob, after an 8-byte header.
-fn entitled() -> io::Result<bool> {
+fn entitled() -> bool {
     const CS_OPS_ENTITLEMENTS_BLOB: u32 = 7;
     let mut blob = vec![0u8; 64 << 10];
     // SAFETY: the buffer and its length are valid for the call.
@@ -164,12 +162,12 @@ fn entitled() -> io::Result<bool> {
     };
     if result != 0 {
         // An unsigned or ad hoc signed executable without entitlements.
-        return Ok(false);
+        return false;
     }
     let length = u32::from_be_bytes(blob[4..8].try_into().expect("four bytes")) as usize;
     let xml = String::from_utf8_lossy(&blob[8..length.clamp(8, blob.len())]);
     let compact: String = xml.split_whitespace().collect();
-    Ok(compact.contains("<key>com.apple.security.virtualization</key><true/>"))
+    compact.contains("<key>com.apple.security.virtualization</key><true/>")
 }
 
 /// Whether `path`, or its nearest existing ancestor, is on APFS.
@@ -222,25 +220,6 @@ pub fn prepare(
         generated: generated.to_vec(),
         image_env,
     })
-}
-
-impl Connector {
-    /// Dial a guest listener through VZ and retain the connection handle for
-    /// the VM's life. The returned stream is nonblocking.
-    pub(crate) fn dial(
-        &self,
-        port: u32,
-        deadline: Instant,
-        cancel: Option<&AtomicBool>,
-        operation: &str,
-    ) -> io::Result<UnixStream> {
-        let (stream, held) = self.connect(port, || {
-            pipe::remaining(deadline, cancel, operation).map(drop)
-        })?;
-        held.keep();
-        stream.set_nonblocking(true)?;
-        Ok(stream)
-    }
 }
 
 /// What the owner asks of the watcher.
@@ -366,16 +345,8 @@ impl Box {
             .send(Request::Heartbeat(stream))
             .map_err(|_| "the box's watcher ended".to_string())?;
         self.connector.close_boot();
-        // Not `dial`: each send's connection ends with it.
-        let connector = self.connector.clone();
-        let clock = vsock::Clock::start(move |deadline| {
-            let (stream, _held) = connector.connect(CONTROL_PORT, || {
-                pipe::remaining(deadline, None, "box clock").map(drop)
-            })?;
-            stream.set_nonblocking(true)?;
-            vsock::set_time(&stream, deadline)
-        })
-        .map_err(|error| format!("box clock: {error}"))?;
+        let clock = vsock::Clock::start(self.connector.clone())
+            .map_err(|error| format!("box clock: {error}"))?;
         self.clock = Some(clock);
         Ok(())
     }
@@ -451,7 +422,9 @@ impl Box {
 /// stream.
 fn memory_stream(guest: &Connector, cancel: &AtomicBool) -> io::Result<UnixStream> {
     let deadline = Instant::now() + BROKER_DEADLINE;
-    let mut stream = guest.dial(CONTROL_PORT, deadline, Some(cancel), "memory stream")?;
+    let mut stream = guest.dial(CONTROL_PORT, || {
+        pipe::remaining(deadline, Some(cancel), "memory stream").map(drop)
+    })?;
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(BROKER_DEADLINE))?;
     write_frame(&mut stream, HEARTBEAT, &[])?;

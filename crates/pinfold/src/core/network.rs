@@ -19,22 +19,24 @@ pub enum ResolveError {
     Forbidden(&'static str),
 }
 
-/// Resolve `host:port` once and return every checked address. Every address
-/// the name resolves to is checked, so a name that resolves to a forbidden
+/// Resolve `host:port` once and return every address. When `checked` is true,
+/// every resolved address is checked, so a name that resolves to a forbidden
 /// address is refused even when another address would be allowed.
-pub fn resolve(host: &str, port: u16) -> Result<Vec<SocketAddr>, ResolveError> {
+pub fn resolve(host: &str, port: u16, checked: bool) -> Result<Vec<SocketAddr>, ResolveError> {
     let addresses: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
         .map_err(|_| ResolveError::Unresolved)?
         .collect();
-    for address in &addresses {
-        // The log reason when the address must not be dialed.
-        let forbidden = match address.ip() {
-            IpAddr::V4(ip) => forbidden_v4(ip),
-            IpAddr::V6(ip) => forbidden_v6(ip),
-        };
-        if let Some(reason) = forbidden {
-            return Err(ResolveError::Forbidden(reason));
+    if checked {
+        for address in &addresses {
+            // The log reason when the address must not be dialed.
+            let forbidden = match address.ip() {
+                IpAddr::V4(ip) => forbidden_v4(ip),
+                IpAddr::V6(ip) => forbidden_v6(ip),
+            };
+            if let Some(reason) = forbidden {
+                return Err(ResolveError::Forbidden(reason));
+            }
         }
     }
     if addresses.is_empty() {

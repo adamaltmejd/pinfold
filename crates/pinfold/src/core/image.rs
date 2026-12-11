@@ -111,8 +111,8 @@ pub struct Built {
     /// The stable ref, `<repository>:latest`, now naming the same image.
     pub latest: String,
     /// The image's id in the runtime, what a box's `ready` and `list`
-    /// report as `image.id`; `None` when the runtime cannot resolve it.
-    pub id: Option<String>,
+    /// report as `image.id`.
+    pub id: String,
     /// Every label the build put on the image.
     pub labels: BTreeMap<String, String>,
 }
@@ -203,18 +203,14 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
         }
         Context::Dir { dir, containerfile } => request(dir, containerfile)?,
     };
-    if let Err(output) = result {
-        return Ok(Err(output));
-    }
+    let id = match result {
+        Ok(id) => id,
+        Err(output) => return Ok(Err(output)),
+    };
     // A failure here is reported but never fails the build that succeeded.
     if let Err(error) = clean::keep_newest_images(Some(&repository)) {
         eprintln!("pinfold: maintenance: {error}");
     }
-    // A runtime that cannot answer does not fail a build that succeeded.
-    let id = resolve_image(&reference)
-        .ok()
-        .flatten()
-        .map(|image| image.id);
     Ok(Ok(Built {
         reference,
         latest,

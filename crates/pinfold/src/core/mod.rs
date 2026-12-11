@@ -118,7 +118,7 @@ pub(crate) fn rfc3339(seconds: i64) -> String {
 
 /// Days since 1970-01-01 to a proleptic Gregorian date, after Howard
 /// Hinnant's `civil_from_days` (public domain).
-pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);

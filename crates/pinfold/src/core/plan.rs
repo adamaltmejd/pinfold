@@ -792,49 +792,48 @@ impl Login {
     /// claude's, github's or pi's routed hosts, each with its dialed target
     /// and credential header, from `values`. The target and the value rules
     /// are [`Inject::resolve`]'s.
-    pub fn resolve(&self, route: &str, values: &Values) -> Result<Vec<Served>, String> {
+    pub fn resolve(&self, values: &Values) -> Result<Vec<Served>, String> {
         let (header, prefix) = self.header()?;
         // Every caller prefixes the agent and route, so these name neither.
         let source = match self.source() {
             Some(source) => source.map_err(invalid)?,
             None => return Err("its token comes from the host's Codex login".to_string()),
         };
-        match values.get(&source) {
+        let value = match values.get(&source) {
             None => return Err(values.missing(&source)),
             // An `op` value is never empty: its read refuses one.
             Some(value) if value.is_empty() => {
                 return Err(format!("the host variable {} is empty", source.name()));
             }
-            Some(_) => {}
-        }
-        let inject = Inject {
-            to: self.origin()?.to_string(),
-            headers: BTreeMap::from([(
-                header.to_string(),
-                Header {
-                    from: source.name().to_string(),
-                    prefix: prefix.to_string(),
-                },
-            )]),
-            methods: Vec::new(),
-            paths: Vec::new(),
+            Some(value) => value.to_str().ok_or_else(|| {
+                invalid(format!(
+                    "route header {header:?}: {} is not UTF-8",
+                    source.name()
+                ))
+            })?,
         };
-        let (_, headers) = inject.resolve(route, values)?;
-        // `values` holds the token, so its one header was resolved.
-        let token = &headers[0].1;
+        if value.contains(['\r', '\n', '\0']) {
+            return Err(invalid(format!(
+                "route header {header:?}: {} holds CR, LF or NUL",
+                source.name()
+            )));
+        }
         let mut served = Vec::new();
         for serving in self.served()? {
             let headers = if !self.is_github() {
-                headers.clone()
+                vec![(header.to_string(), format!("{prefix}{value}"))]
             } else if serving.name == "github.com" {
-                let basic = base64(format!("x-access-token:{token}").as_bytes());
+                let basic = base64(format!("x-access-token:{value}").as_bytes());
                 vec![(header.to_string(), format!("Basic {basic}"))]
             } else {
-                vec![(header.to_string(), format!("Bearer {token}"))]
+                vec![(header.to_string(), format!("Bearer {value}"))]
             };
             served.push(Served {
-                // `inject.resolve` checked `to`; GitHub's own origins parse.
-                target: parse_target(&serving.to).expect("a checked login origin"),
+                target: parse_target(&serving.to).ok_or_else(|| {
+                    invalid(
+                        "a login route's `to` must be an http:// or https:// origin".to_string(),
+                    )
+                })?,
                 name: serving.name,
                 base_path: serving.base_path,
                 headers,
@@ -894,14 +893,11 @@ impl Values {
     pub fn read(plan: &Plan) -> Values {
         let mut values = Values::default();
         for (_, _, source) in plan.sources() {
-            if let Ok(Source::From(variable)) = source {
-                let key = Source::From(variable);
-                if !values.values.contains_key(&key)
-                    && let Source::From(ref variable) = key
-                    && let Some(value) = std::env::var_os(variable)
-                {
-                    values.values.insert(key, value);
-                }
+            if let Ok(key @ Source::From(_)) = source
+                && !values.values.contains_key(&key)
+                && let Some(value) = std::env::var_os(key.name())
+            {
+                values.values.insert(key, value);
             }
         }
         values
@@ -1474,7 +1470,7 @@ impl Plan {
                     None => login::token_from_helper(None).map(|codex| token = Some(codex)),
                 }
             } else {
-                login.resolve(route, values).map(|_| ())
+                login.resolve(values).map(|_| ())
             };
             resolved.map_err(|error| format!("{} login route {route:?}: {error}", login.login))?;
         }
