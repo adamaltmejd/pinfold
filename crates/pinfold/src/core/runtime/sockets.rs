@@ -20,17 +20,17 @@ use nix::sys::stat::{Mode, fstatat, mkdirat};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::{Pid, UnlinkatFlags, unlinkat};
 
-/// A generation directory's socket, and those in its `v` directory.
-const SOCKET: &str = "c.sock";
-const VSOCKETS: [&str; 1] = ["v.sock"];
-/// A generation directory's entries.
-const ENTRIES: &[&[u8]] = &[b"generation", b"c.sock", b"v"];
+/// A generation directory's sockets: control (`c.sock`) and exec vsock (`v.sock`).
+const CONTROL: &str = "c.sock";
+const VSOCK: &str = "v.sock";
+/// A generation directory's entries, and legacy `v/` accepted during recovery.
+const ENTRIES: &[&[u8]] = &[b"generation", b"c.sock", b"v.sock"];
+const RECOVERABLE_ENTRIES: &[&[u8]] = &[b"generation", b"c.sock", b"v.sock", b"v"];
 
 #[derive(Clone)]
 pub struct Sockets {
     host: Arc<File>,
     directory: Arc<File>,
-    vsock: Arc<File>,
     path: PathBuf,
     generation: String,
 }
@@ -171,36 +171,24 @@ impl Sockets {
         marker.write_all(generation.as_bytes()).map_err(failure)?;
         marker.sync_all().map_err(failure)?;
         check(&marker, false)?;
-        mkdir_at(&directory, OsStr::new("v")).map_err(failure)?;
-        let vsock = directory_at(&directory, OsStr::new("v")).map_err(failure)?;
-        check(&vsock, true)?;
         // A shortened-generation collision is never reused or replaced.
         if let Err(error) = rename_at(&host, OsStr::new(&staging), OsStr::new(&leaf)) {
             let _ = remove_directory(&host, OsStr::new(&staging), generation);
             return Err(error);
         }
-        Self::checked(host, directory, vsock, base.join(leaf), generation)
+        Self::checked(host, directory, base.join(leaf), generation)
     }
 
-    fn checked(
-        host: File,
-        directory: File,
-        vsock: File,
-        path: PathBuf,
-        generation: &str,
-    ) -> io::Result<Self> {
+    fn checked(host: File, directory: File, path: PathBuf, generation: &str) -> io::Result<Self> {
         let sockets = Self {
             host: Arc::new(host),
             directory: Arc::new(directory),
-            vsock: Arc::new(vsock),
             path,
             generation: generation.to_owned(),
         };
         sockets.validate()?;
-        check_length(&sockets.path.join(SOCKET))?;
-        for leaf in VSOCKETS {
-            check_length(&sockets.path.join("v").join(leaf))?;
-        }
+        check_length(&sockets.path.join(CONTROL))?;
+        check_length(&sockets.path.join(VSOCK))?;
         Ok(sockets)
     }
 
@@ -210,32 +198,25 @@ impl Sockets {
             open_host(false)?.ok_or_else(|| failure("missing host socket directory"))?;
         let directory = directory_at(&host, OsStr::new(&leaf)).map_err(failure)?;
         check(&directory, true)?;
-        let vsock = directory_at(&directory, OsStr::new("v")).map_err(failure)?;
-        check(&vsock, true)?;
-        Self::checked(host, directory, vsock, base.join(leaf), generation)
+        Self::checked(host, directory, base.join(leaf), generation)
     }
 
     pub fn validate(&self) -> io::Result<()> {
         check(&self.host, true)?;
         check(&self.directory, true)?;
-        check(&self.vsock, true)?;
         check_identity(&self.host, self.path.file_name().unwrap(), &self.directory)?;
-        check_identity(&self.directory, OsStr::new("v"), &self.vsock)?;
         if read_generation(&self.directory)?.as_deref() != Some(self.generation.as_bytes()) {
             return Err(failure("socket generation differs"));
         }
         check_entries(&self.directory, ENTRIES)?;
-        check_entries(&self.vsock, &VSOCKETS.map(str::as_bytes))?;
-        check_socket(&self.directory, OsStr::new(SOCKET), true, true)?;
-        for leaf in VSOCKETS {
-            check_socket(&self.vsock, OsStr::new(leaf), true, true)?;
-        }
+        check_socket(&self.directory, OsStr::new(CONTROL), true, true)?;
+        check_socket(&self.directory, OsStr::new(VSOCK), true, true)?;
         Ok(())
     }
 
     pub fn bind_control(&self) -> io::Result<std::os::unix::net::UnixListener> {
         self.validate()?;
-        bind_at(&self.directory, OsStr::new("c.sock"))
+        bind_at(&self.directory, OsStr::new(CONTROL))
     }
 
     pub fn connect_control_until(
@@ -246,14 +227,14 @@ impl Sockets {
             return Err(io::ErrorKind::TimedOut.into());
         }
         self.validate()?;
-        check_socket(&self.directory, OsStr::new("c.sock"), false, true)?;
-        connect_at(&self.directory, OsStr::new("c.sock"), deadline, None)
+        check_socket(&self.directory, OsStr::new(CONTROL), false, true)?;
+        connect_at(&self.directory, OsStr::new(CONTROL), deadline, None)
     }
 
-    /// Bind `leaf` in the `v` directory (`v.sock` for VZ).
-    pub fn bind_vsock(&self, leaf: &str) -> io::Result<std::os::unix::net::UnixListener> {
+    /// Bind the generation's exec vsock socket (`v.sock`).
+    pub fn bind_vsock(&self) -> io::Result<std::os::unix::net::UnixListener> {
         self.validate()?;
-        bind_at(&self.vsock, OsStr::new(leaf))
+        bind_at(&self.directory, OsStr::new(VSOCK))
     }
 
     pub fn connect(
@@ -262,7 +243,7 @@ impl Sockets {
         cancel: Option<&AtomicBool>,
     ) -> io::Result<std::os::unix::net::UnixStream> {
         self.validate()?;
-        connect_at(&self.vsock, OsStr::new("v.sock"), deadline, cancel)
+        connect_at(&self.directory, OsStr::new(VSOCK), deadline, cancel)
     }
 
     pub fn remove(generation: &str) -> io::Result<()> {
@@ -440,13 +421,12 @@ fn recoverable(
         Some(marker) if full_name && marker.len() < 64 => {}
         _ => return Err(failure("socket generation is unverifiable")),
     }
-    check_entries(&directory, ENTRIES)?;
-    check_socket(&directory, OsStr::new(SOCKET), true, false)?;
+    check_entries(&directory, RECOVERABLE_ENTRIES)?;
+    check_socket(&directory, OsStr::new(CONTROL), true, false)?;
+    check_socket(&directory, OsStr::new(VSOCK), true, false)?;
     if let Some(vsock) = recovery_vsock(&directory)? {
-        check_entries(&vsock, &VSOCKETS.map(str::as_bytes))?;
-        for socket in VSOCKETS {
-            check_socket(&vsock, OsStr::new(socket), true, false)?;
-        }
+        check_entries(&vsock, &[VSOCK.as_bytes()])?;
+        check_socket(&vsock, OsStr::new(VSOCK), true, false)?;
     }
     Ok(Some(directory))
 }
@@ -467,12 +447,11 @@ fn remove_directory(host: &File, leaf: &OsStr, generation: &str) -> io::Result<(
         return Ok(());
     };
     if let Some(vsock) = recovery_vsock(&directory)? {
-        for socket in VSOCKETS {
-            unlink_at(&vsock, OsStr::new(socket), UnlinkatFlags::NoRemoveDir)?;
-        }
+        unlink_at(&vsock, OsStr::new(VSOCK), UnlinkatFlags::NoRemoveDir)?;
         unlink_at(&directory, OsStr::new("v"), UnlinkatFlags::RemoveDir)?;
     }
-    unlink_at(&directory, OsStr::new(SOCKET), UnlinkatFlags::NoRemoveDir)?;
+    unlink_at(&directory, OsStr::new(VSOCK), UnlinkatFlags::NoRemoveDir)?;
+    unlink_at(&directory, OsStr::new(CONTROL), UnlinkatFlags::NoRemoveDir)?;
     unlink_at(
         &directory,
         OsStr::new("generation"),

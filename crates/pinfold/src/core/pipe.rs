@@ -110,26 +110,6 @@ pub(crate) fn write_all(
     Ok(())
 }
 
-/// Read a line of at most 64 bytes, without its newline, one byte at a
-/// time: what follows it is the next reader's.
-pub(crate) fn read_line(
-    source: &mut (impl Read + AsFd),
-    deadline: Instant,
-    cancel: Option<&AtomicBool>,
-    operation: &str,
-) -> io::Result<Vec<u8>> {
-    let mut line = Vec::new();
-    let mut byte = [0];
-    while line.len() < 64 {
-        match read(source, &mut byte, deadline, cancel, operation)? {
-            0 => break,
-            _ if byte[0] == b'\n' => break,
-            _ => line.push(byte[0]),
-        }
-    }
-    Ok(line)
-}
-
 /// A nonblocking stream whose reads and writes wait for it until
 /// `deadline`, if any, and fail on cancellation.
 pub(crate) struct Bounded<'a, T> {

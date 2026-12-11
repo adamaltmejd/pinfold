@@ -224,12 +224,7 @@ pub fn finish_start(name: &str) -> io::Result<BoxInfo> {
 pub fn exec(name: &str, context: &ExecContext<'_>, argv: &[String]) -> io::Result<ExitStatus> {
     let sockets = sockets::Sockets::open(&record(name)?.generation)?;
     let deadline = Instant::now() + vsock::EXEC_DEADLINE;
-    let connection = sockets.dial(
-        crate::init::EXEC_PORT,
-        deadline,
-        context.cancel,
-        "exec handshake",
-    )?;
+    let connection = sockets.connect(deadline, context.cancel)?;
     exec_transport::exec(&connection, context, argv).map(exit_status)
 }
 
