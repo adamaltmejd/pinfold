@@ -65,11 +65,6 @@ impl std::error::Error for OutputFailure {}
 fn output_failure() -> io::Error {
     io::Error::other(OutputFailure)
 }
-fn is_output_failure(error: &io::Error) -> bool {
-    error
-        .get_ref()
-        .is_some_and(|inner| inner.is::<OutputFailure>())
-}
 fn protocol() -> io::Error {
     io::Error::other("session-protocol")
 }
@@ -265,11 +260,11 @@ fn running_owners() -> io::Result<Vec<Locator>> {
 
 /// How `stop` names `root` to a caller: its project name, or its id when
 /// another running project shares the name.
-fn stop_target_name(root: &Path, running: &[PathBuf]) -> String {
+fn stop_target_name(root: &Path, owners: &[Locator]) -> String {
     let name = state::project_name(root);
-    if running
+    if owners
         .iter()
-        .filter(|other| state::project_name(other) == name)
+        .filter(|other| state::project_name(&other.root) == name)
         .count()
         > 1
     {
@@ -283,37 +278,33 @@ fn stop_target_name(root: &Path, running: &[PathBuf]) -> String {
 /// observation `stop` then targets, so it never stops a replacement.
 fn named_owner(target: &str) -> io::Result<Locator> {
     let owners = running_owners()?;
-    let running: Vec<PathBuf> = owners.iter().map(|o| o.root.clone()).collect();
-    let matches: Vec<&PathBuf> = running
+    let matches: Vec<&Locator> = owners
         .iter()
-        .filter(|root| state::project_name(root) == target || state::project_id(root) == target)
+        .filter(|o| state::project_name(&o.root) == target || state::project_id(&o.root) == target)
         .collect();
-    let list = |roots: &[&PathBuf]| {
-        roots
+    let list = |selected: &[&Locator]| {
+        selected
             .iter()
-            .map(|root| {
+            .map(|o| {
                 format!(
                     "{} ({})",
-                    stop_target_name(root, &running),
-                    terminal_text(&root.to_string_lossy())
+                    stop_target_name(&o.root, &owners),
+                    terminal_text(&o.root.to_string_lossy())
                 )
             })
             .collect::<Vec<_>>()
             .join(", ")
     };
     match matches[..] {
-        [root] => Ok(owners
-            .into_iter()
-            .find(|o| &o.root == root)
-            .expect("a match is a listed owner")),
-        [] if running.is_empty() => Err(io::Error::other(format!(
+        [owner] => Ok(owner.clone()),
+        [] if owners.is_empty() => Err(io::Error::other(format!(
             "no running project box is named {}; none is running",
             terminal_text(target)
         ))),
         [] => Err(io::Error::other(format!(
             "no running project box is named {}; running: {}",
             terminal_text(target),
-            list(&running.iter().collect::<Vec<_>>())
+            list(&owners.iter().collect::<Vec<_>>())
         ))),
         _ => Err(io::Error::other(format!(
             "{} names more than one running project box; stop one by its id: {}",
@@ -490,18 +481,14 @@ fn discover(root: &Path, resolve: bool) -> io::Result<(Option<Locator>, bool)> {
 }
 
 async fn connect(
-    locator: &Locator,
+    generation: &str,
     signals: &mut Signals,
     deadline: Instant,
 ) -> io::Result<UnixStream> {
-    let generation = locator.generation.clone().ok_or_else(unavailable)?;
+    let generation = generation.to_string();
     let socket = control_work(signals, Some(deadline), move || {
-        let socket = sockets::Sockets::open(&generation)?
-            .connect_control_until(deadline.into_std())
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::TimedOut => timed_out(),
-                _ => unavailable_at("connect"),
-            })?;
+        let socket =
+            sockets::Sockets::open(&generation)?.connect_control_until(deadline.into_std())?;
         wire::peer(&socket)?;
         socket.set_nonblocking(true)?;
         Ok(socket)
@@ -518,7 +505,14 @@ async fn exchange(
     deadline: Instant,
     reply_bound: Option<Duration>,
 ) -> io::Result<(UnixStream, Reply)> {
-    let mut stream = connect(locator, signals, deadline).await?;
+    let generation = locator.generation.as_deref().ok_or_else(unavailable)?;
+    let mut stream = connect(generation, signals, deadline)
+        .await
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::Interrupted => error,
+            io::ErrorKind::TimedOut => timed_out(),
+            _ => unavailable_at("connect"),
+        })?;
     wire::write::<Request>(&mut stream, request).await?;
     let reply = match reply_bound {
         None => wire::read::<Reply>(&mut stream, false).await,
@@ -529,26 +523,6 @@ async fn exchange(
     };
     let reply = reply.map_err(|_| unavailable_at("reply"))?;
     Ok((stream, reply))
-}
-async fn probe_reply(
-    root: &Path,
-    locator: &Locator,
-    signals: &mut Signals,
-    deadline: Instant,
-) -> io::Result<Reply> {
-    let (_, reply) = exchange(
-        locator,
-        Request::Probe {
-            root: root.into(),
-            generation: locator.generation.clone().ok_or_else(unavailable)?,
-            roots: Roots::resolve()?,
-        },
-        signals,
-        deadline,
-        None,
-    )
-    .await?;
-    Ok(reply)
 }
 
 /// One admission exchange with the discovered owner. `None` means that owner
@@ -611,15 +585,17 @@ pub(crate) fn project_status(root: &Path) -> io::Result<ProjectStatus> {
         None => return Ok(ProjectStatus::Stopped),
     };
     let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    let remaining = || {
+        deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|duration| !duration.is_zero())
+            .ok_or_else(timed_out)
+    };
     let result = (|| -> io::Result<Reply> {
         let generation = locator.generation.as_deref().ok_or_else(unavailable)?;
         let mut stream = sockets::Sockets::open(generation)?.connect_control_until(deadline)?;
         wire::peer(&stream)?;
-        let remaining = deadline
-            .checked_duration_since(std::time::Instant::now())
-            .filter(|duration| !duration.is_zero())
-            .ok_or_else(timed_out)?;
-        stream.set_write_timeout(Some(remaining))?;
+        stream.set_write_timeout(Some(remaining()?))?;
         wire::write_blocking(
             &mut stream,
             Request::Probe {
@@ -628,20 +604,24 @@ pub(crate) fn project_status(root: &Path) -> io::Result<ProjectStatus> {
                 roots: Roots::resolve()?,
             },
         )?;
-        let remaining = deadline
-            .checked_duration_since(std::time::Instant::now())
-            .filter(|duration| !duration.is_zero())
-            .ok_or_else(timed_out)?;
-        stream.set_read_timeout(Some(remaining))?;
+        stream.set_read_timeout(Some(remaining()?))?;
         wire::read_blocking(&mut stream)
     })();
-    let mount = match result {
-        Ok(Reply::Compatible { mount }) => mount,
+    match result {
+        Ok(Reply::Compatible { mount }) => Ok(ProjectStatus::Running {
+            profile: running_profile(&locator),
+            mount,
+        }),
         // The probe compares this caller's settings; the box still runs its own mount.
-        Ok(Reply::Error { reason, .. }) if reason == "config-changed" => locator.mount,
-        Ok(Reply::Starting {}) => return Ok(ProjectStatus::Starting),
+        Ok(Reply::Error { reason, .. }) if reason == "config-changed" => {
+            Ok(ProjectStatus::Running {
+                profile: running_profile(&locator),
+                mount: locator.mount,
+            })
+        }
+        Ok(Reply::Starting {}) => Ok(ProjectStatus::Starting),
         Ok(Reply::Draining { generation }) if Some(&generation) == locator.generation.as_ref() => {
-            return Ok(ProjectStatus::Stopping);
+            Ok(ProjectStatus::Stopping)
         }
         // The owner publishes its generation before it admits its first client.
         Err(error)
@@ -651,14 +631,10 @@ pub(crate) fn project_status(root: &Path) -> io::Result<ProjectStatus> {
             ) && ownership::lock_alive(&launch_key(root))?
                 && ownership::name_alive(&locator.name)? =>
         {
-            return Ok(ProjectStatus::Starting);
+            Ok(ProjectStatus::Starting)
         }
-        _ => return Ok(ProjectStatus::Unavailable),
-    };
-    Ok(ProjectStatus::Running {
-        profile: running_profile(&locator),
-        mount,
-    })
+        _ => Ok(ProjectStatus::Unavailable),
+    }
 }
 
 struct Lease {
@@ -796,9 +772,14 @@ async fn admit(
     loop {
         let (launch, deadline, discovered) = locked_discovery(root, signals, &mut noticed).await?;
         if let Some(locator) = discovered {
-            let mount = match probe_reply(root, &locator, signals, deadline).await {
-                Ok(Reply::Compatible { mount }) => mount,
-                Ok(Reply::Draining { generation })
+            let request = Request::Probe {
+                root: root.into(),
+                generation: locator.generation.clone().ok_or_else(unavailable)?,
+                roots: Roots::resolve()?,
+            };
+            let mount = match exchange(&locator, request, signals, deadline, None).await {
+                Ok((_, Reply::Compatible { mount })) => mount,
+                Ok((_, Reply::Draining { generation }))
                     if Some(&generation) == locator.generation.as_ref() =>
                 {
                     wait_name(&locator.name, signals, None).await?;
@@ -808,7 +789,7 @@ async fn admit(
                     wait_name(&locator.name, signals, None).await?;
                     continue;
                 }
-                Ok(other) => return Err(reply_error(other)),
+                Ok((_, other)) => return Err(reply_error(other)),
                 Err(error) => return Err(error),
             };
             let Resolved {
@@ -862,12 +843,23 @@ async fn admit(
                 other => return Err(reply_error(other)),
             }
         }
-        let resolved = resolve_spec(root, None, true, signals).await?;
+        let mut resolved = resolve_spec(root, None, true, signals).await?;
         candidate
             .as_ref()
             .map_err(|error| io::Error::new(error.kind(), error.to_string()))?
             .check_worktree(resolved.config.mount)?;
-        let resolved = read_op(resolved, signals).await?;
+        // Read the start's `op` values last, so a join or refused start never waits on 1Password.
+        if resolved.plan.reads_op() {
+            resolved = control_work(signals, None, move || {
+                resolved.values.read_op(&resolved.plan);
+                resolved
+                    .plan
+                    .check_variables(&resolved.values)
+                    .map_err(io::Error::other)?;
+                Ok(resolved)
+            })
+            .await?;
+        }
         let mount = resolved.config.mount;
         let (mut stream, mut diagnostics) = spawn_owner(
             &resolved.snapshot,
@@ -977,23 +969,6 @@ async fn resolve_spec(
         forward_diagnostics(&warning, signals).await?;
     }
     Ok(resolved)
-}
-
-/// Read the start's `op` values, the last check before its owner is
-/// spawned, so a join or a refused start never waits on 1Password.
-async fn read_op(mut resolved: Resolved, signals: &mut Signals) -> io::Result<Resolved> {
-    if !resolved.plan.reads_op() {
-        return Ok(resolved);
-    }
-    control_work(signals, None, move || {
-        resolved.values.read_op(&resolved.plan);
-        resolved
-            .plan
-            .check_variables(&resolved.values)
-            .map_err(io::Error::other)?;
-        Ok(resolved)
-    })
-    .await
 }
 
 struct Diagnostics {
@@ -1259,18 +1234,9 @@ fn client(args: Option<&[String]>) -> io::Result<i32> {
                 checked
             };
         }
-        let mut lease = match admitted {
-            Ok(Some(lease)) => lease,
-            Ok(None) => { clean::maintain(); return Ok(0); },
-            Err(_error) if signals.last().is_some() => return Ok(128 + signals.last().expect("received signal") as i32),
-            Err(error) => {
-                if !is_output_failure(&error) {
-                    let report = format!("{label}: {error}");
-                    let _ = forward_diagnostics(&report, &mut signals).await;
-                    if let Some(signal) = signals.last() { return Ok(128 + signal as i32); }
-                }
-                return Ok(125);
-            },
+        let Some(mut lease) = admitted? else {
+            clean::maintain();
+            return Ok(0);
         };
         crate::update::notice();
         if lease.mount == ProjectMount::Share && std::env::var_os("GIT_OPTIONAL_LOCKS").is_none_or(|value| value != "0") {
@@ -1318,7 +1284,13 @@ fn client(args: Option<&[String]>) -> io::Result<i32> {
         match result {
             Ok(code) => Ok(code),
             Err(error) => {
-                let _ = forward_diagnostics(&format!("{label}: {error}"), &mut signals).await;
+                if signals.last().is_none()
+                    && !error
+                        .get_ref()
+                        .is_some_and(|inner| inner.is::<OutputFailure>())
+                {
+                    let _ = forward_diagnostics(&format!("{label}: {error}"), &mut signals).await;
+                }
                 Ok(signals.last().map_or(125, |signal| 128 + signal as i32))
             }
         }
@@ -1367,7 +1339,7 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
                 let owner = named_owner(named)?;
                 (owner.root.clone(), Some(owner))
             } else {
-                (here()?, None)
+                (current_project_root()?, None)
             };
             let _maintenance = maintenance(&root, &mut signals).await?;
             let stopped = async {
@@ -1459,7 +1431,15 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
 
 /// The canonical project root the current directory targets.
 pub(crate) fn current_project_root() -> io::Result<PathBuf> {
-    here()
+    let cwd = state::canonical(&std::env::current_dir()?)?;
+    if read_locator(&cwd)?.is_some() {
+        return Ok(cwd);
+    }
+    match Context::discover(&cwd) {
+        Ok(context) => Ok(context.root),
+        Err(_) if state::recorded(&cwd)? => Ok(cwd),
+        Err(error) => Err(error),
+    }
 }
 
 /// The project's live box name and published run id (`generation`), if an owner
@@ -1474,39 +1454,24 @@ pub(crate) fn live_box(root: &Path) -> io::Result<Option<(String, Option<String>
     Ok(Some((locator.name, locator.generation)))
 }
 
-/// The canonical project root `stop` without a name targets.
-fn here() -> io::Result<PathBuf> {
-    let cwd = state::canonical(&std::env::current_dir()?)?;
-    if read_locator(&cwd)?.is_some() {
-        return Ok(cwd);
-    }
-    match Context::discover(&cwd) {
-        Ok(context) => Ok(context.root),
-        Err(_) if state::recorded(&cwd)? => Ok(cwd),
-        Err(error) => Err(error),
-    }
-}
-
 /// `stop`'s report when `root` has no box: the other running project
 /// boxes and how to stop one.
 fn elsewhere(root: &Path) -> Vec<String> {
     let mut lines = vec!["pinfold stop: no box running here".to_string()];
     // The listing is advice; a failure to read it leaves the report as it is.
-    let running: Vec<PathBuf> = running_owners()
-        .map(|owners| owners.into_iter().map(|o| o.root).collect())
-        .unwrap_or_default();
-    let others: Vec<&PathBuf> = running.iter().filter(|other| *other != root).collect();
+    let owners = running_owners().unwrap_or_default();
+    let others: Vec<&Locator> = owners.iter().filter(|other| other.root != root).collect();
     if others.is_empty() {
         return lines;
     }
     let names: Vec<String> = others
         .iter()
-        .map(|other| stop_target_name(other, &running))
+        .map(|other| stop_target_name(&other.root, &owners))
         .collect();
     let width = names.iter().map(String::len).max().unwrap_or(0);
     lines.push("Running project boxes:".to_string());
     for (name, other) in names.iter().zip(&others) {
-        lines.push(format!("  {name:width$}  {}", other.to_string_lossy()));
+        lines.push(format!("  {name:width$}  {}", other.root.to_string_lossy()));
     }
     lines.push("Stop one with `pinfold stop NAME`.".to_string());
     lines
@@ -1537,18 +1502,8 @@ async fn stop_target(
             }
             Some(_) => return Ok(false),
         }
-        let generation = observed.generation.clone();
-        let connected = control_work(signals, Some(deadline), move || {
-            let socket =
-                sockets::Sockets::open(&generation)?.connect_control_until(deadline.into_std())?;
-            wire::peer(&socket)?;
-            socket.set_nonblocking(true)?;
-            Ok(socket)
-        })
-        .await;
-        match connected {
-            Ok(socket) => {
-                let mut stream = UnixStream::from_std(socket)?;
+        match connect(&observed.generation, signals, deadline).await {
+            Ok(mut stream) => {
                 let send = tokio::select! {
                     biased;
                     _ = signals.recv() => return Err(io::ErrorKind::Interrupted.into()),

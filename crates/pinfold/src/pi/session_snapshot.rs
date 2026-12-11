@@ -344,14 +344,9 @@ impl Snapshot {
         if start {
             launch::check_folder_guests(&config, root)?;
         }
-        let mut plan = launch::build_plan(&config, &id, root, &image)?;
+        let plan = launch::build_plan(&config, &id, root, &image)?;
         // The folders are the plan's last mounts, held as written.
         let project_mounts = plan.mounts.len() - config.folders.len();
-        for mount in &mut plan.mounts[..project_mounts] {
-            if mount.kind == MountKind::Share {
-                mount.host = dirs::resolve_host_path(&mount.host)?;
-            }
-        }
         // The owner compares snapshots before anything checks its table: a
         // source edited since its client resolved is `config-changed`, and an
         // equal snapshot names only sources its client checked.

@@ -50,20 +50,17 @@ impl Context {
                     });
                 }
                 Some(nix::libc::S_IFREG) => {
-                    let mut root = None;
                     for parent in ancestor.ancestors().skip(1) {
                         let directory = open_directory(parent, Path::new(""))?;
                         if marker(&directory, ".git")? == Some(nix::libc::S_IFDIR) {
-                            root = Some(parent);
-                            break;
+                            return Ok(Self {
+                                root: parent.to_path_buf(),
+                                repository: true,
+                                worktree: Some(ancestor.to_path_buf()),
+                            });
                         }
                     }
-                    let root = root.ok_or_else(worktree_error)?;
-                    return Ok(Self {
-                        root: root.to_path_buf(),
-                        repository: true,
-                        worktree: Some(ancestor.to_path_buf()),
-                    });
+                    return Err(worktree_error());
                 }
                 Some(_) => return Err(worktree_error()),
                 None => {}

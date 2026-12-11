@@ -113,119 +113,105 @@ pub(crate) fn run(root: &Path, config: &Config, image: &str, forced: bool) -> io
         .build()?;
     runtime.block_on(async {
         let mut signals = Signals::new()?;
-        let result = step(
-            root,
-            config,
-            image,
-            forced,
-            &hash,
-            steps.as_deref(),
-            &mut signals,
-        )
+        let result = async {
+            // Held through the record's publication: `clean --idle` cannot remove
+            // the state before the box claims its disk, and no start joins.
+            let Some(_ownership) = session::home_ownership(root, &mut signals).await? else {
+                let line = "home-skipped: the project box is running; run `pinfold stop`, then `pinfold build` again";
+                if forced {
+                    return Err(io::Error::other(line));
+                }
+                eprintln!("pinfold build: {line}");
+                return Ok(0);
+            };
+            let id = &state::project_id(root);
+            // A build that waited on another's step does not rerun its scripts.
+            if !forced && state::home_recorded(id, &hash)? {
+                return Ok(0);
+            }
+            let failed = |detail: String| io::Error::other(format!("home-failed: {detail}"));
+            let steps = steps
+                .as_deref()
+                .map_err(|name| failed(format!("{name}: path-not-utf8")))?;
+            state::record_run(root)?;
+            state::remove_home_record(id)?;
+            let plan = launch::home_plan(config, id, image)?;
+            eprintln!("pinfold: running home.sh in a box");
+            let mut box_ = match Box::up(&plan, &mut signals).await {
+                Ok(box_) => box_,
+                Err(UpError::Signal) => return Err(io::ErrorKind::Interrupted.into()),
+                Err(UpError::Control) => {
+                    return Err(failed("the box was stopped before ready".into()));
+                }
+                Err(error) => {
+                    return Err(failed(format!(
+                        "the box did not start: {}",
+                        io::Error::from(error)
+                    )));
+                }
+            };
+            let mut failure = None;
+            let mut terminal = Some(Shutdown::Signal.terminal());
+            for step in steps {
+                match run_step(&mut box_, &plan.name, step, &mut signals).await {
+                    Ran::Exited(Ok(status)) if status.success() => {}
+                    Ran::Exited(Ok(status)) => {
+                        failure = Some(format!(
+                            "{} exited with status {}",
+                            step.name,
+                            crate::cli::exit_code(status)
+                        ));
+                    }
+                    Ran::Exited(Err(error)) => {
+                        failure = Some(format!("{}: {error}", step.name));
+                    }
+                    Ran::Ended(Ok(ended)) => {
+                        failure = Some(format!(
+                            "the box ended during {}: {}",
+                            step.name,
+                            ended.as_str()
+                        ));
+                        terminal = Some(ended.terminal());
+                    }
+                    Ran::Ended(Err(error)) => {
+                        failure = Some(format!("the box ended during {}: {error}", step.name));
+                        terminal = None;
+                    }
+                    Ran::Signal => failure = Some(String::new()),
+                }
+                if failure.is_some() {
+                    break;
+                }
+            }
+            let down = box_.down(terminal).await;
+            if signals.last().is_some() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if let Some(failure) = failure {
+                if let Err(error) = down {
+                    eprintln!("pinfold build: {}", terminal_text(&error.to_string()));
+                }
+                return Err(failed(failure));
+            }
+            down.map_err(|error| failed(format!("the box did not stop: {error}")))?;
+            // Only a requested stop that synced and unmounted the home disk clears
+            // its mark (Disks), and an audit failure overrides the stop.
+            let [home, _] = state::disk_names(id);
+            if box_.audit_failed() {
+                return Err(failed("the box ended: audit-log".to_string()));
+            }
+            if disk::unclean(&home)? {
+                return Err(failed("the box did not stop cleanly".to_string()));
+            }
+            state::record_home(id, &hash)?;
+            Ok(0)
+        }
         .await;
         match signals.last() {
             Some(signal) => Ok(128 + signal as i32),
             None => result,
         }
     })
-}
-
-async fn step(
-    root: &Path,
-    config: &Config,
-    image: &str,
-    forced: bool,
-    hash: &str,
-    steps: Result<&[Step], &String>,
-    signals: &mut Signals,
-) -> io::Result<i32> {
-    // Held through the record's publication: `clean --idle` cannot remove
-    // the state before the box claims its disk, and no start joins.
-    let Some(_ownership) = session::home_ownership(root, signals).await? else {
-        let line = "home-skipped: the project box is running; run `pinfold stop`, then `pinfold build` again";
-        if forced {
-            return Err(io::Error::other(line));
-        }
-        eprintln!("pinfold build: {line}");
-        return Ok(0);
-    };
-    let id = &state::project_id(root);
-    // A build that waited on another's step does not rerun its scripts.
-    if !forced && state::home_recorded(id, hash)? {
-        return Ok(0);
-    }
-    let failed = |detail: String| io::Error::other(format!("home-failed: {detail}"));
-    let steps = steps.map_err(|name| failed(format!("{name}: path-not-utf8")))?;
-    state::record_run(root)?;
-    state::remove_home_record(id)?;
-    let plan = launch::home_plan(config, id, image)?;
-    eprintln!("pinfold: running home.sh in a box");
-    let mut box_ = match Box::up(&plan, signals).await {
-        Ok(box_) => box_,
-        Err(UpError::Signal) => return Err(io::ErrorKind::Interrupted.into()),
-        Err(UpError::Control) => return Err(failed("the box was stopped before ready".into())),
-        Err(error) => {
-            return Err(failed(format!(
-                "the box did not start: {}",
-                io::Error::from(error)
-            )));
-        }
-    };
-    let mut failure = None;
-    let mut terminal = Some(Shutdown::Signal.terminal());
-    for step in steps {
-        match run_step(&mut box_, &plan.name, step, signals).await {
-            Ran::Exited(Ok(status)) if status.success() => {}
-            Ran::Exited(Ok(status)) => {
-                failure = Some(format!(
-                    "{} exited with status {}",
-                    step.name,
-                    crate::cli::exit_code(status)
-                ));
-            }
-            Ran::Exited(Err(error)) => {
-                failure = Some(format!("{}: {error}", step.name));
-            }
-            Ran::Ended(Ok(ended)) => {
-                failure = Some(format!(
-                    "the box ended during {}: {}",
-                    step.name,
-                    ended.as_str()
-                ));
-                terminal = Some(ended.terminal());
-            }
-            Ran::Ended(Err(error)) => {
-                failure = Some(format!("the box ended during {}: {error}", step.name));
-                terminal = None;
-            }
-            Ran::Signal => failure = Some(String::new()),
-        }
-        if failure.is_some() {
-            break;
-        }
-    }
-    let down = box_.down(terminal).await;
-    if signals.last().is_some() {
-        return Err(io::ErrorKind::Interrupted.into());
-    }
-    if let Some(failure) = failure {
-        if let Err(error) = down {
-            eprintln!("pinfold build: {}", terminal_text(&error.to_string()));
-        }
-        return Err(failed(failure));
-    }
-    down.map_err(|error| failed(format!("the box did not stop: {error}")))?;
-    // Only a requested stop that synced and unmounted the home disk clears
-    // its mark (Disks), and an audit failure overrides the stop.
-    let [home, _] = state::disk_names(id);
-    if box_.audit_failed() {
-        return Err(failed("the box ended: audit-log".to_string()));
-    }
-    if disk::unclean(&home)? {
-        return Err(failed("the box did not stop cleanly".to_string()));
-    }
-    state::record_home(id, hash)?;
-    Ok(0)
 }
 
 enum Ran {
