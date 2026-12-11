@@ -90,11 +90,15 @@ fn credential_fields(request: &Request) -> Vec<String> {
         .collect()
 }
 
+/// Whether the request carries `header: value` and no other credential field.
+fn only_credential(request: &Request, header: &str, value: &str) -> bool {
+    credential_fields(request) == [header] && request.header(header) == [value]
+}
+
 /// Whether the request carries `Authorization: Bearer <login>` and no
 /// other credential field.
 fn only_bearer(request: &Request, login: &str) -> bool {
-    credential_fields(request) == ["authorization"]
-        && request.header("authorization") == [format!("Bearer {login}")]
+    only_credential(request, "authorization", &format!("Bearer {login}"))
 }
 
 /// Every needle starts with this or with [`basic_start`], plain or hex, so
@@ -275,9 +279,14 @@ fn credentials_stay_on_the_host() {
     // One origin for GitHub's three hosts, served as GitHub Enterprise
     // Server, naming absolute URLs on GitHub's own hosts.
     let github = Fixture::new(Answer::Github);
-    let (claude_reply, pi_reply) = (format!("claude-{}", random()), format!("pi-{}", random()));
+    let (claude_reply, pi_reply, google_reply) = (
+        format!("claude-{}", random()),
+        format!("pi-{}", random()),
+        format!("google-{}", random()),
+    );
     // A model fixture answers only a POST whose body holds its prompt.
-    let (claude_prompt, pi_prompt) = (
+    let (claude_prompt, pi_prompt, google_prompt) = (
+        format!("pfprompt{}", random()),
         format!("pfprompt{}", random()),
         format!("pfprompt{}", random()),
     );
@@ -289,6 +298,10 @@ fn credentials_stay_on_the_host() {
         pi_reply.as_str().into(),
         pi_prompt.as_str().into(),
     ));
+    let google = Fixture::new(Answer::Model(
+        google_reply.as_str().into(),
+        google_prompt.as_str().into(),
+    ));
 
     // Every value starts with PREFIX, which the host sweep looks for; every
     // route credential with `pfsecretroute`, so the box can be searched for
@@ -297,6 +310,7 @@ fn credentials_stay_on_the_host() {
     let injected = format!("pfsecretrouteinject{}", random());
     let claude_login = format!("pfsecretrouteclaude{}", random());
     let pi_login = format!("pfsecretroutepi{}", random());
+    let google_login = format!("pfsecretroutegoogle{}", random());
     let from = format!("pfsecretfrom{}", random());
     let penv = format!("pfsecretpenv{}", random());
     let op_env = format!("pfsecretop{}", random());
@@ -306,12 +320,13 @@ fn credentials_stay_on_the_host() {
         (injected.as_str(), "injected"),
         (claude_login.as_str(), "claude login"),
         (pi_login.as_str(), "pi login"),
+        (google_login.as_str(), "google login"),
         (basic.as_str(), "github basic"),
         (from.as_str(), "from"),
         (penv.as_str(), "PINFOLD_ENV_"),
         (op_env.as_str(), "op"),
     ];
-    let routes = &secrets[..4];
+    let routes = &secrets[..5];
     // The Claude and GitHub login routes read one
     // 1Password reference, an env entry another, from a stand-in `op`
     // first on PATH. It refuses any other reference, printing a decoy.
@@ -349,11 +364,13 @@ fn credentials_stay_on_the_host() {
                  \"inject.internal\" = {{ to = \"http://{}\", headers = {{ \"X-E2E-Key\" = {{ from = \"E2E_INJECTED\", prefix = \"Key \" }} }}, methods = [\"GET\"], paths = [\"/v1\"] }}\n\
                  \"claude.login\" = {{ login = \"claude\", from = \"{claude_op}\", to = \"http://{}\", methods = [\"POST\"], paths = [\"/v1\"] }}\n\
                  \"github.login\" = {{ login = \"github\", from = \"{claude_reference}\", to = \"http://{}\" }}\n\
-                 \"openrouter.login\" = {{ login = \"pi\", provider = \"openrouter\", from = \"E2E_PI_LOGIN\", to = \"http://{}\" }}\n",
+                 \"openrouter.login\" = {{ login = \"pi\", provider = \"openrouter\", from = \"E2E_PI_LOGIN\", to = \"http://{}\" }}\n\
+                 \"google.login\" = {{ login = \"pi\", provider = \"google\", from = \"E2E_GOOGLE_LOGIN\", to = \"http://{}\" }}\n",
                 inject.route(),
                 claude.route(),
                 github.route(),
                 pi.route(),
+                google.route(),
             ),
         )
         .unwrap();
@@ -364,6 +381,7 @@ fn credentials_stay_on_the_host() {
             .env("E2E_FROM_SOURCE", &from)
             .env("E2E_INJECTED", &injected)
             .env("E2E_PI_LOGIN", &pi_login)
+            .env("E2E_GOOGLE_LOGIN", &google_login)
             .env("PINFOLD_ENV_E2E_PENV", &penv);
         first_on_path(&mut command, &op);
         command
@@ -704,16 +722,72 @@ fn credentials_stay_on_the_host() {
         credential_fields(&requests[0])
     );
 
+    // Through the Google Pi login route too, forged headers (including
+    // X-Goog-Api-Key) and `?key=` queries are refused/stripped, while `?alt=sse`
+    // succeeds with only the host's `x-goog-api-key`.
+    let google_url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent";
+    let google_before = decisions().len();
+    let google_upstream = google.requests().len();
+    assert_eq!(
+        ask(&curl(&format!(
+            "-d '{google_prompt}' '{google_url}?key=pfbox'"
+        ))),
+        ["403"]
+    );
+    let google_lines = decisions()[google_before..].to_vec();
+    assert_eq!(google_lines.len(), 1, "{google_lines:?}");
+    assert_eq!(
+        (
+            &google_lines[0]["host"],
+            &google_lines[0]["decision"],
+            &google_lines[0]["reason"]
+        ),
+        (
+            &serde_json::json!("generativelanguage.googleapis.com"),
+            &serde_json::json!("refused"),
+            &serde_json::json!("login credential query")
+        ),
+        "{}",
+        google_lines[0]
+    );
+    assert_eq!(
+        google.requests().len(),
+        google_upstream,
+        "the refused Google query reached the fixture"
+    );
+    assert_eq!(
+        ask(&curl(&format!(
+            "-d '{google_prompt}' \
+             -H 'X-Goog-Api-Key: pfbox-ga' -H 'Authorization: Bearer pfbox-gb' \
+             -H 'X-E2E-Nominated: pfbox-gn' -H 'Connection: x-e2e-nominated' \
+             '{google_url}?alt=sse'"
+        ))),
+        ["200"]
+    );
+    let requests = google.requests();
+    assert_eq!(requests.len(), 1, "requests at the Google fixture");
+    assert!(
+        only_credential(&requests[0], "x-goog-api-key", &google_login),
+        "credential fields at the Google fixture: {:?}",
+        credential_fields(&requests[0])
+    );
+    assert_eq!(
+        requests[0].header("x-e2e-nominated"),
+        Vec::<&str>::new(),
+        "the nominated field on Google route"
+    );
+
     // Control: Claude and Pi each complete one exchange with their fixture
     // through the generated configuration, which sends the host credential
     // only.
-    for (agent, fixture, prompt, reply, login, path) in [
+    for (agent, fixture, prompt, reply, header, expected_value, path) in [
         (
             "claude -p",
             &claude,
             &claude_prompt,
             &claude_reply,
-            &claude_login,
+            "authorization",
+            format!("Bearer {claude_login}"),
             "/v1/messages",
         ),
         (
@@ -721,8 +795,18 @@ fn credentials_stay_on_the_host() {
             &pi,
             &pi_prompt,
             &pi_reply,
-            &pi_login,
+            "authorization",
+            format!("Bearer {pi_login}"),
             "/api/v1/chat/completions",
+        ),
+        (
+            "pi -p --provider google --model gemini-2.5-flash --no-session --no-tools",
+            &google,
+            &google_prompt,
+            &google_reply,
+            "x-goog-api-key",
+            google_login.clone(),
+            "/v1beta/models/gemini-2.5-flash:streamGenerateContent",
         ),
     ] {
         let seen = fixture.requests().len();
@@ -742,7 +826,7 @@ fn credentials_stay_on_the_host() {
         assert!(paths.contains(&path), "{agent}: {paths:?}");
         for (request, path) in requests.iter().zip(&paths) {
             assert!(
-                only_bearer(request, login),
+                only_credential(request, header, &expected_value),
                 "{agent} at {path}: credential fields {:?}",
                 credential_fields(request)
             );

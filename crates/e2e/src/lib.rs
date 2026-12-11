@@ -1351,6 +1351,21 @@ fn model_reply(target: &str, reply: &str) -> String {
             format!("event: {event}\ndata: {data}\n\n")
         })
         .collect()
+    } else if path.ends_with(":streamGenerateContent") {
+        format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "candidates": [{
+                    "content": { "role": "model", "parts": [{ "text": reply }] },
+                    "finishReason": "STOP",
+                }],
+                "usageMetadata": {
+                    "promptTokenCount": 1,
+                    "candidatesTokenCount": 1,
+                    "totalTokenCount": 2,
+                },
+            })
+        )
     } else {
         String::new()
     }

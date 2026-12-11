@@ -106,7 +106,7 @@ removes unattached disks in the current state root.
 | Box code can read it | Yes | Not directly; it can use it, and an upstream that echoes it returns it |
 | Scope | That project; persists across `stop` | Every project selecting the profile |
 
-Put a login route in the selected profile's `pinfold.toml`. Pi on the host's Codex
+Put a login route in the selected profile's `pinfold.toml` (for API-key providers such as Pi's `google`, `openai`, `anthropic`, and `openrouter`, or subscription logins). Pi on the host's Codex
 subscription (sign in with Codex on the host first):
 
 ```toml
