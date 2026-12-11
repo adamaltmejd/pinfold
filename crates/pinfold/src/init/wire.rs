@@ -242,6 +242,23 @@ impl FormatRequest {
     }
 }
 
+/// Encode a `RESIZE` frame payload on the host.
+#[cfg(target_os = "macos")]
+pub(crate) fn encode_resize(device: &str) -> Vec<u8> {
+    let mut payload = Vec::new();
+    put(&mut payload, device.as_bytes());
+    payload
+}
+
+/// Decode a `RESIZE` frame payload on the guest, returning `/dev/<name>`.
+#[cfg(target_os = "linux")]
+pub(crate) fn decode_resize(payload: &[u8]) -> io::Result<String> {
+    let mut fields = Fields(payload);
+    let device = device(fields.bytes()?)?;
+    fields.end()?;
+    Ok(device)
+}
+
 #[cfg(target_os = "linux")]
 fn device(name: &[u8]) -> io::Result<String> {
     let name = String::from_utf8(name.to_vec())

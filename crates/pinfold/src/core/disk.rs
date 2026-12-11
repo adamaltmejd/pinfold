@@ -478,3 +478,68 @@ pub fn remove(name: &str) -> io::Result<Removal> {
     unmark(name, UNFILLED)?;
     Ok(Removal::Removed { existed })
 }
+
+/// What `disk resize` did.
+pub enum Resize {
+    Resized { old_size: u64, new_size: u64 },
+    Missing,
+    InUse(String),
+    Unclean,
+    Smaller { current: u64, target: u64 },
+}
+
+/// Grow an unattached, clean disk to `target_bytes` offline.
+pub fn resize(name: &str, target_bytes: u64) -> io::Result<Resize> {
+    let _lock = ownership::disk_lock(name)?;
+    if let Some((holder, _)) = complete_attachments(None)?
+        .remove(name)
+        .and_then(|boxes| boxes.into_iter().next())
+    {
+        return Ok(Resize::InUse(holder));
+    }
+    let path = runtime::disk_path(name)?;
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(&path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Resize::Missing),
+        Err(error) => return Err(error),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || unfilled(name)? {
+        return Ok(Resize::Missing);
+    }
+    if unclean(name)? {
+        return Ok(Resize::Unclean);
+    }
+    let old_size = metadata.len();
+    if target_bytes < old_size {
+        return Ok(Resize::Smaller {
+            current: old_size,
+            target: target_bytes,
+        });
+    }
+    if target_bytes == old_size {
+        return Ok(Resize::Resized {
+            old_size,
+            new_size: old_size,
+        });
+    }
+    // Marked unclean before any on-disk mutation; a failed or interrupted
+    // resize leaves the larger backing file marked unclean rather than
+    // truncating a partially grown filesystem.
+    mark(name, UNCLEAN)?;
+    file.set_len(target_bytes)?;
+    file.sync_all()?;
+    drop(file);
+    runtime::resize_disk(name)?;
+    File::open(&path)?.sync_all()?;
+    unmark(name, UNCLEAN)?;
+    Ok(Resize::Resized {
+        old_size,
+        new_size: target_bytes,
+    })
+}

@@ -1,5 +1,6 @@
 //! `pinfold init format`: PID 1 of the macOS formatter VM.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufReader, Read};
 use std::os::fd::OwnedFd;
@@ -11,48 +12,50 @@ use nix::mount::MsFlags;
 
 use super::bootstrap::{accept_host, image_job_capabilities, mount, prepare, start};
 use super::exec_wire::{FAILED, read_frame, write_frame};
-use super::wire::FormatRequest;
-use super::{CLEAN, FORMAT, READY};
+use super::wire::{FormatRequest, decode_resize};
+use super::{CLEAN, FORMAT, READY, RESIZE};
 
-/// The most of the formatter's mkfs stderr its FAILED frame carries.
+/// The most of the formatter's tool stderr its FAILED frame carries.
 const FORMAT_STDERR_BYTES: usize = 64 * 1024;
 
 /// Run as PID 1 of the macOS formatter: mount the builder root as a box
-/// root, run its `mkfs.ext4` on the one device FORMAT names, remove its
-/// `lost+found`, copy the owner's input onto it if FORMAT asks, sync,
-/// answer, then wait for the host to stop the VM. PID 1 never exits after
-/// BOOT: its exit would restart the guest.
+/// root, run its ext4 tool on the device the request names (`FORMAT` or
+/// `RESIZE`), sync, answer, then wait for the host to stop the VM. PID 1
+/// never exits after BOOT: its exit would restart the guest.
 pub(super) fn format() -> ! {
     let mut host = start("format");
     let answer = prepare(&mut host, false).and_then(|(_, control, trims)| {
         drop(trims);
         let (kind, payload) = read_frame(&mut host)?;
-        if kind != FORMAT {
-            return Err(io::Error::other(format!(
-                "expected FORMAT, got frame {kind}"
-            )));
+        match kind {
+            FORMAT => {
+                let request = FormatRequest::decode(&payload)?;
+                image_job_capabilities()?;
+                let args: Vec<&OsStr> = request
+                    .options
+                    .iter()
+                    .map(AsRef::as_ref)
+                    .chain([OsStr::new(&request.device)])
+                    .collect();
+                run_tool("/usr/sbin/mkfs.ext4", &args, |code| code == Some(0))?;
+                finish_image(&mut host, &control, &request.device, request.input)
+            }
+            RESIZE => {
+                let device = decode_resize(&payload)?;
+                image_job_capabilities()?;
+                run_tool(
+                    "/usr/sbin/e2fsck",
+                    &[OsStr::new("-f"), OsStr::new("-p"), OsStr::new(&device)],
+                    |code| matches!(code, Some(0 | 1)),
+                )?;
+                run_tool("/usr/sbin/resize2fs", &[OsStr::new(&device)], |code| {
+                    code == Some(0)
+                })
+            }
+            _ => Err(io::Error::other(format!(
+                "expected FORMAT or RESIZE, got frame {kind}"
+            ))),
         }
-        let request = FormatRequest::decode(&payload)?;
-        image_job_capabilities()?;
-        let mut mkfs = Command::new("/usr/sbin/mkfs.ext4")
-            .args(request.options)
-            .arg(&request.device)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let stderr = stderr_tail(mkfs.stderr.take().expect("stderr is piped"));
-        let status = mkfs.wait()?;
-        nix::unistd::sync();
-        if !status.success() {
-            // Lossy decoding can grow the bytes; bound the text too.
-            let text = String::from_utf8_lossy(&stderr?).into_owned();
-            let text = text.trim();
-            let text =
-                &text[text.ceil_char_boundary(text.len().saturating_sub(FORMAT_STDERR_BYTES))..];
-            return Err(io::Error::other(format!("mkfs.ext4: {status}: {text}")));
-        }
-        finish_image(&mut host, &control, &request.device, request.input)
     });
     let _ = match answer {
         Ok(()) => write_frame(&mut host, CLEAN, &[]),
@@ -61,6 +64,30 @@ pub(super) fn format() -> ! {
     loop {
         nix::unistd::pause();
     }
+}
+
+fn run_tool(
+    program: &str,
+    args: &[&OsStr],
+    ok: impl FnOnce(Option<i32>) -> bool,
+) -> io::Result<()> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stderr = stderr_tail(child.stderr.take().expect("stderr is piped"));
+    let status = child.wait()?;
+    nix::unistd::sync();
+    if !ok(status.code()) {
+        // Lossy decoding can grow the bytes; bound the text too.
+        let text = String::from_utf8_lossy(&stderr?).into_owned();
+        let text = text.trim();
+        let text = &text[text.ceil_char_boundary(text.len().saturating_sub(FORMAT_STDERR_BYTES))..];
+        return Err(io::Error::other(format!("{program}: {status}: {text}")));
+    }
+    Ok(())
 }
 
 /// Mount the formatted `device`, remove mkfs's empty `lost+found`, write

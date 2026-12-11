@@ -83,6 +83,15 @@ pub struct PidsStat {
     pub limit: Option<u64>,
 }
 
+/// Ext4 filesystem usage read from a disk's primary superblock.
+#[derive(Debug, Clone, Copy)]
+pub struct DiskUsage {
+    pub used: u64,
+    pub free: u64,
+    pub inodes_used: u64,
+    pub inodes_total: u64,
+}
+
 /// One disk the runtime stores.
 #[derive(Debug, Clone)]
 pub struct DiskInfo {
@@ -91,6 +100,8 @@ pub struct DiskInfo {
     pub size: u64,
     /// The host blocks its image holds, in bytes.
     pub allocated: u64,
+    /// Filesystem usage from the primary ext4 superblock, when readable.
+    pub usage: Option<DiskUsage>,
 }
 
 /// Metadata for one command, independent of the box's environment.
@@ -203,6 +214,11 @@ pub fn create_disk(name: &str, bytes: u64) -> io::Result<()> {
     vz::formatter::new_image(&path, bytes, &options, None)
 }
 
+/// Run offline `e2fsck` + `resize2fs` on `name` in the formatter VM.
+pub fn resize_disk(name: &str) -> io::Result<()> {
+    vz::formatter::resize_image(&disk_path(name)?, None)
+}
+
 /// The box as inventory observes it after init's ready protocol. The
 /// caller publishes ready only after this succeeds.
 pub fn finish_start(name: &str) -> io::Result<BoxInfo> {
@@ -308,9 +324,59 @@ pub fn list_disks() -> io::Result<Vec<DiskInfo>> {
             name: name.to_string(),
             size: metadata.len(),
             allocated: metadata.blocks() * 512,
+            usage: ext4_usage(&path),
         });
     }
     Ok(disks)
+}
+
+fn ext4_usage(path: &Path) -> Option<DiskUsage> {
+    use std::os::unix::fs::{FileExt, OpenOptionsExt};
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut sb = [0u8; 1024];
+    file.read_exact_at(&mut sb, 1024).ok()?;
+    let u32_at = |offset: usize| u32::from_le_bytes(sb[offset..offset + 4].try_into().unwrap());
+    if u16::from_le_bytes(sb[0x38..0x3A].try_into().unwrap()) != 0xEF53 {
+        return None;
+    }
+    let log_block_size = u32_at(0x18);
+    if log_block_size > 6 {
+        return None;
+    }
+    let block_size = 1024u64 << log_block_size;
+    let is_64bit = u32_at(0x60) & 0x80 != 0;
+    let total_blocks = u64::from(u32_at(0x04))
+        | if is_64bit {
+            u64::from(u32_at(0x150)) << 32
+        } else {
+            0
+        };
+    let free_blocks = u64::from(u32_at(0x0C))
+        | if is_64bit {
+            u64::from(u32_at(0x158)) << 32
+        } else {
+            0
+        };
+    let inodes_total = u64::from(u32_at(0x00));
+    let inodes_free = u64::from(u32_at(0x10));
+    if free_blocks > total_blocks || inodes_free > inodes_total {
+        return None;
+    }
+    Some(DiskUsage {
+        used: total_blocks
+            .checked_sub(free_blocks)?
+            .checked_mul(block_size)?,
+        free: free_blocks.checked_mul(block_size)?,
+        inodes_used: inodes_total - inodes_free,
+        inodes_total,
+    })
 }
 
 /// Remove a disk no box attaches.
