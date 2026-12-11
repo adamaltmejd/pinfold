@@ -2,7 +2,7 @@
 """Repin repository dependencies and tools (ARCHITECTURE.md, Pinned artifacts).
 
 Policy:
-- The host helper, infrastructure, Rust and Cargo pins move only with a
+- The host helper, Rust and Cargo pins move only with a
   pinfold release.
 - The Public Suffix List moves only with `--suffix-list`, which a manual
   release passes and the nightly does not. That run prints the allow entries
@@ -49,12 +49,13 @@ def version(text):
     return tuple(map(int, text.split(".")))
 
 
-def verified(url, algorithm, expected):
+def verified(url, expected):
     """The sha256 of `url`'s bytes, which must hash to the publisher's digest."""
     data = fetch(url)
-    if hashlib.new(algorithm, data).digest() != expected:
+    digest = hashlib.sha256(data).digest()
+    if digest != expected:
         raise ValueError(f"{url}: download does not match its publisher's digest")
-    return hashlib.sha256(data).hexdigest()
+    return digest.hex()
 
 
 # Each source takes one tool's pinned urls and returns None when they are
@@ -112,13 +113,8 @@ def github(urls):
             raise ValueError(f"{url}: asset is outside github.com")
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest or ""):
             raise ValueError(f"{url}: no publisher SHA-256")
-        rows.append((url, verified(url, "sha256", bytes.fromhex(digest[7:]))))
+        rows.append((url, verified(url, bytes.fromhex(digest[7:]))))
     return current, target, rows
-
-
-SOURCES = [
-    ("https://github.com/", github),
-]
 
 
 def replace(text, old, new):
@@ -245,17 +241,13 @@ def main():
             SUFFIX_LIST,
         ]
     }
-    tools = []
     for helper in tomllib.loads(texts[HOST_HELPER])["host_helper"]:
+        name = helper["name"]
         rows = [(asset["url"], asset["sha256"]) for asset in helper["asset"]]
-        tools.append((helper["name"], HOST_HELPER, rows))
-
-    for name, path, rows in tools:
         urls = [url for url, _ in rows]
-        sources = [s for prefix, s in SOURCES if urls[0].startswith(prefix)]
-        if not sources:
+        if not urls[0].startswith("https://github.com/"):
             raise ValueError(f"{urls[0]}: no upstream source")
-        update = sources[0](urls)
+        update = github(urls)
         if update is None:
             continue
         current, target, new_rows = update
@@ -266,14 +258,13 @@ def main():
             continue
         print(f"{name} {current} -> {target}")
         for (old_url, old_sha), (url, sha) in zip(rows, new_rows, strict=True):
-            texts[path] = replace(texts[path], old_url, url)
-            texts[path] = replace(texts[path], old_sha, sha)
-        if path == HOST_HELPER:
-            texts[path] = replace(
-                texts[path],
-                f'name = "{name}"\nversion = "{current}"',
-                f'name = "{name}"\nversion = "{target}"',
-            )
+            texts[HOST_HELPER] = replace(texts[HOST_HELPER], old_url, url)
+            texts[HOST_HELPER] = replace(texts[HOST_HELPER], old_sha, sha)
+        texts[HOST_HELPER] = replace(
+            texts[HOST_HELPER],
+            f'name = "{name}"\nversion = "{current}"',
+            f'name = "{name}"\nversion = "{target}"',
+        )
 
     repin_build_tools(texts)
     repin_suffix_list(texts, args.suffix_list)

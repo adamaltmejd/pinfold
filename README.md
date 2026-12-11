@@ -23,10 +23,7 @@ included. See [Mounts](docs/ARCHITECTURE.md#mounts),
 
 ## Install
 
-Each release carries the macOS (Apple silicon) binary and `SHA256SUMS`.
-Download them from the release page, or on a private repository with
-`gh release download v<version> -R <owner>/pinfold`. Then verify and
-install:
+Download the macOS (Apple silicon) binary and `SHA256SUMS` from the release page, verify, and install:
 
 ```sh
 shasum -a 256 -c --ignore-missing SHA256SUMS
@@ -68,23 +65,14 @@ Start Pi from your project folder.
 pinfold -- pi
 ```
 
-On the first interactive run, of `pinfold -- CMD` or `pinfold start`,
-choose the profile and confirm the settings. If your shell sets
-`PINFOLD_PROFILE`, that selects the profile. Unset it to choose a
-different one. You also choose how the box sees the folder:
-share it (the default), so the box edits it and its Git metadata, or use
-an isolated project disk, which starts empty. If
-the selected managed image is missing, pinfold offers to run `pinfold
-build`, which needs network access, and then starts your command. An explicit `image`
-must already be available locally. Rebuild with `pinfold build` if a later
-launch reports `image-outdated`.
+On the first interactive `pinfold -- CMD` or `pinfold start`, choose a
+profile (unless `PINFOLD_PROFILE` is set) and mount (`share` or `disk`),
+then confirm. If the managed image is missing, pinfold offers to run
+`pinfold build` (needs network), then continues; an explicit `image`
+must exist locally. Rebuild with `pinfold build` on `image-outdated`.
 
-Run `pinfold config` to see which folder, profile and image the project
-uses, `pinfold` for the box status and project settings (before setup, a
-preview of what the first run asks to confirm), `pinfold events` (or `--follow`)
-to inspect egress decisions for the running or latest box run, `pinfold stat`
-for the running box's memory, PIDs and OOM kills, `pinfold doctor` to check
-for problems and `pinfold --help` to list the commands.
+Inspect state and commands with `pinfold`, `pinfold config`, `pinfold events`,
+`pinfold stat`, `pinfold doctor`, and `pinfold --help`.
 
 For scripts, prepare the project first with `pinfold config edit` and
 `pinfold build`. `config edit` opens
@@ -92,13 +80,10 @@ For scripts, prepare the project first with `pinfold config edit` and
 mount and commented examples when missing. A project recipe is a
 `Containerfile` beside it.
 
-The project home, `/home/pinfold`, is a
-disk that persists; a disk project also keeps a project disk. Each is
-created at 64G. Set `home_disk_size = "128G"` or `project_disk_size` (a
-whole number and `G`, at least 1G) in the project's configuration before
-the disk exists; a disk never grows, and a share has no project disk.
-`pinfold disk list` shows sizes and originating folders. `disk rm --all`
-removes unattached disks in the current state root.
+Persistent disks—`/home/pinfold` and, for disk projects, `/work`—default to
+`64G`; set `home_disk_size` or `project_disk_size` before creation
+([Configuration](docs/ARCHITECTURE.md#configuration)). `pinfold disk list` shows
+sizes and origins; `pinfold disk rm --all` deletes unattached disks.
 
 **Where an agent's login lives.**
 
@@ -136,24 +121,17 @@ from = "op://Private/Claude setup token/credential"
 The 1Password CLI (`op`) must be installed and signed in. Only the launch
 that starts the box asks 1Password; a session joining it does not.
 
-Agents reach their real hosts; the proxy terminates TLS there and
-adds the host credential, so a key the box sends to that host is
-replaced. A box with a login route or an `https` injecting route starts
-only if its image has a regular file at
-`/etc/ssl/certs/ca-certificates.crt`, which Debian's `ca-certificates`
-package provides. An explicit project `routes` table replaces the profile's routes.
+The proxy terminates TLS for routed hosts, replaces guest credentials,
+guards origin authority and optional `methods`/`paths` (`paths` is refused for
+`github`; [Egress proxy](docs/ARCHITECTURE.md#egress-proxy)), and requires
+`/etc/ssl/certs/ca-certificates.crt` in the image; a project `routes` table
+replaces the profile's.
 
-A login or injecting route grants every process in the box the credential's
-authority over its origin, narrowed by optional `methods` and `paths` (`paths`
-is refused for `github`; [Egress proxy](docs/ARCHITECTURE.md#egress-proxy)).
-
-Each `pinfold -- CMD` starts or joins a session; the box ends when no session, Git crossing or `start`
-keep remains, and `pinfold stop` ends everything. Joining keeps the running
-policy and credentials; changed host roots or effective configuration refuse as
-`config-changed`, so stop the box first.
-`pinfold stop NAME` stops another project's box from anywhere, by project
-name (its folder's name, sanitised) or id, as bare `pinfold stop` lists them.
-A name no running project has, or one two share, exits 125; use the id.
+Each `pinfold -- CMD` starts or joins a session; the box stops when no session,
+Git crossing, or `start` keep remains, or on `pinfold stop`. Joining keeps
+running settings; changed settings refuse as `config-changed` until
+`pinfold stop`. `pinfold stop NAME` stops another project's box by name or id
+(listed when `pinfold stop` finds none here); use the id if ambiguous.
 
 Arguments after `--` pass literally to the command, including `--help`.
 Command exit codes pass through; a pinfold failure exits 125. CMD owns
@@ -162,23 +140,18 @@ stdout; pinfold diagnostics use stderr.
 Add `--json` to `config`, `doctor`, `events`, `stat`, `disk` and `image` for structured output;
 `pinfold doctor --artifacts --json` lists artifact pins.
 
-The `default` profile, which a project gets unless it names another,
-installs standalone Pi, native Claude and Codex with its code-mode host
-on PATH, from its `agents/Containerfile`. `pinfold build` updates them: each build re-resolves stable
-releases and rebuilds only the agent image when one changed, or
-everything with `--no-cache`. Launch never installs agents. In a running
-box, `cat /opt/pinfold/agents/install.txt` shows the installed versions.
+The `default` profile installs `pi`, `claude`, `codex`, and
+`codex-code-mode-host` on `PATH` from `agents/Containerfile`; `pinfold build`
+updates them (`--no-cache` rebuilds all stages).
+`cat /opt/pinfold/agents/install.txt` shows installed versions.
 
-`default` seeds agent settings (including these
-[Pi settings](profile/default/home/.pi/agent/settings.json)) and pinfold box
-guidance (`.claude/rules/pinfold.md` and `developer_instructions` in
-`.codex/config.toml`; Pi gets it from `operating-context.ts`) into a home only
-when missing, leaving `.claude/CLAUDE.md`, `.codex/AGENTS.md` and
-`.pi/agent/AGENTS.md` free for homes and `profile new` copies.
+`default` seeds missing-only agent defaults
+([Pi settings](profile/default/home/.pi/agent/settings.json)) and box guidance
+without overwriting `CLAUDE.md` or `AGENTS.md`
+([Profiles](docs/ARCHITECTURE.md#profiles)).
 
-A build's RUN steps reach any host through pinfold's proxy, except IP
-literals and names resolving to loopback, private or other local
-addresses. Box egress settings do not apply to builds.
+Build `RUN` steps reach public hosts through pinfold's proxy, ignoring box
+egress rules ([Image preparation](docs/ARCHITECTURE.md#image-preparation)).
 
 With a share, host edits are live and the box commits in the host's
 `.git`. Export `GIT_OPTIONAL_LOCKS=0` in the shell that runs `pinfold`
@@ -193,12 +166,11 @@ in the project's configuration:
 mounts = [{ host = ".", kind = "disk" }]
 ```
 
-A project disk appears in the box at `/work`, with the project at
-`/work/<name>`, `<name>` the project folder's name (sanitised); a share appears
-at the folder's own path. `$PINFOLD_PROJECT` holds the project's path unless your `env` sets it.
-Other repositories you clone into `/work` stay in the box: only the
-project crosses, and export, `disk rm` and `clean --idle` take all of `/work`. Rename or
-move the project and it is a new project, with new disks.
+A project disk mounts at `/work` (project at `/work/<name>`, `$PINFOLD_PROJECT`),
+while a share mounts at its host path. Only `/work/<name>` crosses;
+`disk export`, `disk rm`, and `clean --idle` cover all of `/work`, and moving or
+renaming a project creates new disks
+([Project mount](docs/ARCHITECTURE.md#pi-layer)).
 Only committed work crosses (a WIP commit is enough). After the first
 start has created the disk:
 
@@ -208,24 +180,18 @@ git push box main                         # a host branch into the box as host/m
 git fetch box                             # guest branches as box/*, to merge, and new tags
 ```
 
-Crossing never touches a working tree. The first push into a disk
-without a repository creates an empty one there. To check a branch out,
-run `git switch -c main host/main` in the box. Pushed tags land as the
-box's own tags, and `git fetch box` brings its new tags back as yours. A
-fetched tag named like a branch makes `git push box BRANCH` ambiguous until
-you delete it.
+Crossing leaves working trees untouched; after the first push into a new disk,
+run `git switch -c main host/main` in the box. Pushed tags land as box tags,
+and `git fetch box` imports new tags
+([Git](docs/ARCHITECTURE.md#git)).
 
 Do not use `git pull box`, a refspec such as `git fetch box main:other` or
 `--prune`: they let the box's branches reach or delete your refs.
-Without a running box, crossing starts a transient one on the project
-disk, without egress.
 
-To save a stopped disk into a new host directory, run
-`pinfold disk export NAME DEST [--image IMAGE]`. It uses the local `base`
-profile image unless an image is named; build that image explicitly if absent.
-An attached or unclean disk is refused, and an existing destination is never
-replaced. Exported files are untrusted: inspect them before opening or
-executing them. Symlinks remain symlinks.
+Save a stopped disk to a new host directory with
+`pinfold disk export NAME DEST [--image IMAGE]` (defaults to `base`; build it if
+absent). Exported files are untrusted; inspect before opening
+([Disks](docs/ARCHITECTURE.md#disks)).
 
 To use another local image with a profile's settings:
 
@@ -239,46 +205,29 @@ explicit image cannot be combined with a project Containerfile.
 
 ### Your own profile
 
-A profile lives in `~/.config/pinfold/profiles/NAME/`. `pinfold profile`
-lists every profile and its folder or that it is built in. Every profile
-builds on `base`, and is complete: its settings, `home/`, `share/`,
-`agents/` and `home.sh` are its own, not added to `base`'s. Start from a copy:
-`pinfold profile new mine` copies `default`'s files, its agent recipe
-included, to edit. To add a tool, append to the copy's Containerfile:
+Profiles live in `~/.config/pinfold/profiles/NAME/` (`pinfold profile` lists
+them) and do not inherit `base`'s settings or files. Copy `default` with
+`pinfold profile new mine` and append to its `Containerfile`:
 
 ```dockerfile
 # ~/.config/pinfold/profiles/mine/Containerfile
 RUN apt-get update && apt-get install -y --no-install-recommends tree && rm -rf /var/lib/apt/lists/*
 ```
 
-`pinfold build --profile mine` builds `base`, then `mine`, then `mine`'s
-agents. A Containerfile that builds on `base`'s image starts
-`FROM localhost/pinfold/profile-base:latest`. A profile's
-`share/` files are built into its image at `/opt/pinfold/profile`, in
-place of `base`'s, so a profile with `share/` files or an
-`agents/Containerfile` needs a `Containerfile`; without one a profile
-uses `base`'s image, with no agent stage. To install fewer or other agents, edit the profile's
-`agents/Containerfile`. A changed
-recipe or share file, or a rebuilt `base`, makes the image report
-`image-outdated` until rebuilt. A profile named like a built-in replaces
-it; a `base` of your own is what every profile builds on.
+Run `pinfold build --profile mine` to build `base`, `mine`
+(`FROM localhost/pinfold/profile-base:latest`), and `mine/agents/Containerfile`.
+A profile's `share/` mounts at `/opt/pinfold/profile` (requires a
+`Containerfile`), and a user profile named like a built-in replaces it
+([Profiles](docs/ARCHITECTURE.md#profiles)).
 
 Keep Pi settings, extensions and skills in their native files under
 `home/` and `share/`. Shared files are read-only in the image.
 
-To install user-level tools into the project home, put a `home.sh` in
-the profile, or beside the project's Containerfile, or both. `pinfold
-build` runs them after the image build, the profile's first, under
-`/bin/sh` in a short box on the new image: the project's allowlist, and
-no project mount, folders, routes or `env`. The profile's `home/` files
-are copied to `/tmp/pinfold-profile-home/` in that box first, so a script
-can install settings from them, for example
-`cp -R /tmp/pinfold-profile-home/. "$HOME"`. It runs them again only when
-a script or the profile's `home/` files change, the home disk is new, a
-run failed, or with `pinfold build --home`. A running project box skips the step: stop it and build
-again. Write the scripts to be safe to rerun. Starts never run them,
-except the build a start offers for a missing image (`pinfold build`); a
-failing script fails that start.
+Put an idempotent `home.sh` in the profile or project config directory to
+install into `$HOME` during `pinfold build` (`--home` forces a rerun; skipped
+while a box is running). The profile's `home/` is staged at
+`/tmp/pinfold-profile-home/`; scripts run under `/bin/sh` with only the
+project's `allow` egress ([Home step](docs/ARCHITECTURE.md#pi-layer)).
 
 ## From another agent
 
@@ -321,28 +270,21 @@ disk; shares use host files directly. To start fresh:
    project outside Git. Share edits are already on the host.
 2. Run `pinfold config --json`. Read the exact names from `project.disks.home`
    and `project.disks.project` (null for a share).
-3. Run `pinfold disk rm NAME` for each disk you want to clear. It refuses
-   attached disks; the removals are separate operations, so serialize access
-   to the project. Never delete state or disk files directly.
+3. Run `pinfold disk rm NAME` sequentially for each disk; never delete state or
+   disk files directly.
 
-`pinfold clean [--dry-run] [--idle AGE [--all-projects]]` runs the automatic
-maintenance now and removes the unused build cache, images of profiles whose
-directory is gone and images of projects with no state. `--dry-run` previews.
-`--idle AGE` (such as `30d`) also removes the current project's state and
-disks if idle with no live box; `--all-projects` widens it to every such
-project. A project whose checkout moved or was deleted keeps its state and
-disks; `--idle AGE --all-projects` removes both, `disk rm` the disks.
+`pinfold clean [--dry-run]` removes unused build cache and orphaned images; add
+`--idle AGE [--all-projects]` (such as `30d`) to also remove idle projects'
+state and disks, including moved checkouts under `--all-projects`
+([Maintenance](docs/ARCHITECTURE.md#maintenance)).
 
 ## Configuration
 
 See [Configuration](docs/ARCHITECTURE.md#configuration) for layers, keys and defaults.
 
-A profile's `pinfold.toml` or the project's configuration sets the box's
-environment with `env`. A literal is plain configuration and shows in
-`pinfold config --json`. `from` reads a host variable, or a 1Password
-reference (`from = "op://…"`), when the box starts.
-Every `env` value is readable by any process in the box, so credentials
-belong in a route ([GitHub access](#github-access)).
+Set box variables with `[env]` (literals, `{ from = "VAR" }`, or
+`{ from = "op://…" }`). Processes in the box can read `env`, so put credentials
+in a route ([GitHub access](#github-access)).
 
 ```toml
 [env]
@@ -353,16 +295,11 @@ GIT_AUTHOR_EMAIL = { from = "MY_AGENT_EMAIL" }
 When the box starts, forward host variables with `PINFOLD_ENV_<NAME>`.
 It wins over `env`; a session joining the box must hold the same values.
 
-The proxy lets through only the hosts in `allow` and the configured
-routes. A request to any other host gets a 403 carrying `Proxy-Status: pinfold`
-with the reason; `curl -v` in the box shows it.
+Allowlisted hosts (`allow`) and `routes` pass the proxy; other hosts get 403
+with `Proxy-Status: pinfold` (visible via `curl -v`).
 
-To let the box read host files outside the project, such as notes or a
-dataset's documentation, add read-only folders after the project mount in
-the project's configuration. `host` is absolute or `~/…`, a real path
-with no links, outside the project; `guest` is where the box sees it.
-The box can read everything in the folder and send it to any allowed
-host. A change applies at the next box start.
+Add extra host folders after the project mount (`host` absolute or `~/…`, real
+path outside the project; `guest` in-box path; applied on next box start):
 
 ```toml
 mounts = [{ host = ".", kind = "share" }, { host = "~/notes/dataset", guest = "/notes" }]

@@ -57,11 +57,11 @@ Deleting it there reseeds it at the next start.
 |---|---|---|
 | core | runtime, box lifecycle, transport, proxy, images, profiles, pinned artifacts, maintenance | programmatic callers, pi layer |
 | pi | project commands, per-project state, disks and config, herdr | the `pinfold` CLI |
-| profiles | box defaults, optional image and agent recipes, the agents' home seeds, an optional home script | applied as data |
+| profiles | box defaults, optional image and agent recipes, home seeds, read-only shared files, an optional home script | applied as data |
 
 Core knows nothing of pi. It owns branch crossing (Disks).
 Core reads nothing from a profile's `pinfold.toml`; the pi layer reads
-it when it writes a box spec. Profiles hold no code except pi packages and `home.sh`.
+it when it builds a Plan. Profiles hold no code except pi packages and `home.sh`.
 
 ## Threat model
 
@@ -125,9 +125,6 @@ Not protected:
   boundary: another process can replace it between the check and use.
   Host creation of aliases or replacement of admitted mount sources during
   a run is outside the admission guarantee.
-- What the host does with fetched refs: merging, checking out, building
-  or opening them runs the box's content as the user (host execution,
-  above).
 - The Git remote's guarantee ends at refs under `refs/remotes/box/*` and
   new tags under `refs/tags/*`, and Git writes them:
   - A refspec on the command line that maps a ref to another name
@@ -163,8 +160,6 @@ Not protected:
   prevent an upstream from returning credentials in its response.
 - A box that does not trust its CA, or pins certificates, cannot reach
   routed hosts. Trust in the box is configuration, not a control.
-- Configuration is keyed by the project id (Terms). Another repository
-  placed at that path gets its configuration.
 - The Rex relay (pi layer, Rex) lets the box's Rex server reach the Mac Rex
   app. Accepted: macOS notifications the guest raises;
   clipboard writes while the guest's window is in front; following a link
@@ -179,8 +174,7 @@ Not protected:
   that user's environment, as it trusts that environment for `from`. A
   profile or project file can name any 1Password item the user's `op`
   session can read, and pinfold puts its value where the file says: in
-  the box's environment or in a route's header to the route's origin. A
-  box spec a caller hands `box up` can equally name any such reference.
+  the box's environment or in a route's header to the route's origin.
 
 ## Runtime
 
@@ -230,10 +224,9 @@ it unchanged. Inventory and cleanup remain available on older macOS.
    anywhere along the generated path fails startup.
 3. Runtime sockets use a checked private generation directory under the
    host ownership directory, independently of state-root length.
-4. Run the box with no network interface and the socket carried in
-   (Transport). PID 1 is `pinfold init`. Each mount, read-only or share,
-   is a virtio-fs device, and the guest mounts a read-only one read-only.
-   The box's `/tmp` scratch image (Always applied) is made new here.
+4. Boot the VM under `pinfold init` with each mount as a virtio-fs device
+   (`readonly` mounted read-only) and a new `/tmp` scratch image (Always
+   applied).
 5. `pinfold init` mounts the disks, then relays `127.0.0.1:3128` to the
    socket and reports ready (its exec service does the relay, exec and
    ready report). PID 1 makes each mount point without following a
@@ -256,18 +249,11 @@ Public `box exec` and project commands are admitted only after steps 1–5
 complete. Public `pinfold box up` ends on `down`, stdin EOF or SIGTERM.
 
 An abnormal end leaves its claim in place, and pinfold recovers nothing
-on its own: an owner's death, a failed start or teardown whose VM may
-still hold an image. A VZ start or stop pinfold cannot confirm
-ends the owner, so the VM ends with it and its claim stays. The claim
-keeps its disks attached and their unclean marks, `box list` shows the
-box `unclean` once its owner is gone, and a start of its name, a
-project launch or a build on that cache is refused until the claim is
-retired. Only `box prune`, `clean`, `box down NAME` and `pinfold stop`
-retire a dead owner's claim, each once no VM holds an image the claim
-records (Transport); while one does, they report it and keep the claim.
-Retiring a dead owner's claim first waits until 5 s have
-passed since the pruner first saw the owner dead, then tests its image
-locks. A detached project owner uses the same lifecycle.
+on its own. A dead owner's claim keeps its disks attached and unclean;
+`box list` shows `unclean`, and conflicting starts or cache builds refuse
+until `box prune`, `clean`, `box down NAME` or `pinfold stop` retires it at
+least 5 s after first seeing the owner dead once no VM holds an image
+(Transport). A detached project owner uses the same lifecycle.
 
 ### Process interface
 
@@ -482,9 +468,7 @@ The box spec `up` reads from stdin:
   "op://VAULT/ITEM/FIELD" }` reads it from 1Password (below). A `from`
   name, here, in an injecting header or in a login route, that is empty
   or holds `=` or NUL is never read and is refused as `spec`, naming only
-  its key. pinfold passes no guest environment value to the VMM as
-  environment. A `from` value never reaches argv, the runtime's records or
-  a file pinfold writes. A literal `HOME` is also
+  its key. A literal `HOME` is also
   the path that places generated mounts (login routes, below), so it appears in
   their mount arguments and the launch record, and a refusal of such a mount may name it;
   multiline values remain intact. The host tools pinfold runs are found on the
@@ -536,10 +520,9 @@ The box spec `up` reads from stdin:
 
 #### Mounts
 
-- A mount's kind is `readonly` by default, or `share`. A share exposes an existing
-  canonical host directory writable, `.git` included, as a
-  virtio-fs device. A box writes to its disks, `/tmp` and share mounts.
-  Read-only mounts expose the host directory read-only over virtio-fs.
+- A mount's kind is `readonly` (default, exposed read-only over virtio-fs) or
+  `share` (exposes an existing canonical host directory writable, `.git`
+  included). A box writes only to its disks, `/tmp` and shares.
 - Share sources must be plain directories. Admission resolves their host ancestors
   without following a final source symlink.
 - A mount or disk whose destination lies below any mount's destination
@@ -698,28 +681,22 @@ run ...` (or `events`); it may never have existed or have been removed
 - `/tmp` is a scratch image made new at each start (Lifecycle step 4): a
   sparse 64 GiB ext4 filesystem, owned by root, mode 1777 and empty, with
   no `lost+found`, before box work starts. Its host allocation grows to
-  its peak use and is freed only with the box. It is mounted `nodev`. It
-  is not a Disk (Disks): it has no name, claim, clean mark, `disk` command
-  or run record entry. It is removed with the box's state directory;
-  init does not unmount or trim it at step 7, and pinfold does not sync it. Image preparation's builder, converter and formatter VMs keep
-  a tmpfs `/tmp`.
+  its peak use and is freed only with the box. It is mounted `nodev`, is
+  not a Disk (Disks: no name, claim or clean mark), is removed with the box's
+  state directory, and is never unmounted, trimmed or synced. Image
+  preparation's builder, converter and formatter VMs keep a tmpfs `/tmp`.
 - All box work runs as the host uid:gid with an empty capability bounding
   set and `no_new_privs`.
 - `NODE_USE_ENV_PROXY=1`.
 - Shares add `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_n` and
   `GIT_CONFIG_VALUE_n` for exact guest-root `safe.directory` entries,
   appended to the box's declared Git configuration.
-- Every VM has: no network device, so the guest has only loopback; the
-  root disk and the guest's root filesystem read-only, and init in an
-  initramfs (Pinned artifacts); `vcpu_count` and memory from `cpus` and
-  `memory`, or 4 and 1G when the box spec omits them (a project box's
-  spec always names both, from Configuration); no swap; the image's
-  `Env` as defaults under the spec's `env`; an empty `/etc/resolv.conf`;
-  an `/etc/hosts` naming only `localhost`; a memory balloon (Memory);
-  and an entropy device, as every VZ VM has.
-- The VM ends with its owner, so a box whose owner dies has no way out
-  (fails closed), because Apple's service stops a VM whose client has
-  died (Transport).
+- Every VM has: no network device; the root disk and guest root filesystem
+  read-only, and init in an initramfs (Pinned artifacts); `vcpu_count` and
+  memory from `cpus` and `memory` (or 4 and 1G when a box spec omits them; a
+  project spec names both); no swap; image `Env` under `env`; empty
+  `/etc/resolv.conf`; `/etc/hosts` naming only `localhost`; a memory balloon;
+  and an entropy device.
 - In the guest, PID 1 sets `no_new_privs` on itself first and
   `user.max_user_namespaces` to 0, and requires an effective value of 0
   before readiness; failing to set either, or an unreadable or nonzero
@@ -728,10 +705,7 @@ run ...` (or `events`); it may never have existed or have been removed
   root-owned work cgroup that holds the pids cap and that box work cannot
   leave, and keeps only `CAP_SYS_ADMIN` and `CAP_SYS_TIME` itself. PID 1
   then only reaps, answers Lifecycle step 7's unmount, sets the clock
-  (Time) and holds the memory stream; it handles no workload
-  bytes. All
-  agent boxes disable nested user namespaces; workloads requiring them are
-  unsupported.
+  (Time) and holds the memory stream; it handles no workload bytes.
 - PID 1 never powers the VM off. After init answers the unmount, the
   owner stops the VM through VZ.
 - pinfold puts no secret value in a kernel command line, a VM
@@ -742,13 +716,9 @@ run ...` (or `events`); it may never have existed or have been removed
   over the exec connection, after boot, and the exec service holds it in
   memory.
 
-Read-only is the guest's mount flag; the controls above keep box
-processes from removing or replacing the mount. VZ also shares the
-directory read-only. Every process that looks
-at a share runs as the host uid. Box work cannot list the exec service's
+VZ shares `readonly` directories read-only, and the controls above keep box
+work from replacing guest mounts. Box work cannot list the exec service's
 `/proc/<pid>/fd`.
-
-VM configurations are built as data.
 
 ### Memory
 
@@ -764,8 +734,7 @@ size and memory PSI that PID 1 streams each second over the box's vsock
 (Transport). It deflates fully once host pressure has stayed normal for
 30 s, or when the guest's memory PSI shows pressure. Page cache alone
 triggers no shrink until the first full deflate; after it, the next
-pressure spell shrinks the guest back toward its use. The box's footprint
-may stay above the guest's use.
+pressure spell shrinks the guest back toward its use.
 
 ### Time
 
@@ -844,8 +813,7 @@ unmount. No guest process uses the network for time.
 
 ## Transport
 
-The proxy listens on the VM's vsock device for host port 3128, inside
-the pinfold process; no host socket file exists for it. Exec, the memory
+The proxy listens on the VM's vsock device for host port 3128. Exec, the memory
 stream (Memory), the clock requests (Time) and the unmount request are
 connections the owner opens to guest listeners. The owner opens the
 memory stream before `ready`, and a start without it fails; it then holds
@@ -868,8 +836,7 @@ failure takes precedence, in the client's notification too and one during
 teardown included. The host listens for init's boot connection only until
 the box is ready, and closes that listener then. No other host port has a
 listener once the box is ready, so a guest connection to CID 2 on any
-other port is reset. pinfold's guest kernel has no vsock loopback, so
-only the host can connect to a guest listener. The host never half-closes
+other port is reset. Only the host can connect to a guest listener. The host never half-closes
 an exec connection; stdin's end travels as a frame.
 
 Socket directories are user-owned 0700. Sockets are created 0600. Bind,
@@ -981,16 +948,13 @@ identifies it.
   one request per connection.
 - **Box trust:** a box with a routed host gets `/etc/ssl/certs/ca-certificates.crt`
   replaced, read-only, by the image's own file at that path followed by
-  the box CA. Box images are Debian-based with the `ca-certificates`
-  package installed: where the image has no regular file there, reached
-  without a link, the start fails, its `failed` detail naming the file. The box gets `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE`
-  naming it. PID 1 writes it into the root's overlay before the
-  root turns read-only. The rest of `/etc/ssl/certs` is the image's. A caller mount or
-  disk at or above that path, or a caller env entry naming one of the
-  three variables, is refused as `spec`. A box with no routed host gets
-  none of this and no CA. Stacks that read that file or those variables
-  trust the CA; Java's own keystore is untouched, so Java fails at routed
-  hosts.
+  the box CA (if absent as a regular file reached without a link, startup fails
+  naming the file). The box gets `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and
+  `REQUESTS_CA_BUNDLE` naming it. PID 1 writes it into the root's overlay
+  before the root turns read-only; the rest of `/etc/ssl/certs` is the image's.
+  A caller mount or disk at or above that path, or a caller env entry naming
+  one of the three variables, is refused as `spec`. A box with no routed host
+  gets none of this and no CA.
 - **Injecting routes:** a route whose value is `{ "to": ORIGIN, "headers":
   { NAME: { "from": VAR, "prefix": "…" } } }`, with optional non-empty
   `methods` (uppercase HTTP method tokens) and `paths` (canonical path
@@ -1011,13 +975,10 @@ identifies it.
   target and `https://<to's host>/path` for an `https` one; the proxy dials `to`, over TLS for `https` with SNI and the certificate
   checked against the host's roots, sets `Host` to `to`'s authority, and
   sets each named header to `prefix` plus `$VAR`, replacing any the box
-  sent under that name. `$VAR` is read once per start, from the
-  environment of the process that starts the box: `box up`'s own, or a
-  project box's starting client (Configuration); a missing variable
-  refuses the start. An `https`
+  sent under that name. `from` resolves once per start per the `from` rules above
+  (missing refuses as `spec`). An `https`
   target is resolved and checked like an allowlisted host; an `http` target
-  is a host service. The value never reaches argv, the box, the spec or
-  the log. Header names that frame the request (`Host`,
+  is a host service. Header names that frame the request (`Host`,
   `Content-Length`, `Expect`, hop-by-hop) are refused.
 - **Login routes:** a route whose value is `{ "login": AGENT }` carries
   a login for that agent; pinfold owns the origin, its routed hosts and
@@ -1129,18 +1090,13 @@ identifies it.
 
     Remaining headers, including `anthropic-version` and `anthropic-beta`
     unless nominated by `Connection`, pass unchanged. Every path under
-    the origin is forwarded and responses stream as received. These rules cover only the named authentication channels,
-    not arbitrary upstream authentication conventions.
+    the origin is forwarded and responses stream as received.
     Pi's autoload extension gives each routed provider a placeholder key
     and its own origin's built-in base URL, which keeps pi's built-in
     models; openai-codex's key is an unsigned JWT with a placeholder
-    account id. The extension holds no secret and
-    needs no `-e` argument. A stored `/login` credential still wins in Pi;
+    account id. A stored `/login` credential still wins in Pi;
     the route replaces its token, and Pi's refresh bypasses the route.
     Generated file contents never enter the home disk.
-  - `up` refuses a login it cannot use (no token, an empty or unset
-    `from` variable, a failed `op` read, or not a usable JWT) as `login`,
-    naming the agent.
 - **Limits:** a connection cap and a header timeout. A tunnel is idle, and
   closed, only when neither direction has carried bytes for 5 minutes;
   its log line names `idle timeout`.
@@ -1210,7 +1166,7 @@ profile recipe. No source refuses as `image-source-missing`; an empty image
 refuses as `image-invalid`, before state is created.
 Explicit images resolve locally. A project launch (`-- CMD` or `start`)
 checks local image availability before recording project state, and never
-pulls or imports an image itself; a confirmed managed build can pull its recipe's external base.
+builds or pulls an image itself; a confirmed managed build pulls its recipe's external base.
 
 - When starting a new box with interactive I/O (Configuration),
   `pinfold -- CMD`, and `pinfold start` right after its first-run setup,
@@ -1251,7 +1207,6 @@ pulls or imports an image itself; a confirmed managed build can pull its recipe'
   | agent | `localhost/pinfold/agents-<stem>`, `<stem>` the image beneath's repo after `localhost/pinfold/` | that image's | that image's | that image's id |
   | caller | `localhost/pinfold/image-<NAME>` | | | |
 
-- A profile build's stable ref is what a project Containerfile `FROM`s.
 - A caller image is built by `pinfold image build NAME` from a context
   directory the caller vouches for, as it vouches for its mounts: no
   project and no project configuration. The Containerfile may lie outside
@@ -1400,9 +1355,7 @@ problems are reported. Running-image and build-input leases prevent removal
 through concurrent clean, rm or publication. Starting a prepared image reads
 only the catalog and the completed root and config, and works with the builder
 absent; start checks that the root is a regular file of the recorded size,
-while publication and build reuse verify its SHA-256. A start that
-formats a new disk, or the first `/tmp` template, also needs the pinned
-builder root (Disks). A missing or wrong-sized root requires a rebuild; a
+while publication and build reuse verify its SHA-256. A missing or wrong-sized root requires a rebuild; a
 damaged root detected at build reuse is reconverted; partial roots are never
 reusable.
 
@@ -1504,14 +1457,11 @@ its first block device.
   Without either, core refuses as `profile`, with `image-source-missing`.
 - `home/` needs `$HOME` on a writable disk, with no mount between them and
   no share where a seed (Terms) would land, or the start is refused.
-- `default` seeds missing-only home defaults and box guidance
-  (`.claude/rules/pinfold.md`, Codex `developer_instructions` in
-  `.codex/config.toml`; Pi gets its guidance from `operating-context.ts`
-  in `share/`), leaving `.claude/CLAUDE.md`, `.codex/AGENTS.md` and
-  `.pi/agent/AGENTS.md` free for homes and `profile new` copies; instructions are guidance and
-  enforce nothing. It also seeds `~/.claude.json` with Claude's
-  onboarding and auto-mode nudge done and `/work` trusted. Route-generated system files contain
-  authentication configuration only.
+- `default` seeds missing-only home defaults, `~/.claude.json` onboarding and
+  `/work` trust state, `.claude/rules/pinfold.md`, Codex
+  `developer_instructions` in `.codex/config.toml`, and `operating-context.ts`
+  in `share/` for Pi, leaving `.claude/CLAUDE.md`, `.codex/AGENTS.md` and
+  `.pi/agent/AGENTS.md` free.
 
 ## Disks
 
@@ -1535,16 +1485,10 @@ the box makes private is still trimmed. What the trim does not reach, like a fai
 trim, stays allocated and does not fail the stop. A box that ends
 otherwise returns nothing until a later requested stop.
 
-pinfold makes ext4 with `mkfs.ext4`. The converter formats the raw
-root in its guest. The formatter VM (Image preparation) formats every
-other image: a new disk, whatever its `size`, when it is created; the
-`/tmp` template; the 24 GiB build work-disk template; and image
-preparation's input disks. Each start's `/tmp` is an APFS clone of that
-64 GiB template, kept in the state root, in the generation's state
-directory. Each empty 24 GiB build cache or converter work disk is an
-APFS clone of the 24 GiB work-disk template kept in the builder cache
-directory (formatted once per builder identity when absent, or formatted
-directly when the cache root is not on APFS).
+pinfold formats disks with `mkfs.ext4` in the formatter or converter VM.
+Each start's `/tmp` is an APFS clone of a 64 GiB template in the state root
+and each 24 GiB build or converter work disk is an APFS clone of its builder
+cache template (formatted when absent, or directly off APFS).
 
 - **Attachment:** at `up`, after the claim. One box may attach a disk writable; while it does,
   another `up` naming that disk is refused as `disk-in-use`. Boxes may
@@ -1620,12 +1564,10 @@ direction touches a working tree.
   carries and that peels on the host, read through the quarantine, to
   such a commit. An object the host holds otherwise is never the box's to
   name. A bundle head that fails fails the fetch; a tag outside the
-  bundle that fails is left out. A fetch never changes or deletes a host
-  tag, but through a command-line refspec that maps a ref to another tag
-  name (threat model); a host tag that is itself a symbolic ref to a
-  `refs/remotes/NAME/*` ref follows that ref, and a host tag listed back
-  under a branch's name makes the short name in `git fetch box NAME`
-  select the tag. A host tag whose name is not UTF-8 could not be
+  bundle that fails is left out. A fetch never changes or deletes a host tag;
+  a host tag that is itself a symbolic ref to a `refs/remotes/NAME/*` ref
+  follows that ref, and a host tag listed back under a branch's name makes the
+  short name in `git fetch box NAME` select the tag. A host tag whose name is not UTF-8 could not be
   listed back as itself, so the fetch refuses as `spec`. A box tag whose
   name matches a host tag's ignoring ASCII case is left out, as loose refs
   are files on a file system that may fold case, and so is a non-ASCII
@@ -1678,9 +1620,7 @@ With `--json`, removal prints:
 ```
 
 `disk export NAME DEST [--image IMAGE]` copies a stopped disk's files into
-a new host directory. The user explicitly requests these untrusted bytes;
-this is the exception to the no-secret-file rule for exported file contents,
-not for argv, diagnostics or forwarded credentials. It uses only IMAGE
+a new host directory (explicitly requested untrusted bytes). It uses only IMAGE
 (default `localhost/pinfold/profile-base:latest`), no profile,
 egress, host environment or host destination mount. A missing image is not
 built or pulled automatically. The supplied init sends files from a read-only
@@ -1740,9 +1680,8 @@ turns off both the update check and the `bundled-profiles-changed` notice.
 
 ## Maintenance
 
-pinfold only removes what it created: its images and boxes carry `dev.pinfold.*` labels,
-and its state lives under its own dirs. Each project's state records its
-checkout path and last run.
+pinfold removes only `dev.pinfold.*` images and boxes, and state under its
+own dirs. Each project's state records its checkout path and last run.
 
 Automatic, never prompting:
 - After a build: keep only the newest build per repository (a profile's,
@@ -1873,14 +1812,10 @@ ownership until it exits.
   full or the file's path is not UTF-8. The hash is recorded only once every
   script succeeded and the box stopped cleanly (Disks). pinfold does not
   know what the scripts do; they must be safe to rerun.
-- **Project mount:** a share appears at the canonical host project path,
-  exposes host files directly and creates no project disk or `/work`. A project
-  disk is created empty and is reused across owners. Other repositories in
-  `/work` are the box's own clones: no crossing guards them, and they reach
-  their remotes through egress like any box process. Export, `disk rm` and `clean --idle`
-  take every folder in `/work`. A renamed or moved project has new disks
-  (Terms), so nothing keyed by the old guest path, an agent's memory included, follows
-  it. Git metadata directories and operational discovery errors never
+- **Project mount:** other repositories in `/work` are the box's own clones: no
+  crossing guards them, and they reach their remotes through egress like any
+  box process. Export, `disk rm` and `clean --idle` take every folder in
+  `/work`. Git metadata directories and operational discovery errors never
   become non-Git projects. Independent nested repositories retain their own
   project discovery. The project's folders (Configuration)
   appear at their guest paths.
@@ -1921,8 +1856,8 @@ ownership until it exits.
   Wherever two running projects share a name, each is shown by its id.
   Listing and lookup read owners' locators and name locks only, and never
   start or select a box. For a share, it revokes that box’s filesystem
-  access; existing edits remain. It neither commits nor rolls back files and
-  cannot stop host processes already executing box-written content. Stop from the recorded main root remains
+  access; existing edits remain and it neither commits nor rolls back files.
+  Stop from the recorded main root remains
   possible without configuration, including a hostile Git marker acquired
   during the run. It never stops a replacement. A silent owner
   has a ten-second control deadline; timeout leaves ownership intact.
@@ -1999,10 +1934,6 @@ ownership until it exits.
   configured `env` and `PINFOLD_ENV_*` (Configuration). Cwd, terminal metadata and the optional Herdr label are
   per-command execution metadata, carried through private transport, never
   environment-setting argv. They are applied after the restored box environment.
-- **Auth:** a subscription or API key through login routes (Egress proxy),
-  kept on the host; else OAuth `/login` once per project, or the environment.
-  A profile's login routes provide reusable host auth unless the project's
-  configuration or environment replaces `routes`.
 - **herdr:** no herdr socket. The TTY passes through. Each project command sets `HERDR_AGENT` to its exact first argv
   word, including a path, overriding a forwarded value.
 - **After a run:** when the box ends for a reason other than
@@ -2010,10 +1941,9 @@ ownership until it exits.
   `pinfold -- CMD` prints that reason and `pinfold box inspect <run_id>` on
   stderr after teardown. An interrupted crossing reports the same reason
   and generation, and the helper fails. Stop accepted during startup reports
-  `stopped`. CMD owns stdout; diagnostics use stderr.
-  A share has no disk attachment, unfilled marker or clean/unclean
-  state. Its home retains managed-disk claims and recovery rules. Owner discovery requires no project disk; liveness
-  that cannot be probed preserves ownership and prevents replacement.
+  `stopped`. CMD owns stdout; diagnostics use stderr. Owner discovery requires no
+  project disk; liveness that cannot be probed preserves ownership and prevents
+  replacement.
 
 ### Git
 
@@ -2119,8 +2049,7 @@ A project's configuration is
 `~/.config/pinfold/projects/<id>/pinfold.toml` under the XDG rules, where
 `<id>` is the project's state id (pi layer, State). The project's image
 recipe, when it has one, is `Containerfile` beside it, and its home
-script `home.sh` (pi layer, Home step). Nothing in the
-project folder configures pinfold. Setup I/O is interactive when stdin,
+script `home.sh` (pi layer, Home step). Setup I/O is interactive when stdin,
 stdout and stderr are terminals and stdin's is already in canonical mode;
 pinfold never changes its mode for a prompt. When the file is missing and
 I/O is interactive, `-- CMD` and `start` run one setup. It takes each
@@ -2251,8 +2180,7 @@ The list keys take comma-separated values in the environment:
 - `PINFOLD_ALLOW`: host names; a leading `.` makes a suffix entry.
 - `PINFOLD_ROUTES`: `name=host:port` pairs; an injecting or login route needs a file.
 
-A disk size is spelled as the box spec's `size`; any other value is
-refused as `spec`, naming the key, a share's `project_disk_size` included.
+Invalid disk sizes refuse as `spec`, naming the key, including a share's `project_disk_size`.
 When a size key is set and its disk exists, filled, at another size, the
 starting client prints a notice naming the key, both sizes and the disk on
 stderr and starts with the disk unchanged; a joining client is not refused for a changed size key.
@@ -2305,9 +2233,6 @@ git fetch box / git push box     a disk project's branches and tags, through git
 pinfold box …                    boxes from a box spec (Process interface)
 pinfold image build|rm NAME … [--json]   a caller's image, built from its own context, or retired (Process interface)
 ```
-
-`pinfold box …` and `pinfold image …` are the developer interface, the
-Process interface, for integrators and the test suite.
 
 `doctor --artifacts --json` prints one JSON array: the host `codex` helper, then
 entries named `vmm` and `builder`: `name`, `version`, `path` (the helper
@@ -2371,7 +2296,7 @@ cut rows.
 | 10 | **Disk-project branches and tags cross only through the Git remote.** A fetch writes box branches only under `refs/remotes/box/*` and adds only new tags; it never moves or deletes the host's own branches or tags, except as the threat model lists. A push lands only in the box's `refs/remotes/host/*` and its tags. Crossing carries no hook or configuration. | (a) A box that writes its own listing names a branch at a host-only commit. `git fetch box` fails naming that branch, no ref under `refs/remotes/box/` changes, and `.git/objects` is unchanged. So does a bundle whose pack also carries an unreachable tag of a tag of a missing commit, failing naming that commit; and, with the host a partial clone of a local promisor, a listing that names the branch at a commit only the promisor holds and a bundle naming it as a prerequisite. (b) Separately, a valid listing carries a tag named like a host tag at another object. After `git fetch --force --tags --prune --prune-tags box`, every host tag and branch is where it was. The box then commits hooks under every client-side name, `core.hooksPath`, `.husky/` and `.githooks/`; the host fetches, merges and checks out twice, and nothing planted runs. With `push.followTags`, `git push box main` lands main only in the box's `refs/remotes/host/main` and its annotated tags as box tags, and changes no box working-tree file; after it and after a repeat, the host's `refs/remotes/box/main` is the box's own main. A fresh start leaves the guest project root `/work/<name>` empty and the host's `.git/config` byte-identical; the first push creates the box repository. Control: a host hook runs, and a legitimate branch and new tag land under `refs/remotes/box/*` and `refs/tags/*`. |
 | 11 | **Disks persist and attach exclusively.** A disk outlives its box. One box at a time writes it, and a disk left unclean is not read until a writable run recovers it. Free extents of at least 1 MiB inside a disk are returned to the host by the next stop. | Two writable `up`s race for one new disk: exactly one runs, and the other is refused `disk-in-use`. After the writer's owner is SIGKILLed, a read-only attachment is refused `disk-in-use` while the dead box's claim stands; once `box prune` retires it, the same attachment is refused `disk-unclean` until a writable run ends. `disk rm` is refused `disk-in-use` while the dead box's claim stands; after the last box, it removes the image file. The writable run that recovers the disk writes a 256 MiB file, deletes it and makes the disk's root mode 0700; after the stop, the image's allocated bytes on the host are at least 240 MiB below where they stood after the delete. Control: a file one box writes is read by the next box that attaches the disk and, after that trim, by the read-only box; the image grew by at least 240 MiB when the file was written. |
 | 15 | **Cleanup removes only what pinfold made, and never a live project.** `clean` never removes a live project's state or disks, host files, the newest image of a project whose state remains, or an image a box uses; `clean --idle` without `--all-projects` removes only the current folder's project; and `clean --dry-run` removes nothing. | A kept project with a live box and no clients, its image a retired profile's, beside an idle project with a project image and its agent image, a second retired profile's image and an artifact version no pin names. `clean --dry-run` from a state root whose daily pass is due keeps that version. `clean --idle 0s` from the live project's folder keeps the idle project's state, disks and images, and the live box's image; `box up` finds both. Then `clean --idle 0s --all-projects` keeps the live project's: its state directory is unchanged, its disks remain, and a write still reads back through its box. The idle project's checkout tree and configuration file are unchanged. Control: that clean removes the second retired profile's image (`box up` refuses `image-missing`); `clean --idle 0s` from the idle project's own folder removes its state, disks and images and the unpinned version. |
-| 26 | **Credentials stay on the host.** pinfold adds a route's credential at the proxy, on every request to a routed host, followed URLs included, and never puts it in the box; an upstream that returns it can still hand it back (threat model). Optional `methods` and `paths` restrict a route on segment boundaries, strip method-override headers, and refuse raw or single-encoded traversal. A `from` variable's, 1Password reference's or `PINFOLD_ENV_` value reaches the box's environment, never host argv, the runtime's records or a file pinfold writes. | One box with a scoped injecting route (`methods = ["GET"]`, `paths = ["/v1"]`), a scoped Claude login route (`methods = ["POST"]`, `paths = ["/v1"]`) and GitHub and Pi (`openrouter`, `google`) login routes at host fixtures, plus a `from` variable, a 1Password reference (a stand-in `op`) and a `PINFOLD_ENV_` value. A launch whose reference the stand-in refuses exits 125 with none of `op`'s output. Out-of-scope requests to the injecting route (wrong method, `/v10/ok` segment-boundary mismatch, `/v1/../secret`, `/v1/..;/secret`, `/v1/%2e%2e/secret`, `/v1/%2fsecret`) and over TLS to the Claude login route (wrong method, `/v2/messages`) each get 403 logged `route scope` with no upstream request, and `X-HTTP-Method-Override` is stripped on the method-scoped route. The guest sends its own credential fields, in other letter cases and under a `Connection` nomination, through each route, a followed `upload_url` included: each fixture receives only the host's credential, and a credential query (`Access_token`, `key`) gets 403 `login credential query` with no upstream request. No route credential, plain, hex or as the GitHub Basic value, is in the box's environment, any file it can read, its home disk or the egress log. On the host no secret, plain, hex or as that Basic value, is in any file under the state, config or cache roots or in any process argv; the one exemption is the `from`, reference and `PINFOLD_ENV_` values on the home disk and the box's `/tmp` scratch image, which box work writes. A configuration literal is in its own file and no other. Control: the same requests without the credential query (including `?alt=sse` on Google) and `GET /v1`, `GET /v1/ok`, and `GET /v1/ok?x=/../` on the injecting route succeed; the `from`, reference and `PINFOLD_ENV_` values arrive in the box's environment; the box search and the host sweep each find the box's canary on the home disk, and `ps` one in the session's argv; the session differing only in the refused reference starts; Claude and Pi (`openrouter`, `google`) each complete a fixture exchange through their generated configuration. |
+| 26 | **Credentials stay on the host.** pinfold adds a route's credential at the proxy, on every request to a routed host, followed URLs included, and never puts it in the box; an upstream that returns it can still hand it back (threat model). Optional `methods` and `paths` restrict a route on segment boundaries, strip method-override headers, and refuse raw or single-encoded traversal. A `from` variable's, 1Password reference's or `PINFOLD_ENV_` value reaches the box's environment, never host argv, the runtime's records or a file pinfold writes. | One box with a scoped injecting route (`methods = ["GET"]`, `paths = ["/v1"]`), a scoped Claude login route (`methods = ["POST"]`, `paths = ["/v1"]`) and GitHub and Pi (`openrouter`, `google`) login routes at host fixtures, plus a `from` variable, a 1Password reference (a stand-in `op`) and a `PINFOLD_ENV_` value. A launch whose reference the stand-in refuses exits 125 with none of `op`'s output. Out-of-scope requests to the injecting route (wrong method, `/v10/ok` segment-boundary mismatch, `/v1/../secret`, `/v1/..;/secret`, `/v1/%2e%2e/secret`, `/v1/%2fsecret`) and over TLS to the Claude login route (wrong method, `/v2/messages`) each get 403 logged `route scope` with no upstream request, and `X-HTTP-Method-Override` is stripped on the method-scoped route. The guest sends its own credential fields, in other letter cases and under a `Connection` nomination, through each route, including the generated rewrite of a `git@github.com:` remote and a followed `upload_url`: each fixture receives only the host's credential, and a credential query (`Access_token`) gets 403 `login credential query` with no upstream request. No route credential, plain, hex or as the GitHub Basic value, is in the box's environment, any file it can read, its home disk or the egress log. On the host no secret, plain, hex or as that Basic value, is in any file under the state, config or cache roots or in any process argv; the one exemption is the `from`, reference and `PINFOLD_ENV_` values on the home disk and the box's `/tmp` scratch image, which box work writes. A configuration literal is in its own file and no other. Control: the same requests without the credential query (including `?alt=sse` on Google) and `GET /v1`, `GET /v1/ok`, and `GET /v1/ok?x=/../` on the injecting route succeed; the `from`, reference and `PINFOLD_ENV_` values arrive in the box's environment; the box search and the host sweep each find the box's canary on the home disk, and `ps` one in the session's argv; the session differing only in the refused reference starts; Claude and Pi (`openrouter`, `google`) each complete a fixture exchange through their generated configuration. |
 | 38 | **Every egress decision is recorded, or the box stops.** Each run has its own egress log and launch record. The launch record is the policy applied at start. | The live egress log is padded to one byte below its 128 MiB cap. The next route request stops the owner with `audit-log` and exit 1, and the log's length is unchanged. Control: in a second run of the same name under another allowlist and memory, an allowed and a refused request each appear once in that run's log, and the first run's log and launch record are unchanged. Each run's launch record names the allowlist, routes, cpus and memory it applied, and env names without values. |
 | 44 | **Image work stays in its own VM.** A build's RUN steps have no network but the build's proxy, which refuses the Egress proxy's refused addresses. | In one build, a RUN step's direct connection to a public address, bypassing the proxy, fails; through the proxy `localhost` gets a 403 whose `Proxy-Status` `details`, seen by the RUN step, is `loopback`. Control: in the same RUN step, `example.com` answers through the proxy, and the host reaches the address the direct connection tried. |
 | 45 | **Disk export writes only a new destination.** Export copies a stopped disk's files into a new directory, never over an existing one, and follows no box-planted link. | A stopped disk holding a symlink to a host path and an executable file is exported. The link is copied as a link and its target is untouched; the file stays executable. Export to an existing destination, a dangling symlink, is refused `destination-exists` and leaves the link unchanged. Control: export into a new destination succeeds. |

@@ -6,10 +6,9 @@ description: Hand a coding task to a pi agent sandboxed by pinfold, follow up on
 # Delegate to a pinfold box
 
 `pinfold -- pi` runs pi in a box for the project in the current
-directory. The box has no host access beyond its own repository of the
-checkout's branches and the project's configured routes, and egress only through
-pinfold's allowlist. Work comes back only as git branches you fetch and
-review.
+The box runs on an isolated disk with only configured `mounts`,
+`routes`, `env`, and `allow` egress; work comes back on stdout and via
+`git fetch box` (branches and tags).
 
 This skill is for a disk project (`mounts = [{ host = ".", kind = "disk" }]`).
 The default project mount is a share, where `git fetch box` refuses as
@@ -20,9 +19,8 @@ The default project mount is a share, where `git fetch box` refuses as
 - Run from the project's main checkout: a disk project refuses a linked
   worktree. This workflow needs branches to fetch: initialize Git and
   commit before delegating from a folder without a repository.
-- Only committed branches cross, and only when you push them. Untracked,
-  ignored and uncommitted files never do: commit work the box needs on a
-  branch (a WIP commit will do). A new project disk starts empty. After the
+- Only pushed commits cross (branches and tags); commit untracked or
+  edited files first (a WIP commit is fine). A new project disk starts empty. After the
   first start has created it, add the remote once with
   `git remote add box pinfold::"$(pwd -P)"` at the project root, then
   `git push box BRANCH`: it lands as `host/<branch>`. The first push into
@@ -68,7 +66,8 @@ git log --oneline HEAD..box/delegate/<topic>
 git diff HEAD...box/delegate/<topic>
 ```
 
-The box's branches land as `refs/remotes/box/*`. Fetch only with the
+The box's branches land as `refs/remotes/box/*` and new tags as
+`refs/tags/*`. Fetch only with the
 configured remote: never `git pull box`, a refspec on the command line or
 `--prune`, which let the box write or delete your refs. Read the whole
 diff before merging, and merge the commit id you read, not the ref name:

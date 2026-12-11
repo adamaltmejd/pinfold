@@ -7,15 +7,11 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/pins"
 arch=$(uname -m)
-case $arch in
-aarch64)
-	image=arch/arm64/boot/Image name=Image-$KERNEL
-	;;
-*)
+if [ "$arch" != aarch64 ]; then
 	echo "build.sh: no guest kernel for $arch" >&2
 	exit 1
-	;;
-esac
+fi
+image=arch/arm64/boot/Image name=Image-$KERNEL
 # Fixed build metadata, so a rebuild can be compared with the pinned digest.
 export KBUILD_BUILD_TIMESTAMP='1970-01-01 00:00:00 UTC'
 export KBUILD_BUILD_USER=pinfold KBUILD_BUILD_HOST=pinfold

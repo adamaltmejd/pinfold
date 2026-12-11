@@ -19,14 +19,10 @@ RUN set -eux; \
 # limit fails builds from shared addresses (#385). github.com sometimes
 # answers with a transient HTTP 618, so those requests retry (#554).
 FROM tools AS agent-resolve
-ARG TARGETARCH
 ARG PINFOLD_AGENT_RESOLVE=default
 RUN set -eu; \
     : "$PINFOLD_AGENT_RESOLVE"; \
-    case "${TARGETARCH}" in \
-        arm64) arch=arm64; target=aarch64-unknown-linux-musl ;; \
-        *) echo "unsupported architecture ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
+    arch=arm64; target=aarch64-unknown-linux-musl; \
     github_latest() { \
         location=$(curl -fsS --retry 3 --retry-all-errors -o /dev/null -w '%{redirect_url}' -H 'Cache-Control: no-cache' "https://github.com/$1/releases/latest"); \
         printf '%s\n' "${location#"https://github.com/$1/releases/tag/"}" | grep -Ex "$2"; \
@@ -53,13 +49,9 @@ RUN set -eu; \
     rm -f /tmp/SHA256SUMS /tmp/claude-manifest.json
 
 FROM tools AS agents
-ARG TARGETARCH
 COPY --from=agent-resolve /resolved.json /resolved.json
 RUN set -eu; \
-    case "${TARGETARCH}" in \
-        arm64) target=aarch64-unknown-linux-musl ;; \
-        *) echo "unsupported architecture ${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
+    target=aarch64-unknown-linux-musl; \
     mkdir -p /opt/pinfold/agents; \
     downloads=$(mktemp -d); \
     receipt=/opt/pinfold/agents/install.txt; \
