@@ -156,10 +156,19 @@ pub fn run(command: &mut Command, timeout: Duration) -> Exec {
 /// Spawn `command`, one spawn at a time in this process. On macOS std
 /// makes a child's stdio pipes with `pipe()` and sets CLOEXEC in separate
 /// calls, so a spawn on another thread can inherit them: a refused `box up` then
-/// exits, but the other `box up` holds its stdout open (#379). No user
-/// login reaches it ([`scrub`]).
+/// exits, but the other `box up` holds its stdout open (#379). No inherited
+/// credential variable or `CODEX_HOME` reaches it.
 pub fn spawn(command: &mut Command) -> Child {
-    scrub(command);
+    const MARKS: [&str; 6] = ["TOKEN", "KEY", "SECRET", "PASSWORD", "CREDENTIAL", "AUTH"];
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(|name| {
+            let name = name.to_ascii_uppercase();
+            !name.starts_with("GIT_")
+                && (MARKS.iter().any(|mark| name.contains(mark)) || name == "CODEX_HOME")
+        }) {
+            command.env_remove(name);
+        }
+    }
     static SPAWN: Mutex<()> = Mutex::new(());
     let _spawning = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
     command
@@ -218,24 +227,6 @@ fn remove_vars(command: &mut Command, prefix: &str) {
     }
 }
 
-/// Remove every inherited variable that may hold a credential or locate a
-/// login store, so no user login reaches a command the harness runs. A
-/// test's own variables must not match. `GIT_*` is left whole: removing
-/// `GIT_CONFIG_KEY_n` alone would break Git, and project commands drop the
-/// family (`host_git_env`).
-fn scrub(command: &mut Command) {
-    const MARKS: [&str; 6] = ["TOKEN", "KEY", "SECRET", "PASSWORD", "CREDENTIAL", "AUTH"];
-    for (name, _) in std::env::vars_os() {
-        if name.to_str().is_some_and(|name| {
-            let name = name.to_ascii_uppercase();
-            !name.starts_with("GIT_")
-                && (MARKS.iter().any(|mark| name.contains(mark)) || name == "CODEX_HOME")
-        }) {
-            command.env_remove(name);
-        }
-    }
-}
-
 /// `clean` and `box prune` retire every dead box on the host. A test runs
 /// them only under this lock, so a test holding it (from an owner's SIGKILL
 /// to its own `box prune`) keeps its leftover until then.
@@ -256,7 +247,28 @@ pub struct TestEnv {
 
 impl TestEnv {
     pub fn new(test: &str) -> TestEnv {
-        TestEnv::with_cache(test, Some(suite_cache()))
+        // One shared cache root for the suite run so the pinned guest kernel and
+        // default image are fetched and built once outside any Git work tree.
+        static CACHE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+        let suite_cache = once(&CACHE, || {
+            let mut git = Command::new("git");
+            remove_vars(&mut git, "GIT_");
+            let inside = run(
+                git.current_dir(temp())
+                    .args(["rev-parse", "--show-toplevel"]),
+                COMMAND,
+            );
+            assert_ne!(
+                inside.code,
+                0,
+                "the temp dir {} is inside a Git work tree; set TMPDIR outside it",
+                temp().display()
+            );
+            let cache = temp().join("pinfold-e2e-cache");
+            fs::create_dir_all(&cache).unwrap();
+            cache
+        });
+        TestEnv::with_cache(test, Some(suite_cache))
     }
 
     /// A test with a cache root of its own, inside its directory: its own
@@ -341,18 +353,16 @@ impl TestEnv {
         );
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().expect("box up stdout");
-        let (send, lines) = mpsc::channel();
         // The guard owns the child before anything else can fail.
         let mut up = BoxUp {
             name: name.to_string(),
             roots: self.roots.clone(),
             child: Some(child),
             stdin,
-            lines,
+            lines: forward_lines(stdout),
             ready: Value::Null,
             failed: false,
         };
-        forward_lines(stdout, send);
         up.stdin
             .as_mut()
             .expect("box up stdin")
@@ -451,7 +461,19 @@ impl<'a> Project<'a> {
     pub fn unconfigured(env: &'a TestEnv, name: &str) -> Project<'a> {
         let root = env.root().join(name);
         fs::create_dir(&root).unwrap_or_else(|error| panic!("create {}: {error}", root.display()));
-        host_git_setup(env);
+        let bin = env.root().join("bin");
+        if !bin.exists() {
+            fs::create_dir(&bin).unwrap();
+            std::os::unix::fs::symlink(pinfold(), bin.join("git-remote-pinfold")).unwrap();
+            fs::write(
+                env.root().join("gitconfig"),
+                "[user]\n\tname = e2e\n\temail = e2e@example.invalid\n\
+                 [init]\n\tdefaultBranch = main\n\
+                 [commit]\n\tgpgSign = false\n[tag]\n\tgpgSign = false\n\
+                 [gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",
+            )
+            .unwrap();
+        }
         run(
             git_command(env, &root).args(["init", "-q", "--template="]),
             COMMAND,
@@ -477,7 +499,7 @@ impl<'a> Project<'a> {
     /// `pinfold ARGS` in the project's root, with `VISUAL=true` so `config
     /// edit` exits at once.
     pub fn pinfold(&self, args: &[&str]) -> Exec {
-        run(pinfold_command(self.env, &self.root).args(args), COMMAND)
+        run(&mut self.command(args), COMMAND)
     }
 
     /// `pinfold config --json`, parsed.
@@ -486,10 +508,15 @@ impl<'a> Project<'a> {
         serde_json::from_str(&out).expect("config JSON")
     }
 
-    /// `pinfold ARGS` in the project's root, to spawn.
+    /// `pinfold ARGS` in the project's root, to spawn, with `VISUAL=true` so
+    /// `config edit` exits at once.
     pub fn command(&self, args: &[&str]) -> Command {
-        let mut command = pinfold_command(self.env, &self.root);
-        command.args(args);
+        let mut command = self.env.command();
+        host_git_env(self.env, &mut command);
+        command
+            .current_dir(&self.root)
+            .env("VISUAL", "true")
+            .args(args);
         command
     }
 
@@ -508,8 +535,7 @@ impl<'a> Project<'a> {
 
 impl Drop for Project<'_> {
     fn drop(&mut self) {
-        let mut stop = pinfold_command(self.env, &self.root);
-        stop.arg("stop");
+        let mut stop = self.command(&["stop"]);
         let mut toplevel = git_command(self.env, &self.root);
         toplevel.args(["rev-parse", "--show-toplevel"]);
         let root = self.root.clone();
@@ -568,8 +594,7 @@ impl Client {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::inherit()),
         );
-        let (send, lines) = mpsc::channel();
-        forward_lines(child.stdout.take().expect("client stdout"), send);
+        let lines = forward_lines(child.stdout.take().expect("client stdout"));
         Client {
             stdin: child.stdin.take(),
             child,
@@ -625,7 +650,8 @@ impl Drop for Client {
 }
 
 /// Send each line `stdout` prints, from a thread of its own.
-fn forward_lines(stdout: impl Read + Send + 'static, send: mpsc::Sender<String>) {
+fn forward_lines(stdout: impl Read + Send + 'static) -> Receiver<String> {
+    let (send, lines) = mpsc::channel();
     thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if send.send(line).is_err() {
@@ -633,32 +659,7 @@ fn forward_lines(stdout: impl Read + Send + 'static, send: mpsc::Sender<String>)
             }
         }
     });
-}
-
-/// The test's throwaway Git configuration and its `git-remote-pinfold`
-/// link, made once per test.
-fn host_git_setup(env: &TestEnv) {
-    let bin = env.root().join("bin");
-    if bin.exists() {
-        return;
-    }
-    fs::create_dir(&bin).unwrap();
-    std::os::unix::fs::symlink(pinfold(), bin.join("git-remote-pinfold")).unwrap();
-    fs::write(
-        env.root().join("gitconfig"),
-        "[user]\n\tname = e2e\n\temail = e2e@example.invalid\n\
-         [init]\n\tdefaultBranch = main\n\
-         [commit]\n\tgpgSign = false\n[tag]\n\tgpgSign = false\n\
-         [gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",
-    )
-    .unwrap();
-}
-
-fn pinfold_command(env: &TestEnv, root: &Path) -> Command {
-    let mut command = env.command();
-    host_git_env(env, &mut command);
-    command.current_dir(root).env("VISUAL", "true");
-    command
+    lines
 }
 
 fn git_command(env: &TestEnv, root: &Path) -> Command {
@@ -777,33 +778,6 @@ pub fn json_lines(text: &str) -> Vec<Value> {
 /// the runtime wants real paths.
 fn temp() -> PathBuf {
     fs::canonicalize(std::env::temp_dir()).expect("canonicalize the temp dir")
-}
-
-/// One cache root for the whole suite run, so the pinned guest kernel and
-/// the default image are fetched and built once. It lives with
-/// the runner's temp files and is reused by later runs.
-fn suite_cache() -> &'static Path {
-    static CACHE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-    once(&CACHE, || {
-        // A project discovers an enclosing repository; the suite's own
-        // must have none.
-        let mut git = Command::new("git");
-        remove_vars(&mut git, "GIT_");
-        let inside = run(
-            git.current_dir(temp())
-                .args(["rev-parse", "--show-toplevel"]),
-            COMMAND,
-        );
-        assert_ne!(
-            inside.code,
-            0,
-            "the temp dir {} is inside a Git work tree; set TMPDIR outside it",
-            temp().display()
-        );
-        let cache = temp().join("pinfold-e2e-cache");
-        fs::create_dir_all(&cache).unwrap();
-        cache
-    })
 }
 
 /// The built-in `base` profile's image, in any cache.
@@ -995,9 +969,11 @@ pub struct Leftover {
 }
 
 impl Leftover {
-    /// A leftover found by `box list`, whose owner the test killed itself.
-    pub fn listed(env: &TestEnv, line: &Value) -> Leftover {
-        Leftover {
+    /// SIGKILL a leftover owner found by `box list`, once `box list` shows that
+    /// pid still owning this generation: a pid from an earlier listing may since
+    /// be another process's.
+    pub fn kill_listed(env: &TestEnv, line: &Value) -> Leftover {
+        let leftover = Leftover {
             name: line["name"].as_str().expect("name").to_string(),
             run_id: line["labels"]["dev.pinfold.generation"]
                 .as_str()
@@ -1005,7 +981,24 @@ impl Leftover {
                 .to_string(),
             owner: line["owner"].as_u64().expect("owner") as u32,
             roots: env.roots.clone(),
-        }
+        };
+        let out = list_generation(leftover.roots.command(), &leftover.run_id);
+        let listed = json_lines(&out.stdout);
+        assert!(
+            out.code == 0
+                && listed.len() == 1
+                && listed[0]["owner"] == leftover.owner
+                && listed[0]["owner_alive"] == true,
+            "owner {} of generation {} before its SIGKILL: {out:?}",
+            leftover.owner,
+            leftover.run_id
+        );
+        let kill = run(
+            Command::new("kill").args(["-KILL", &leftover.owner.to_string()]),
+            COMMAND,
+        );
+        assert_eq!(kill.code, 0, "kill the project owner: {kill:?}");
+        leftover
     }
 
     pub fn run_id(&self) -> &str {
@@ -1015,27 +1008,6 @@ impl Leftover {
     /// The killed owner's pid.
     pub fn owner(&self) -> u32 {
         self.owner
-    }
-
-    /// SIGKILL the owner, once `box list` shows that pid still owning this
-    /// generation: a pid from an earlier listing may since be another
-    /// process's. A short window between the check and the kill remains.
-    pub fn kill(&self) -> Exec {
-        let out = list_generation(self.roots.command(), &self.run_id);
-        let listed = json_lines(&out.stdout);
-        assert!(
-            out.code == 0
-                && listed.len() == 1
-                && listed[0]["owner"] == self.owner
-                && listed[0]["owner_alive"] == true,
-            "owner {} of generation {} before its SIGKILL: {out:?}",
-            self.owner,
-            self.run_id
-        );
-        run(
-            Command::new("kill").args(["-KILL", &self.owner.to_string()]),
-            COMMAND,
-        )
     }
 }
 
@@ -1259,18 +1231,18 @@ fn serve(
         target: target.clone(),
         headers,
     });
-    if let Answer::Hold = answer {
-        let _ = held.send(Held::Arrived);
-        // Only EOF is a close. No read timeout: the wait for it is
-        // [`Fixture::held`]'s, which starts when the test asks.
-        if stream.set_read_timeout(None).is_ok()
-            && std::io::copy(&mut reader, &mut std::io::sink()).is_ok()
-        {
-            let _ = held.send(Held::Closed);
-        }
-        return;
-    }
     let (status, body) = match answer {
+        Answer::Hold => {
+            let _ = held.send(Held::Arrived);
+            // Only EOF is a close. No read timeout: the wait for it is
+            // [`Fixture::held`]'s, which starts when the test asks.
+            if stream.set_read_timeout(None).is_ok()
+                && std::io::copy(&mut reader, &mut std::io::sink()).is_ok()
+            {
+                let _ = held.send(Held::Closed);
+            }
+            return;
+        }
         Answer::Status(status) => (*status, String::new()),
         Answer::Github => (
             200,
@@ -1285,7 +1257,6 @@ fn serve(
             (200, model_reply(&target, reply))
         }
         Answer::Model(..) => (400, String::new()),
-        Answer::Hold => unreachable!("answered above"),
     };
     let _ = (&stream).write_all(
         format!(

@@ -122,9 +122,7 @@ fn project_client_exits_125(env: &TestEnv) {
     );
     let listed = json_lines(&listed.stdout);
     assert_eq!(listed.len(), 1, "boxes of project {id}: {listed:?}");
-    let leftover = Leftover::listed(env, &listed[0]);
-    let kill = leftover.kill();
-    assert_eq!(kill.code, 0, "kill the project owner: {kill:?}");
+    let leftover = Leftover::kill_listed(env, &listed[0]);
 
     // `finish` closes stdin, which `sleep` never reads.
     assert_eq!(client.finish(), 125, "the client after its owner's SIGKILL");
