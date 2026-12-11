@@ -1457,6 +1457,23 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
     })
 }
 
+/// The canonical project root the current directory targets.
+pub(crate) fn current_project_root() -> io::Result<PathBuf> {
+    here()
+}
+
+/// The project's live box name and published run id (`generation`), if an owner
+/// is currently alive for `root`.
+pub(crate) fn live_box(root: &Path) -> io::Result<Option<(String, Option<String>)>> {
+    let Some(locator) = read_locator(root)? else {
+        return Ok(None);
+    };
+    if !ownership::name_alive(&locator.name)? {
+        return Ok(None);
+    }
+    Ok(Some((locator.name, locator.generation)))
+}
+
 /// The canonical project root `stop` without a name targets.
 fn here() -> io::Result<PathBuf> {
     let cwd = state::canonical(&std::env::current_dir()?)?;

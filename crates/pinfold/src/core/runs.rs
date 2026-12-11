@@ -259,6 +259,37 @@ impl Cursor {
     }
 }
 
+/// The newest run id with an egress log recorded for `project_id`, if any.
+pub fn latest_for_project(project_id: &str) -> io::Result<Option<String>> {
+    let mut best: Option<(String, Option<std::time::SystemTime>, String)> = None;
+    for entry in dirs::entries(&dirs::runs_dir()?)? {
+        let path = entry.path();
+        let Some(run_id) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !valid_id(run_id) || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let Some(("available", launch)) = read_record(&path, LAUNCH) else {
+            continue;
+        };
+        if launch["labels"]["dev.pinfold.project"].as_str() != Some(project_id)
+            || launch["egress"].is_null()
+        {
+            continue;
+        }
+        let time = launch["time"].as_str().unwrap_or_default().to_string();
+        let mtime = fs::symlink_metadata(path.join(LAUNCH))
+            .ok()
+            .and_then(|metadata| metadata.modified().ok());
+        let candidate = (time, mtime, run_id.to_string());
+        if best.as_ref().is_none_or(|current| candidate > *current) {
+            best = Some(candidate);
+        }
+    }
+    Ok(best.map(|(_, _, run_id)| run_id))
+}
+
 /// `box events`: the log's complete lines after `after`, at most `limit`
 /// and [`LIMIT_BYTES`]. `None` for a run with no records.
 pub fn events(
@@ -315,6 +346,25 @@ pub fn events(
 /// `{"next":CURSOR,"event":{…}}` from `after` until `terminal.json` appears,
 /// the run is no longer live, or stdout closes. `None` for a run with no records.
 pub fn follow_events(run_id: &str, after: Option<Cursor>) -> io::Result<Option<()>> {
+    let mut stdout = io::stdout();
+    follow_events_with(run_id, after, |cursor, event| {
+        let record = serde_json::json!({
+            "next": cursor,
+            "event": event,
+        });
+        writeln!(stdout, "{record}")?;
+        stdout.flush()
+    })
+}
+
+/// Stream complete egress-log lines from `after` to `emit`, returning `Ok(Some(()))`
+/// when `terminal.json` appears, the run's box ends, `emit` hits `BrokenPipe`,
+/// or stdout closes. `None` for a run with no records.
+pub fn follow_events_with(
+    run_id: &str,
+    after: Option<Cursor>,
+    mut emit: impl FnMut(&str, &serde_json::Value) -> io::Result<()>,
+) -> io::Result<Option<()>> {
     let Some(records) = Records::read(run_id)? else {
         return Ok(None);
     };
@@ -332,17 +382,14 @@ pub fn follow_events(run_id: &str, after: Option<Cursor>) -> io::Result<Option<(
     };
     let mut offset = after.map_or(0, |cursor| cursor.0);
     let mut reader = BufReader::new(log);
-    let mut stdout = io::stdout();
+    let stdout = io::stdout();
     let mut done_once = false;
     loop {
         reader.seek(SeekFrom::Start(offset))?;
         while let Some((event, consumed)) = next_event(&mut reader)? {
             offset += consumed;
-            let record = serde_json::json!({
-                "next": Cursor(offset).format(run_id),
-                "event": event,
-            });
-            match writeln!(stdout, "{record}").and_then(|()| stdout.flush()) {
+            let cursor = Cursor(offset).format(run_id);
+            match emit(&cursor, &event) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(Some(())),
                 Err(error) => return Err(error),
