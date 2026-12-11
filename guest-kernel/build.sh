@@ -1,35 +1,26 @@
 #!/bin/sh
 # Builds pinfold's arm64 Linux guest kernel (Image-$KERNEL for
 # Virtualization.framework) into the directory $1. Runs natively on Linux
-# aarch64. Pins are in ./pins, the Firecracker guest-config version in
-# vmm.toml. GUEST_FIRECRACKER and GUEST_CONFIG_SHA256 build for a version
-# vmm.toml does not pin yet, so its release exists before the nightly repin
-# moves to it.
+# aarch64. Pins are in ./pins and the kernel config is in ./config.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/pins"
-FIRECRACKER=v$(sed -n 's/^version = "\([^+"]*\)+[^"]*"$/\1/p' "$here/../crates/pinfold/vmm.toml")
-FIRECRACKER=${GUEST_FIRECRACKER:-$FIRECRACKER}
 arch=$(uname -m)
 case $arch in
 aarch64)
-	CONFIG_SHA256=$AARCH64_CONFIG_SHA256
-	# Spec: virtio-fs for shares.
-	image=arch/arm64/boot/Image name=Image-$KERNEL edits='-e VIRTIO_FS'
+	image=arch/arm64/boot/Image name=Image-$KERNEL
 	;;
 *)
 	echo "build.sh: no guest kernel for $arch" >&2
 	exit 1
 	;;
 esac
-CONFIG_SHA256=${GUEST_CONFIG_SHA256:-$CONFIG_SHA256}
 # Fixed build metadata, so a rebuild can be compared with the pinned digest.
 export KBUILD_BUILD_TIMESTAMP='1970-01-01 00:00:00 UTC'
 export KBUILD_BUILD_USER=pinfold KBUILD_BUILD_HOST=pinfold
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
-series=${KERNEL%.*}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -50,14 +41,17 @@ GNUPGHOME=$work gpgv --keyring "$work/gregkh.gpg" linux.tar.sign linux.tar
 tar -xf linux.tar
 cd "linux-$KERNEL"
 
-fetch .config "https://raw.githubusercontent.com/firecracker-microvm/firecracker/$FIRECRACKER/resources/guest_configs/microvm-kernel-ci-$arch-$series.config"
-echo "$CONFIG_SHA256  .config" | sha256sum -c --quiet -
-# Spec: the config at /proc/config.gz, no vsock loopback (guarantee 1).
-./scripts/config -e IKCONFIG -e IKCONFIG_PROC -d VSOCKETS_LOOPBACK $edits
+cp "$here/config" .config
 make -s olddefconfig
+# Spec: the config at /proc/config.gz, no vsock loopback (guarantee 1),
+# virtio-fs for shares, balloon/PSI for memory, user namespaces disabled via sysctl.
 grep -qx 'CONFIG_IKCONFIG_PROC=y' .config
 grep -qx '# CONFIG_VSOCKETS_LOOPBACK is not set' .config
 grep -qx 'CONFIG_VIRTIO_FS=y' .config
+grep -qx 'CONFIG_VIRTIO_BALLOON=y' .config
+grep -qx 'CONFIG_PSI=y' .config
+grep -qx 'CONFIG_USER_NS=y' .config
+grep -qx '# CONFIG_VIRTIO_NET is not set' .config
 make -s -j"$(nproc)" "${image##*/}"
 
 cp "$image" "$out/$name"
