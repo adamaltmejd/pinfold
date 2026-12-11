@@ -833,7 +833,6 @@ async fn run_job(
                     virtiofs: false,
                     guest: guest.into(),
                     writable: guest == "/work",
-                    fresh: false,
                     deferred: false,
                 })
                 .collect();

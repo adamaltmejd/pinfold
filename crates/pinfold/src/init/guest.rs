@@ -18,7 +18,7 @@
 //! - Boot (guest dials host port [`BOOT_PORT`]): host sends BOOT (uid u32,
 //!   gid u32, relay u8 for a box with a proxy, root device, `/tmp` device
 //!   (empty for a tmpfs `/tmp`), attachment count u32, then device, guest
-//!   path, writable u8, fresh u8, deferred u8, virtio-fs u8 each (with
+//!   path, writable u8, deferred u8, virtio-fs u8 each (with
 //!   virtio-fs, the device is the virtio-fs tag); fill count u32, then
 //!   each fill's guest path and a missing u8; directory count u32, then
 //!   each directory's disk guest root and relative path; the box CA, empty

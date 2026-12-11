@@ -63,7 +63,6 @@ impl Drives {
                 virtiofs: false,
                 guest: crate::core::plan::guest_path(&disk.guest),
                 writable: !disk.readonly,
-                fresh: !disk.readonly && disk::unfilled(&disk.name)?,
                 deferred: false,
             });
         }
@@ -78,7 +77,6 @@ impl Drives {
                 deferred: generated.contains(&guest),
                 guest,
                 writable,
-                fresh: false,
             });
         }
         images.push((tmp.to_path_buf(), true));

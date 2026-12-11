@@ -70,7 +70,6 @@ pub(crate) struct BootAttachment {
     pub(crate) virtiofs: bool,
     pub(crate) guest: PathBuf,
     pub(crate) writable: bool,
-    pub(crate) fresh: bool,
     pub(crate) deferred: bool,
 }
 
@@ -118,7 +117,6 @@ impl BootFrame<'_> {
             put(&mut payload, attachment.device.as_bytes());
             put(&mut payload, attachment.guest.as_os_str().as_bytes());
             payload.push(u8::from(attachment.writable));
-            payload.push(u8::from(attachment.fresh));
             payload.push(u8::from(attachment.deferred));
             payload.push(u8::from(attachment.virtiofs));
         }
@@ -153,9 +151,8 @@ impl BootRequest {
         for _ in 0..fields.u32()? {
             let source = fields.bytes()?.to_vec();
             let guest = guest_path(&mut fields)?;
-            let (writable, fresh, deferred) =
+            let (writable, deferred, virtiofs) =
                 (fields.u8()? != 0, fields.u8()? != 0, fields.u8()? != 0);
-            let virtiofs = fields.u8()? != 0;
             attachments.push(BootAttachment {
                 device: if virtiofs {
                     tag(&source)?
@@ -165,7 +162,6 @@ impl BootRequest {
                 virtiofs,
                 guest,
                 writable,
-                fresh,
                 deferred,
             });
         }

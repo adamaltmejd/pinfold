@@ -122,7 +122,31 @@ pub fn install_dir(dir: &Path, fill: impl FnOnce(&Path) -> io::Result<()>) -> io
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging)?;
     let filled = fill(&staging).and_then(|()| {
-        fs::write(staging.join(MANIFEST), manifest(&staging)?)?;
+        fn walk(root: &Path, dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if entry.file_type()?.is_dir() {
+                    walk(root, &path, files)?;
+                } else {
+                    files.push(
+                        path.strip_prefix(root)
+                            .expect("a read_dir path stays under root")
+                            .to_path_buf(),
+                    );
+                }
+            }
+            Ok(())
+        }
+        let mut files = Vec::new();
+        walk(&staging, &staging, &mut files)?;
+        files.sort();
+        let mut manifest = Vec::new();
+        for file in files {
+            manifest.extend_from_slice(file.as_os_str().as_bytes());
+            manifest.push(b'\n');
+        }
+        fs::write(staging.join(MANIFEST), manifest)?;
         fs::rename(&staging, dir)
     });
     if let Err(error) = filled {
@@ -149,36 +173,6 @@ pub fn installed(dir: &Path) -> io::Result<bool> {
         .all(|line| dir.join(OsStr::from_bytes(line)).exists()))
 }
 
-/// The manifest bytes for the install staging at `dir`: every file below it,
-/// relative to it, sorted, one per line.
-fn manifest(dir: &Path) -> io::Result<Vec<u8>> {
-    fn walk(root: &Path, dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if entry.file_type()?.is_dir() {
-                walk(root, &path, files)?;
-            } else {
-                files.push(
-                    path.strip_prefix(root)
-                        .expect("a read_dir path stays under root")
-                        .to_path_buf(),
-                );
-            }
-        }
-        Ok(())
-    }
-    let mut files = Vec::new();
-    walk(dir, dir, &mut files)?;
-    files.sort();
-    let mut manifest = Vec::new();
-    for file in files {
-        manifest.extend_from_slice(file.as_os_str().as_bytes());
-        manifest.push(b'\n');
-    }
-    Ok(manifest)
-}
-
 /// The entries of `dir`; a missing `dir` has none.
 pub fn entries(dir: &Path) -> io::Result<Vec<fs::DirEntry>> {
     match fs::read_dir(dir) {
@@ -196,7 +190,6 @@ fn xdg(variable: &str, fallback: &str) -> io::Result<PathBuf> {
     Ok(base.join("pinfold"))
 }
 
-/// The user's home directory.
 pub(crate) fn home() -> io::Result<PathBuf> {
     std::env::home_dir()
         .ok_or_else(|| io::Error::other("HOME is not set and the uid has no passwd entry"))
