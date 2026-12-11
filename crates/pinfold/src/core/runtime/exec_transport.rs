@@ -1,6 +1,6 @@
 //! Framed command stdio over a box's exec connection.
 
-use crate::core::pipe::check_cancel;
+use crate::core::pipe::{check_cancel, write_all};
 use crate::core::process::StdioRelay;
 use crate::core::runtime::terminal::{Raw, Winch, window};
 use crate::formatting::terminal_text;
@@ -8,9 +8,7 @@ use crate::init::exec_wire::{
     EXEC, EXIT, FAILED, RESIZE, STDERR, STDIN, STDIN_END, STDOUT, write_frame,
 };
 use crate::init::wire::put;
-use nix::errno::Errno;
 use nix::libc;
-use nix::poll::{PollFd, PollFlags, poll};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
@@ -61,23 +59,7 @@ pub fn exec(
     write_frame(&mut frame, EXEC, &payload)?;
     // Cancellation must end the frame before any write that could complete
     // it.
-    let mut sent = 0;
-    while sent < frame.len() {
-        cancel.map_or(Ok(()), check_cancel)?;
-        match (&mut &*connection).write(&frame[sent..]) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(written) => sent += written,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                let mut ready = [PollFd::new(connection.as_fd(), PollFlags::POLLOUT)];
-                match poll(&mut ready, 100u16) {
-                    Ok(_) | Err(Errno::EINTR) => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
+    write_all(&mut &*connection, &frame, None, cancel, "exec")?;
 
     relay(connection, context, [stdin, stdout, stderr], winch.as_ref())
 }

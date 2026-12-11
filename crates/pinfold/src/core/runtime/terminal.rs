@@ -1,7 +1,7 @@
 //! Host terminal setup for the exec transport.
 
 use std::io::{self, IsTerminal};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -109,14 +109,13 @@ extern "C" fn on_winch(_: libc::c_int) {
 /// drop.
 pub(super) struct Winch {
     pub(super) read: io::PipeReader,
-    _write: OwnedFd,
+    _write: io::PipeWriter,
     previous: libc::sigaction,
 }
 
 impl Winch {
     pub(super) fn install() -> io::Result<Winch> {
         let (read, write) = crate::core::process::pipe()?;
-        let write = OwnedFd::from(write);
         crate::core::pipe::nonblocking(&write, "window-size")?;
         WINCH.store(write.as_raw_fd(), Ordering::Relaxed);
         // SAFETY: installs a handler that makes only async-signal-safe calls.

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{oneshot, watch};
 
-use super::balloon::{self, Controller, Sample};
+use super::balloon::{self, Controller};
 use super::{Config, Connector, Event, State, Vm, formatter};
 use crate::core::disk::{Directory, Fill, Seeding};
 use crate::core::image::preparation;
@@ -515,9 +515,8 @@ fn watch_vm(
         .or_else(|| {
             let (stream, reader) = heartbeat.as_mut()?;
             let standing = beat(stream, reader, |payload| {
-                if let Some(sample) = Sample::decode(payload)
-                    && let Some(target) =
-                        controller.sample(&sample, balloon::host_pressure(), Instant::now())
+                if let Some(target) =
+                    controller.sample(payload, balloon::host_pressure(), Instant::now())
                 {
                     running.set_balloon(target);
                 }
