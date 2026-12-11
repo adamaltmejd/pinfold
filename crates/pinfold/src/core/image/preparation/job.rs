@@ -145,19 +145,6 @@ impl Inputs {
         catalog::discovery(&serde_json::to_vec(&serde_json::json!({
             "resolutions": self.local_resolutions()
         }))?)?;
-        let ids: BTreeSet<_> = self
-            .served
-            .iter()
-            .map(|index| self.contexts[*index].digest.as_str())
-            .collect();
-        let mut budget = InputBudget::new(catalog::METADATA_BYTES);
-        for image in self
-            .metadata
-            .iter()
-            .filter(|image| ids.contains(image.id.as_str()))
-        {
-            budget.charge(image.config.len() as u64)?;
-        }
         self.metadata
             .iter()
             .find(|image| image.id == id)
@@ -390,15 +377,10 @@ async fn run_transaction(
     let worker_cancel = cancel.clone();
     tokio::task::spawn_blocking(move || {
         check_cancel(&worker_cancel)?;
-        match converted {
-            Some((path, sha, bytes, recipe)) => catalog::publish(
-                verified,
-                Some((&path, &sha, bytes, &recipe)),
-                &request.tags,
-                &worker_cancel,
-            ),
-            None => catalog::publish(verified, None, &request.tags, &worker_cancel),
-        }
+        let root = converted.as_ref().map(|(path, sha, bytes, recipe)| {
+            (path.as_path(), sha.as_str(), *bytes, recipe.as_str())
+        });
+        catalog::publish(verified, root, &request.tags, &worker_cancel)
     })
     .await
     .map_err(io::Error::other)?
@@ -414,7 +396,10 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
         crate::core::absent_ok(fs::remove_file(&cache_disk))?;
         crate::core::absent_ok(fs::remove_file(cache.join("work-template.ext4")))?;
     }
-    mark_unclean(&dirty)?;
+    let mut marker = File::create(&dirty)?;
+    marker.write_all(b"in-use\n")?;
+    marker.sync_all()?;
+    File::open(cache)?.sync_all()?;
     if !cache_disk.exists() {
         boot.empty_disk(&cache_disk, CACHE_BYTES, cancel)?;
     }
@@ -423,7 +408,7 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
     let mut budget = InputBudget::new(INPUT_BYTES);
     catalog::directory(&input.join("context"))?;
     copy_tree(
-        &fs::canonicalize(&request.context)?,
+        &request.context,
         &input.join("context"),
         cancel,
         &mut budget,
@@ -935,13 +920,6 @@ async fn run_job(
         clean_cache(prepared, cancel).await?;
     }
     Ok(received)
-}
-
-fn mark_unclean(dirty: &Path) -> io::Result<()> {
-    let mut marker = File::create(dirty)?;
-    marker.write_all(b"in-use\n")?;
-    marker.sync_all()?;
-    File::open(dirty.parent().expect("cache marker has a parent"))?.sync_all()
 }
 
 async fn clean_cache(prepared: &Prepared, cancel: &Arc<AtomicBool>) -> io::Result<()> {

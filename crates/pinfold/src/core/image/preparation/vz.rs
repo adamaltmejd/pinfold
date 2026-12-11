@@ -121,13 +121,11 @@ impl Vm {
 
     /// The guest's first boot connection.
     pub(super) async fn boot(&mut self) -> io::Result<UnixStream> {
-        let boot = self.boot.as_mut().expect("one boot connection");
-        let stream = tokio::select! {
+        let boot = self.boot.take().expect("one boot connection");
+        tokio::select! {
             stream = boot => stream.map_err(|_| io::Error::other("the job VM ended before its boot")),
             error = failure(&mut self.failure) => Err(error),
-        };
-        self.boot = None;
-        stream
+        }
     }
 
     /// A guest restart or a stop the owner did not request.
