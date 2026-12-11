@@ -27,19 +27,14 @@ pub struct Issued {
     pub key: PrivateKeyDer<'static>,
 }
 
-fn fail<E>(_: E) -> io::Error {
-    io::Error::other("box CA: key generation failed")
-}
-
-/// Issue a CA named for `label` and one leaf naming every host in `hosts`,
-/// valid from a day before `now` for 397 days.
 pub fn issue(hosts: &[String], label: &str, now: u64) -> io::Result<Issued> {
     let rng = SystemRandom::new();
+    let fail = || io::Error::other("box CA: key generation failed");
     let generate = || -> io::Result<_> {
-        let pkcs8 =
-            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).map_err(fail)?;
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
+            .map_err(|_| fail())?;
         let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng)
-            .map_err(fail)?;
+            .map_err(|_| fail())?;
         Ok((pkcs8, key))
     };
     let (_, ca_key) = generate()?;
@@ -148,19 +143,15 @@ fn name(common: &str) -> Vec<u8> {
 
 /// UTCTime through 2049, GeneralizedTime after (RFC 5280, 4.1.2.5).
 fn time(seconds: u64) -> Vec<u8> {
-    let seconds = seconds as i64;
-    let (year, month, day) = crate::core::civil_from_days(seconds.div_euclid(86_400));
-    let time = seconds.rem_euclid(86_400);
-    let rest = format!(
-        "{month:02}{day:02}{:02}{:02}{:02}Z",
-        time / 3_600,
-        time % 3_600 / 60,
-        time % 60
-    );
-    if year < 2050 {
-        tlv(0x17, format!("{:02}{rest}", year % 100).as_bytes())
+    let stamp = crate::core::rfc3339(seconds as i64);
+    let compact: String = stamp
+        .chars()
+        .filter(|c| !matches!(c, '-' | 'T' | ':'))
+        .collect();
+    if &stamp[..4] < "2050" {
+        tlv(0x17, &compact.as_bytes()[2..])
     } else {
-        tlv(0x18, format!("{year:04}{rest}").as_bytes())
+        tlv(0x18, compact.as_bytes())
     }
 }
 
