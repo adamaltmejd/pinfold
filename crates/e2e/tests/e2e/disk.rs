@@ -37,9 +37,14 @@ fn disks_persist_and_attach_exclusively() {
     // `unmount` instead of at mount; PID 1 cannot open the private root.
     // Sabotage (run): stop init's `trim` after its first range. One range
     // is 128 MiB, under the 240 MiB the check needs, wherever the file sits.
-    // The writable recovery run and the read-only run after it are the
-    // positive controls; the image's growth by the written file is the
-    // reclaim's.
+    // Sabotage (not run): in core/disk.rs's `resize`, drop the attachment,
+    // unclean, or shrink guard; `disk resize` then succeeds instead of
+    // refusing `disk-in-use`, `disk-unclean`, or `spec`.
+    // Sabotage (not run): in init/formatter.rs's `RESIZE`, skip
+    // `resize2fs`; the guest `stat -f` size stays below 1 GiB after resize.
+    // The writable recovery run, `disk resize` to 2G, and the read-only run
+    // after it are the positive controls; the image's growth by the written
+    // file is the reclaim's.
     base_image();
     let env = TestEnv::new("disk-attach");
     let disk = format!("e2e-{}-attach", std::process::id());
@@ -105,11 +110,35 @@ fn disks_persist_and_attach_exclusively() {
         "{}",
         lines[0]
     );
+    let resize = |env: &TestEnv, size: &str| {
+        let out = run(
+            env.command()
+                .args(["disk", "resize", &disk, size, "--json"]),
+            COMMAND,
+        );
+        (out.code, json_lines(&out.stdout))
+    };
+    let (code, lines) = resize(&env, "2G");
+    assert_eq!(code, 1, "{lines:?}");
+    assert_eq!(
+        (&lines[0]["event"], &lines[0]["reason"]),
+        (&json!("refused"), &json!("disk-in-use")),
+        "{}",
+        lines[0]
+    );
     let pruned = run(env.command().args(["box", "prune"]), COMMAND);
     assert_eq!(pruned.code, 0, "{pruned:?}");
     assert_eq!(
         refusal(env.start(&spec(&reader, &disk, true))),
         "disk-unclean"
+    );
+    let (code, lines) = resize(&env, "2G");
+    assert_eq!(code, 1, "{lines:?}");
+    assert_eq!(
+        (&lines[0]["event"], &lines[0]["reason"]),
+        (&json!("refused"), &json!("disk-unclean")),
+        "{}",
+        lines[0]
     );
     // Only now: the guard's cleanup could itself retire the claim.
     drop(hold);
@@ -162,10 +191,72 @@ fn disks_persist_and_attach_exclusively() {
     let stopped = allocated();
     assert!(stopped + MOVED <= deleted, "{deleted} -> {stopped}");
 
+    // Grow the clean stopped 1G disk to 2G offline, verify ext4 usage in
+    // `disk list`, and refuse shrinking back to 1G.
+    let (code, lines) = resize(&env, "2G");
+    assert_eq!(code, 0, "{lines:?}");
+    assert_eq!(
+        (
+            &lines[0]["event"],
+            &lines[0]["old_size"],
+            &lines[0]["new_size"]
+        ),
+        (&json!("resized"), &json!(1u64 << 30), &json!(2u64 << 30)),
+        "{}",
+        lines[0]
+    );
+    assert_eq!(fs::metadata(&image).unwrap().len(), 2u64 << 30);
+    let listed = run(env.command().args(["disk", "list", "--json"]), COMMAND);
+    assert_eq!(listed.code, 0, "{listed:?}");
+    let listed_disk = json_lines(&listed.stdout)
+        .into_iter()
+        .find(|entry| entry["name"] == disk)
+        .expect("resized disk in disk list");
+    assert_eq!(listed_disk["size"], json!(2u64 << 30));
+    assert_eq!(listed_disk["clean"], json!(true));
+    assert!(
+        listed_disk["used"].as_u64().is_some_and(|used| used > 0),
+        "{listed_disk}"
+    );
+    assert!(
+        listed_disk["free"]
+            .as_u64()
+            .is_some_and(|free| free > (1u64 << 30)),
+        "{listed_disk}"
+    );
+    assert!(
+        listed_disk["inodes_total"]
+            .as_u64()
+            .is_some_and(|total| total > 0)
+            && listed_disk["inodes_used"]
+                .as_u64()
+                .is_some_and(|used| used > 0),
+        "{listed_disk}"
+    );
+    let (code, lines) = resize(&env, "1G");
+    assert_eq!(code, 1, "{lines:?}");
+    assert_eq!(
+        (&lines[0]["event"], &lines[0]["reason"]),
+        (&json!("refused"), &json!("spec")),
+        "{}",
+        lines[0]
+    );
+    assert_eq!(fs::metadata(&image).unwrap().len(), 2u64 << 30);
+
     // After the writable run ends with `down`, a read-only one comes up
-    // and reads the file the trim kept.
+    // and reads the file the trim kept and the expanded ext4 filesystem.
     let reading = env.up(&spec(&reader, &disk, true));
     assert_eq!(read(&reader), marker);
+    let fs_stat = env.exec(&reader, &["stat", "-f", "-c", "%b %S", "/data"]);
+    assert_eq!(fs_stat.code, 0, "{fs_stat:?}");
+    let mut parts = fs_stat.stdout.split_whitespace();
+    let blocks: u64 = parts.next().unwrap().parse().unwrap();
+    let block_size: u64 = parts.next().unwrap().parse().unwrap();
+    assert!(
+        blocks * block_size > (1536u64 << 20),
+        "ext4 filesystem did not grow: {} bytes",
+        blocks * block_size
+    );
     drop(reading);
     assert!(
         image.exists(),

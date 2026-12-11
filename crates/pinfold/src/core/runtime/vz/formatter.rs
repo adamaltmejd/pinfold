@@ -19,7 +19,7 @@ use nix::fcntl::FlockArg;
 use super::{Config, Event, Vm};
 use crate::core::{artifacts, disk, ownership, pipe};
 use crate::init::exec_wire::{FAILED, FrameReader, write_frame};
-use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY, wire};
+use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY, RESIZE, wire};
 
 /// The `/tmp` scratch image's size (Always applied).
 const TMP_BYTES: u64 = 64 << 30;
@@ -87,52 +87,88 @@ pub(crate) fn new_image_with(
         .custom_flags(nix::libc::O_NOFOLLOW)
         .open(path)?
         .set_len(bytes);
-    let made = sized.and_then(|()| {
-        let console = PathBuf::from(format!("{}.console", path.display()));
-        let deadline = Instant::now() + DEADLINE;
-        let result = Vm::start(&Config {
-            kernel: artifacts.kernel,
-            initramfs: artifacts.initramfs,
-            command_line: COMMAND_LINE,
-            cpus: 1,
-            memory_mib: MEMORY_MIB,
-            root: artifacts.root,
-            drives: &[(path.to_path_buf(), true)],
-            console: &console,
-            proxy: None,
-            balloon: false,
-            directories: &[],
-        })
-        .and_then(|vm| {
-            let formatted = run(&vm, options, input, deadline, cancel);
-            formatted.and(vm.stop())?;
-            // After the VM stops, only the deadline: a cancel then would
-            // discard a finished format.
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "the formatter's deadline passed",
-                ));
-            }
-            Ok(())
-        })
-        .map_err(|error| {
-            let text = match console_tail(&console) {
-                Some(tail) if !tail.trim().is_empty() => format!(
-                    "formatter: {error}\nguest console:\n{}",
-                    crate::formatting::terminal_text(&tail)
-                ),
-                _ => format!("formatter: {error}"),
-            };
-            io::Error::new(error.kind(), text)
-        });
-        let _ = fs::remove_file(&console);
-        result
-    });
+    let payload = wire::encode_format(
+        "vdb",
+        MKFS_BASE
+            .into_iter()
+            .chain(options.iter().map(AsRef::as_ref)),
+        input.is_some(),
+    );
+    let made = sized.and_then(|()| run_vm(path, artifacts, FORMAT, &payload, input, cancel));
     if made.is_err() {
         let _ = fs::remove_file(path);
     }
     made
+}
+
+/// Check and grow an existing ext4 image file to its current backing size.
+pub(crate) fn resize_image(path: &Path, cancel: Option<&AtomicBool>) -> io::Result<()> {
+    cancel.map_or(Ok(()), pipe::check_cancel)?;
+    let kernel = artifacts::kernel(cancel)?;
+    let root = artifacts::builder(cancel)?;
+    let initramfs = artifacts::initramfs()?;
+    run_vm(
+        path,
+        &Artifacts {
+            kernel: &kernel,
+            root: &root,
+            initramfs: &initramfs,
+        },
+        RESIZE,
+        &wire::encode_resize("vdb"),
+        None,
+        cancel,
+    )
+}
+
+fn run_vm(
+    path: &Path,
+    artifacts: &Artifacts<'_>,
+    kind: u8,
+    payload: &[u8],
+    input: Option<&Path>,
+    cancel: Option<&AtomicBool>,
+) -> io::Result<()> {
+    let console = PathBuf::from(format!("{}.console", path.display()));
+    let deadline = Instant::now() + DEADLINE;
+    let result = Vm::start(&Config {
+        kernel: artifacts.kernel,
+        initramfs: artifacts.initramfs,
+        command_line: COMMAND_LINE,
+        cpus: 1,
+        memory_mib: MEMORY_MIB,
+        root: artifacts.root,
+        drives: &[(path.to_path_buf(), true)],
+        console: &console,
+        proxy: None,
+        balloon: false,
+        directories: &[],
+    })
+    .and_then(|vm| {
+        let ran = run(&vm, kind, payload, input, deadline, cancel);
+        ran.and(vm.stop())?;
+        // After the VM stops, only the deadline: a cancel then would
+        // discard a finished job.
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the formatter's deadline passed",
+            ));
+        }
+        Ok(())
+    })
+    .map_err(|error| {
+        let text = match console_tail(&console) {
+            Some(tail) if !tail.trim().is_empty() => format!(
+                "formatter: {error}\nguest console:\n{}",
+                crate::formatting::terminal_text(&tail)
+            ),
+            _ => format!("formatter: {error}"),
+        };
+        io::Error::new(error.kind(), text)
+    });
+    let _ = fs::remove_file(&console);
+    result
 }
 
 /// Sync `image`, ensure `template`'s parent exists, APFS-clone `image` to a
@@ -232,12 +268,13 @@ fn clone(source: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Answer the guest's boot with BOOT and FORMAT, write the input when it
-/// asks, and wait for its answer. A second boot connection is a guest
-/// restart.
+/// Answer the guest's boot with BOOT and the formatter request (`FORMAT` or
+/// `RESIZE`), write the input when it asks, and wait for its answer. A
+/// second boot connection is a guest restart.
 fn run(
     vm: &Vm,
-    options: &[impl AsRef<str>],
+    kind: u8,
+    payload: &[u8],
     input: Option<&Path>,
     deadline: Instant,
     cancel: Option<&AtomicBool>,
@@ -260,14 +297,7 @@ fn run(
         ..Default::default()
     };
     write_frame(&mut boot, BOOT, &request.encode())?;
-    let request = wire::encode_format(
-        "vdb",
-        MKFS_BASE
-            .into_iter()
-            .chain(options.iter().map(AsRef::as_ref)),
-        input.is_some(),
-    );
-    write_frame(&mut boot, FORMAT, &request)?;
+    write_frame(&mut boot, kind, payload)?;
     boot.set_read_timeout(Some(POLL))?;
     let mut reader = FrameReader::default();
     let mut input = input;

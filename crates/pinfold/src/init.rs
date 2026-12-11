@@ -127,13 +127,17 @@ pub const UNMOUNT: u8 = b'U';
 pub const TIME: u8 = b'T';
 /// A macOS box's memory stream (Memory), on [`CONTROL_PORT`].
 pub const HEARTBEAT: u8 = b'H';
-/// The formatter's one request, after BOOT: the device to format,
+/// The formatter's format request, after BOOT: the device to format,
 /// `mkfs.ext4`'s options (count u32, strings), then input u8. With input
 /// the guest mounts the new filesystem, answers READY, accepts one
 /// connection the owner opens to [`CONTROL_PORT`], writes the copy stream
 /// on it onto the filesystem, and syncs and unmounts it.
 /// Answered CLEAN once the device is synced, or FAILED (text).
 pub const FORMAT: u8 = b'M';
+/// The formatter's offline resize request, after BOOT: the device to check
+/// and resize (`e2fsck -f -p` then `resize2fs`). Answered CLEAN once synced,
+/// or FAILED (text).
+pub const RESIZE: u8 = b'Z';
 
 #[derive(Default)]
 pub struct ExecMetadata {

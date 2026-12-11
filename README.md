@@ -82,8 +82,9 @@ mount and commented examples when missing. A project recipe is a
 
 Persistent disks—`/home/pinfold` and, for disk projects, `/work`—default to
 `64G`; set `home_disk_size` or `project_disk_size` before creation
-([Configuration](docs/ARCHITECTURE.md#configuration)). `pinfold disk list` shows
-sizes and origins; `pinfold disk rm --all` deletes unattached disks.
+([Configuration](docs/ARCHITECTURE.md#configuration)), or grow a stopped disk
+with `pinfold disk resize NAME SIZE`. `pinfold disk list` shows ext4 usage,
+sizes, and origins; `pinfold disk rm --all` deletes unattached disks.
 
 **Where an agent's login lives.**
 
