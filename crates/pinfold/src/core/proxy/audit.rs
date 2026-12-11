@@ -101,23 +101,15 @@ fn record_at(
     if state.failure.is_none() {
         return Err(io::Error::other("egress audit log failed"));
     }
-    let written = state
-        .file
-        .as_mut()
-        .ok_or_else(|| io::Error::other("egress audit log closed"))
-        .and_then(|file| {
-            // fstat the held descriptor so external size changes are observed.
-            let bytes = file
-                .metadata()?
-                .len()
-                .checked_add(line.len() as u64)
-                .ok_or_else(|| io::Error::other("egress audit log size overflow"))?;
-            if bytes > MAX_LOG_BYTES {
-                return Err(io::Error::other("egress audit log is full"));
-            }
-            file.write_all(line.as_bytes())
-        });
-    if written.is_err() {
+    let written = state.file.as_mut().is_some_and(|file| {
+        // fstat the held descriptor so external size changes are observed.
+        file.metadata()
+            .ok()
+            .and_then(|meta| meta.len().checked_add(line.len() as u64))
+            .is_some_and(|bytes| bytes <= MAX_LOG_BYTES)
+            && file.write_all(line.as_bytes()).is_ok()
+    });
+    if !written {
         if let Some(failure) = state.failure.take() {
             let _ = failure.send(());
         }
