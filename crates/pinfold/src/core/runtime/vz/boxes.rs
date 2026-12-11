@@ -40,8 +40,8 @@ const SETTLE: Duration = Duration::from_secs(10);
 /// How long a dead owner's VM may take to lock its images or end:
 /// launchd ends an orphaned Virtualization service by then.
 const ORPHAN_WAIT: Duration = Duration::from_secs(5);
-/// A broker client's deadline for its request and the guest's connection;
-/// also the memory stream's for its handshake.
+/// A broker client's deadline for the guest's connection; also the
+/// memory stream's for its handshake.
 const BROKER_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Refuse a host the runtime cannot serve, before `up` or a build
@@ -289,7 +289,7 @@ impl Box {
             seeding,
             directories,
         )?;
-        let listener = prepared.sockets.bind_vsock("v.sock")?;
+        let listener = prepared.sockets.bind_vsock()?;
         let memory_mib = boot::memory_mib(plan.memory.as_deref());
         let vm = Vm::start(&Config {
             kernel: &prepared.kernel,
@@ -588,7 +588,7 @@ fn settle(vm: &Vm) -> State {
 /// A relay's sockets: its client's, then its guest's once dialled.
 type Relayed = Arc<Mutex<Vec<UnixStream>>>;
 
-/// Relay each `CONNECT 1024` on the generation's vsock socket to a new
+/// Relay each connection on the generation's vsock socket to a new
 /// connection to the guest's exec service, until `stop`; then end the
 /// relays still open and wait for them, so none outlives the VM.
 fn serve_broker(listener: UnixListener, connector: &Connector, stop: Arc<AtomicBool>) {
@@ -623,9 +623,7 @@ fn serve_broker(listener: UnixListener, connector: &Connector, stop: Arc<AtomicB
             let (connector, stop, relayed) = (connector.clone(), stop.clone(), sockets.clone());
             if let Ok(worker) = thread::Builder::new()
                 .name("box-broker-client".into())
-                .spawn(move || {
-                    let _ = broker_client(client, &connector, &stop, &relayed);
-                })
+                .spawn(move || broker_client(client, &connector, &stop, &relayed))
             {
                 clients.push((sockets, worker));
             }
@@ -644,38 +642,32 @@ fn serve_broker(listener: UnixListener, connector: &Connector, stop: Arc<AtomicB
 }
 
 fn broker_client(
-    mut client: UnixStream,
+    client: UnixStream,
     connector: &Connector,
     stop: &AtomicBool,
     sockets: &Mutex<Vec<UnixStream>>,
-) -> io::Result<()> {
-    let deadline = Instant::now() + BROKER_DEADLINE;
-    client.set_nonblocking(true)?;
-    let line = pipe::read_line(&mut client, deadline, Some(stop), "box broker")?;
-    // Only exec: unmount and the boot are the owner's.
-    if line != format!("CONNECT {EXEC_PORT}").as_bytes() {
-        return Err(io::Error::other("the broker serves only exec"));
+) {
+    let setup = (|| -> io::Result<UnixStream> {
+        let deadline = Instant::now() + BROKER_DEADLINE;
+        // Released when the relay ends: VZ holds the connection until then.
+        let (guest, _held) = connector.connect(EXEC_PORT, || {
+            pipe::remaining(deadline, Some(stop), "box broker").map(drop)
+        })?;
+        sockets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(guest.try_clone()?);
+        // `accept()` on macOS inherits `O_NONBLOCK` from the nonblocking listener.
+        client.set_nonblocking(false)?;
+        guest.set_nonblocking(false)?;
+        Ok(guest)
+    })();
+    match setup {
+        Ok(guest) => relay(&client, &guest),
+        Err(_) => {
+            let _ = client.shutdown(Shutdown::Both);
+        }
     }
-    // Released when the relay ends: VZ holds the connection until then.
-    let (guest, _held) = connector.connect(EXEC_PORT, || {
-        pipe::remaining(deadline, Some(stop), "box broker").map(drop)
-    })?;
-    sockets
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .push(guest.try_clone()?);
-    // Acknowledge CONNECT with the vsock broker's `OK <port>\n` line.
-    pipe::write_all(
-        &mut client,
-        format!("OK {EXEC_PORT}\n").as_bytes(),
-        deadline,
-        Some(stop),
-        "box broker",
-    )?;
-    client.set_nonblocking(false)?;
-    guest.set_nonblocking(false)?;
-    relay(&client, &guest);
-    Ok(())
 }
 
 /// Copy each way until the client or the guest ends, then close both. A

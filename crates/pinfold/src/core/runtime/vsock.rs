@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::core::pipe::{self, Bounded, check_cancel};
+use crate::core::pipe::{Bounded, check_cancel};
 use crate::core::runtime::sockets::Sockets;
 use crate::core::runtime::vz::Connector;
 use crate::formatting::terminal_text;
@@ -76,9 +76,7 @@ pub fn set_env(
 /// OOM kills.
 pub fn stat(guest: &Sockets) -> io::Result<[Option<u64>; 5]> {
     let deadline = Instant::now() + EXEC_DEADLINE;
-    let mut stream = guest.dial(EXEC_PORT, deadline, None, "box stat")?;
-    // After the handshake, each read gets its own timeout.
-    stream.set_nonblocking(false)?;
+    let mut stream = guest.connect(deadline, None)?;
     stream.set_read_timeout(Some(EXEC_DEADLINE))?;
     write_frame(&mut stream, STAT, &[])?;
     let payload = answer(&mut stream, STAT)?;
@@ -160,35 +158,5 @@ impl Clock {
         let Clock { stop, worker } = self;
         drop(stop);
         let _ = tokio::task::spawn_blocking(move || worker.join()).await;
-    }
-}
-
-/// The generation's vsock socket: the box owner's broker, which relays a
-/// connection it opened through VZ and answers CONNECT with `OK <port>\n`.
-impl Sockets {
-    pub(crate) fn dial(
-        &self,
-        port: u32,
-        deadline: Instant,
-        cancel: Option<&AtomicBool>,
-        operation: &str,
-    ) -> io::Result<UnixStream> {
-        let mut connection = self.connect(deadline, cancel)?;
-        connection.set_nonblocking(true)?;
-        pipe::write_all(
-            &mut connection,
-            format!("CONNECT {port}\n").as_bytes(),
-            deadline,
-            cancel,
-            operation,
-        )?;
-        // What follows the line is the guest's.
-        let line = pipe::read_line(&mut connection, deadline, cancel, operation)?;
-        if !line.starts_with(b"OK ") {
-            return Err(io::Error::other(format!(
-                "the box does not answer on vsock port {port}"
-            )));
-        }
-        Ok(connection)
     }
 }
