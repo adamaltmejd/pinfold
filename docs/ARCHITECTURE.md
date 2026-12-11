@@ -40,7 +40,7 @@ script, and config defaults.
 from its first start or home step.
 
 **Disk**: a named ext4 image pinfold keeps for boxes. It outlives the
-boxes that attach it; the host never mounts or reads it.
+boxes that attach it; the host never mounts it.
 _Avoid_: volume, workspace
 
 **Project disk**: a disk project's writable disk, at `/work`. Its folder
@@ -246,7 +246,7 @@ it unchanged. Inventory and cleanup remain available on older macOS.
 
 The box owner does steps 1–5, holds the proxy, and does step 7 on shutdown.
 Public `box exec` and project commands are admitted only after steps 1–5
-complete. Public `pinfold box up` ends on `down`, stdin EOF or SIGTERM.
+complete.
 
 An abnormal end leaves its claim in place, and pinfold recovers nothing
 on its own. A dead owner's claim keeps its disks attached and unclean;
@@ -268,6 +268,7 @@ pinfold box inspect RUN           # one JSON object: a run's retained records
 pinfold box events RUN [--limit N] [--after CURSOR] [--follow]   # one JSON object page, or JSON lines with --follow
 pinfold disk list [--json]        # managed disks and their recorded origins
 pinfold disk rm NAME|--all [--json] # unattached disks in this state root
+pinfold disk resize NAME SIZE [--json] # grow an unattached clean disk offline
 pinfold disk export NAME DEST [--image IMAGE] [--json] # untrusted files into a new directory
 pinfold image build NAME --containerfile PATH --context DIR [--label KEY=VALUE]… [--no-cache] [--json]
 pinfold image rm NAME [--json]
@@ -1240,17 +1241,8 @@ The agent build gets an empty context, the recipe alone, and two build
 arguments: `PINFOLD_BASE`, the unique ref of the image beneath, which the
 recipe's last stage builds `FROM`; and `PINFOLD_AGENT_RESOLVE`, new on
 every build. pinfold does not read the `FROM`, and records the image
-beneath as the base whatever it names. A stage that declares
-`PINFOLD_AGENT_RESOLVE` reruns on every build; the others use the layer
-cache.
-
-pinfold's agent recipe resolves pi, Claude and Codex's stable releases in an
-isolated resolver stage that writes only versions and their integrity
-metadata. Installation uses that file and reruns when its resolved
-versions change; a missing required asset fails it. Both stages build on
-a public base image of the recipe's own, so their cache is shared by
-every image beneath. The last stage copies the installed agents onto the
-image beneath and puts them on PATH, with no RUN step.
+beneath as the base whatever it names. A stage that declares `PINFOLD_AGENT_RESOLVE` reruns on every build; the
+others use the layer cache.
 
 ### Image preparation
 
@@ -1270,11 +1262,10 @@ builder exclusively owns one version-keyed cache, a 24 GiB disk that also
 holds the build's OCI export. When the builder starts, BuildKit's garbage
 collection trims the cache to 8 GiB. A build that ends abnormally leaves
 its claim (Lifecycle): the next build on that cache root is refused
-`builder-in-use` until `clean` or `box prune` retires it. A converter gets
-a fresh work disk and never attaches that cache. Because the VM process is
-not the owner's child, the owner stops the VM through VZ once it has the
-job's final output frame, without waiting for the guest to close the
-connection, and waits for VZ's stopped state before releasing ownership.
+`builder-in-use` until `clean` or `box prune` retires it. A converter gets a fresh work disk and never attaches that cache. The owner
+stops the VM through VZ once it has the job's final output frame, without waiting
+for the guest to close the connection, and waits for VZ's stopped state before
+releasing ownership.
 A job VM keeps its boot listener for its life: a second boot connection
 before the owner's stop is a guest restart, and the owner stops the VM
 and fails the job. Job init sends its terminal frame only after a
@@ -1349,11 +1340,10 @@ one hash of the builder bootstrap and VMM pins and the converter's code.
 
 Immutable OCI objects and, when converted, the completed root are published
 before one atomic catalog generation that carries the unique ref and `latest`
-together. Intermediate managed stages beneath a later stage (other than `base`,
-which `disk export` boots by default) publish only their verified OCI layout
-without converting an ext4 root; `base`, the final stage, and caller images
-convert. Republishing an existing manifest without conversion preserves its
-recorded root. The catalog rename commits the build. Before it, failure,
+together. Intermediate managed stages beneath a later stage publish only their verified
+OCI layout without converting an ext4 root; `base`, the final stage, and caller
+images convert. Republishing an existing manifest without conversion preserves
+its recorded root. The catalog rename commits the build. Before it, failure,
 truncation, deadline or interruption changes neither ref. After it, late stop,
 durability or cleanup errors do not change the successful outcome; durability
 and cleanup problems are reported. Running-image and build-input leases prevent
@@ -1362,9 +1352,8 @@ reads only the catalog and the completed root and config, and works with the
 builder absent; start requires a converted root (`image-missing` when absent)
 and checks that the root is a regular file of the recorded size, while
 freshness checks and local `FROM` base discovery read all published OCI
-layouts. Publication and build reuse verify the root's SHA-256. A missing or
-wrong-sized root requires a rebuild; a damaged root detected at build reuse is
-reconverted; partial roots are never reusable.
+layouts. Publication and build reuse verify the root's SHA-256; a damaged root
+detected at build reuse is reconverted, and partial roots are never reusable.
 
 The cache is `$XDG_CACHE_HOME/pinfold/images/`: `catalog.json` maps refs to
 immutable manifests and records labels, config environment, resolved image
@@ -1414,8 +1403,7 @@ standalone formatter run); a mismatch fails with `builder-integrity`.
 The init is not an artifact: it always comes from the CLI's own build
 (Code). The CLI writes its embedded aarch64 Linux guest init to the cache
 once, as `/init` in an initramfs, and boots every VM from it through
-VZ's Linux boot loader. A VM has no init disk, so its root disk is
-its first block device.
+VZ's Linux boot loader. Its root disk is its first block device.
 
 ## Profiles
 
@@ -1432,10 +1420,9 @@ its first block device.
 - `base` and `default` are built into the binary from `profile/`.
   `base` is the toolchain beneath every profile: Debian, the box user
   and shell setup, with no agents, agent seeds or allowlist. `default`
-  builds on it and adds the agents' home seeds, its `share/` (Pi's
-  `operating-context.ts` extension), `agents/Containerfile` and the
-  agents' hosts as its `allow` (`profile/default/pinfold.toml`). A
-  project that names no profile gets
+  builds on it and adds the agents' home seeds, its `share/`,
+  `agents/Containerfile` and the agents' hosts as its `allow`
+  (`profile/default/pinfold.toml`). A project that names no profile gets
   `default`. A user profile with the same name replaces the whole
   built-in; a user `base` is also what every other profile builds on.
 - A profile is complete: its `pinfold.toml`, `home/`, `share/`,
@@ -1497,8 +1484,8 @@ pinfold formats disks with `mkfs.ext4` and grows them offline with `e2fsck` and
 and each 24 GiB build or converter work disk is an APFS clone of its builder
 cache template (formatted when absent, or directly off APFS).
 `pinfold disk list` reads each filled disk's primary ext4 superblock on the host
-to report filesystem used/free bytes and inode usage alongside sparse capacity
-and host-allocated blocks (advisory while attached writable).
+to report filesystem used/free bytes and inode usage (advisory while attached
+writable).
 `pinfold disk resize NAME SIZE` grows an unattached, clean disk to `SIZE`
 (`<n>G`, `n >= 1`, no-op when equal); it marks the disk unclean before
 extending the backing file, runs `e2fsck -f -p` and `resize2fs` in the formatter
@@ -1615,10 +1602,19 @@ never deletion authority. Human sizes
 use B, KiB, MiB and GiB as appropriate.
 
 A trailing `--json` selects structured output. `disk list --json` prints
-one line per disk, with exact byte counts:
+one line per disk, with exact byte counts (or `null` for `used`, `free`,
+`inodes_used` and `inodes_total` when unfilled or unreadable):
 
 ```json
-{"name":NAME,"size":BYTES,"allocated":BYTES,"attached":[{"box":NAME,"readonly":BOOL}],"clean":BOOL}
+{"name":NAME,"size":BYTES,"allocated":BYTES,"used":BYTES|null,"free":BYTES|null,"inodes_used":N|null,"inodes_total":N|null,"attached":[{"box":NAME,"readonly":BOOL}],"clean":BOOL}
+```
+
+`disk resize NAME SIZE` grows an unattached, clean disk offline. With `--json`,
+it prints:
+
+```json
+{"event":"resized","disk":NAME,"old_size":BYTES,"new_size":BYTES}
+{"event":"refused","disk":NAME,"reason":"disk-in-use"|"disk-missing"|"disk-unclean"|"spec","detail":TEXT}
 ```
 
 `disk rm NAME` removes a disk no box attaches, and exits 0 for an absent
@@ -1799,7 +1795,7 @@ ownership until it exits.
 - **Home step:** the selected profile's `home.sh` and the project's
   (Configuration) install into the home disk. Only `pinfold build` of a
   project runs them, after its images, whose ref it has printed; starts
-  never do, though the build a start offers is that build (Images). With neither script, nothing runs and no box starts.
+  never do (Images). With neither script, nothing runs and no box starts.
   Otherwise the step runs when `--home` is given or its hash
   differs from the one recorded in the project's state after the last
   successful step on this home disk. The hash is a SHA-256 over each
