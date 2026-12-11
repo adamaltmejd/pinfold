@@ -843,7 +843,7 @@ impl BoxUp {
 
     /// SIGKILL the owner and reap it; launchd ends VZ's service.
     pub fn kill_owner(mut self) -> Leftover {
-        let mut child = self.child.take().expect("a running owner");
+        let child = self.child.as_mut().expect("a running owner");
         let leftover = Leftover {
             name: self.name.clone(),
             run_id: self.ready["run_id"].as_str().expect("run_id").to_string(),
@@ -851,7 +851,6 @@ impl BoxUp {
             roots: self.roots.clone(),
         };
         child.kill().expect("SIGKILL box up");
-        self.child = Some(child);
         let status = self.reap(COMMAND);
         assert_eq!(status.map(exit_code), Some(128 + 9), "box up after SIGKILL");
         leftover
