@@ -388,11 +388,7 @@ pub(crate) fn fetch_cancellable(
             ));
         }
         let wanted: String = heads.keys().map(|name| format!("{name}\n")).collect();
-        // Older host git (Ubuntu 24.04's 2.43) ignores fetch.fsckObjects
-        // when it fetches from a bundle, so pinfold indexes the bundle's
-        // pack with fsck itself. The fetch then finds every object here and
-        // only checks connectivity. Revisit when every supported host's git
-        // fscks a bundle fetch.
+        // Quarantine index-pack isolates the pack for sent_objects measurement and fsck.
         let mut pack = File::open(path)?;
         pack.seek(SeekFrom::Start(pack_start))?;
         let mut index = git_command(repo);

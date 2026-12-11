@@ -142,6 +142,7 @@ fn down(name: Option<&str>, run_id: Option<&str>, shutdown: Shutdown) -> i32 {
 fn refused_box(refusal: &Refusal) -> i32 {
     refused(
         "box",
+        None,
         refusal.box_name.as_deref(),
         refusal.reason,
         &refusal.detail,
@@ -330,8 +331,6 @@ fn parse_events_options<'a>(
     })
 }
 
-/// `box events RUN [--limit N] [--after CURSOR] [--follow]`: one page of
-/// the box's proxy log, or live events with `--follow`.
 fn events(args: &[String]) -> io::Result<i32> {
     let Some((run_id, options)) = args.split_first() else {
         return Err(usage("box events", "events needs a run id"));

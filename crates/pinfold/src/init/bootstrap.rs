@@ -204,8 +204,7 @@ pub(super) fn prepare(
                         super::pid1::make_directories(directory, relative).map(drop)
                     })
                     .map_err(|error| {
-                        let path = disk.join(relative);
-                        io::Error::other(format!("prepare {}: {error}", path.display()))
+                        io::Error::other(format!("prepare {}: {error}", attachment.guest.display()))
                     })?;
                 }
             }
@@ -233,13 +232,6 @@ pub(super) fn prepare(
             )?;
             if attachment.writable {
                 trims.push(super::pid1::open_directory(&target)?);
-                // A fresh disk's root is the box user's. A nonempty
-                // recovery directory is never removed.
-                if attachment.fresh {
-                    let _ = fs::remove_dir(target.join("lost+found"));
-                    let (uid, gid) = (Uid::from_raw(request.uid), Gid::from_raw(request.gid));
-                    nix::unistd::chown(&target, Some(uid), Some(gid))?;
-                }
             }
             for (guest, missing) in &request.fills {
                 if !missing && *guest == attachment.guest {

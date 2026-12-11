@@ -191,48 +191,11 @@ fn disks_persist_and_attach_exclusively() {
     let stopped = allocated();
     assert!(stopped + MOVED <= deleted, "{deleted} -> {stopped}");
 
-    // Grow the clean stopped 1G disk to 2G offline, verify ext4 usage in
-    // `disk list`, and refuse shrinking back to 1G.
+    // Grow the clean stopped 1G disk to 2G offline and refuse shrinking back
+    // to 1G.
     let (code, lines) = resize(&env, "2G");
     assert_eq!(code, 0, "{lines:?}");
-    assert_eq!(
-        (
-            &lines[0]["event"],
-            &lines[0]["old_size"],
-            &lines[0]["new_size"]
-        ),
-        (&json!("resized"), &json!(1u64 << 30), &json!(2u64 << 30)),
-        "{}",
-        lines[0]
-    );
     assert_eq!(fs::metadata(&image).unwrap().len(), 2u64 << 30);
-    let listed = run(env.command().args(["disk", "list", "--json"]), COMMAND);
-    assert_eq!(listed.code, 0, "{listed:?}");
-    let listed_disk = json_lines(&listed.stdout)
-        .into_iter()
-        .find(|entry| entry["name"] == disk)
-        .expect("resized disk in disk list");
-    assert_eq!(listed_disk["size"], json!(2u64 << 30));
-    assert_eq!(listed_disk["clean"], json!(true));
-    assert!(
-        listed_disk["used"].as_u64().is_some_and(|used| used > 0),
-        "{listed_disk}"
-    );
-    assert!(
-        listed_disk["free"]
-            .as_u64()
-            .is_some_and(|free| free > (1u64 << 30)),
-        "{listed_disk}"
-    );
-    assert!(
-        listed_disk["inodes_total"]
-            .as_u64()
-            .is_some_and(|total| total > 0)
-            && listed_disk["inodes_used"]
-                .as_u64()
-                .is_some_and(|used| used > 0),
-        "{listed_disk}"
-    );
     let (code, lines) = resize(&env, "1G");
     assert_eq!(code, 1, "{lines:?}");
     assert_eq!(

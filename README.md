@@ -36,10 +36,10 @@ ln -sf pinfold ~/.local/bin/git-remote-pinfold
 on PATH. `pinfold update` and a disk project's first-run setup also create
 it when missing.
 
-`pinfold update` installs the latest stable release, verified; `--check`
-only reports it. Close boxes and other pinfold commands first; the install
-directory must be writable. Interactive `pinfold -- CMD` launches show at
-most one update notice a day; `PINFOLD_NO_UPDATE_CHECK=1` turns it off.
+Upgrade with `pinfold update` (close active boxes first;
+`PINFOLD_NO_UPDATE_CHECK=1` disables daily update and bundled-profile notices;
+[Updates](docs/ARCHITECTURE.md#updates)). `--check` only reports the latest
+release.
 
 The binary is not notarized. Clear a browser download's quarantine
 with `xattr -d com.apple.quarantine pinfold-*`.
@@ -80,11 +80,9 @@ For scripts, prepare the project first with `pinfold config edit` and
 mount and commented examples when missing. A project recipe is a
 `Containerfile` beside it.
 
-Persistent disks—`/home/pinfold` and, for disk projects, `/work`—default to
-`64G`; set `home_disk_size` or `project_disk_size` before creation
-([Configuration](docs/ARCHITECTURE.md#configuration)), or grow a stopped disk
-with `pinfold disk resize NAME SIZE`. `pinfold disk list` shows ext4 usage,
-sizes, and origins; `pinfold disk rm --all` deletes unattached disks.
+Persistent disks (`/home/pinfold`, and `/work` for disk projects) default to `64G`;
+configure sizes before creation ([Configuration](docs/ARCHITECTURE.md#configuration))
+or manage them with `pinfold disk` ([Disks](docs/ARCHITECTURE.md#disks)).
 
 **Where an agent's login lives.**
 
@@ -119,61 +117,37 @@ login = "claude"
 from = "op://Private/Claude setup token/credential"
 ```
 
-The 1Password CLI (`op`) must be installed and signed in. Only the launch
-that starts the box asks 1Password; a session joining it does not.
+The 1Password CLI (`op`) must be installed and signed in (read only when starting
+a box).
 
-The proxy terminates TLS for routed hosts, replaces guest credentials,
-guards origin authority and optional `methods`/`paths` (`paths` is refused for
-`github`; [Egress proxy](docs/ARCHITECTURE.md#egress-proxy)), and requires
-`/etc/ssl/certs/ca-certificates.crt` in the image; a project `routes` table
-replaces the profile's.
+See [Egress proxy](docs/ARCHITECTURE.md#egress-proxy) for TLS interception,
+scoping, and CA trust (project `routes` replaces the profile's).
 
-Each `pinfold -- CMD` starts or joins a session; the box stops when no session,
-Git crossing, or `start` keep remains, or on `pinfold stop`. Joining keeps
-running settings; changed settings refuse as `config-changed` until
-`pinfold stop`. `pinfold stop NAME` stops another project's box by name or id
-(listed when `pinfold stop` finds none here); use the id if ambiguous.
+Sessions share one running project box; config changes apply after
+`pinfold stop` ([pi layer](docs/ARCHITECTURE.md#pi-layer)).
 
-Arguments after `--` pass literally to the command, including `--help`.
-Command exit codes pass through; a pinfold failure exits 125. CMD owns
-stdout; pinfold diagnostics use stderr.
-
-Add `--json` to `config`, `doctor`, `events`, `stat`, `disk` and `image` for structured output;
-`pinfold doctor --artifacts --json` lists artifact pins.
+Arguments after `--` pass literally; command exit codes pass through (pinfold
+failures exit 125 on stderr).
 
 The `default` profile installs `pi`, `claude`, `codex`, and
 `codex-code-mode-host` on `PATH` from `agents/Containerfile`; `pinfold build`
-updates them (`--no-cache` rebuilds all stages).
-`cat /opt/pinfold/agents/install.txt` shows installed versions.
+updates them (`--no-cache` rebuilds all stages;
+[Profiles](docs/ARCHITECTURE.md#profiles)). `cat /opt/pinfold/agents/install.txt`
+shows installed versions.
 
-`default` seeds missing-only agent defaults
-([Pi settings](profile/default/home/.pi/agent/settings.json)) and box guidance
-without overwriting `CLAUDE.md` or `AGENTS.md`
-([Profiles](docs/ARCHITECTURE.md#profiles)).
-
-Build `RUN` steps reach public hosts through pinfold's proxy, ignoring box
-egress rules ([Image preparation](docs/ARCHITECTURE.md#image-preparation)).
-
-With a share, host edits are live and the box commits in the host's
-`.git`. Export `GIT_OPTIONAL_LOCKS=0` in the shell that runs `pinfold`
-and in host tools that poll `git status` (otherwise `pinfold -- CMD`
-warns `git-optional-locks` on stderr), and avoid host Git commands that
-touch the index (`git diff`, `git add`, `git commit`) while the box
-commits (see the threat model). There is no crossing; the Git
-remote refuses as `share-no-crossing`. To select disk behavior, set this
-in the project's configuration:
+With a share, export `GIT_OPTIONAL_LOCKS=0` in your shell and Git tools, and
+avoid index-touching host Git commands (`git diff`, `git add`, `git commit`)
+while the box commits ([threat model](docs/ARCHITECTURE.md#threat-model)).
+Shares do not cross; for an isolated disk, set in `pinfold.toml`:
 
 ```toml
 mounts = [{ host = ".", kind = "disk" }]
 ```
 
-A project disk mounts at `/work` (project at `/work/<name>`, `$PINFOLD_PROJECT`),
-while a share mounts at its host path. Only `/work/<name>` crosses;
-`disk export`, `disk rm`, and `clean --idle` cover all of `/work`, and moving or
-renaming a project creates new disks
-([Project mount](docs/ARCHITECTURE.md#pi-layer)).
-Only committed work crosses (a WIP commit is enough). After the first
-start has created the disk:
+A project disk mounts at `/work` (`/work/<name>`, `$PINFOLD_PROJECT`); only that
+folder crosses, and moving or renaming a project creates new disks
+([Project mount](docs/ARCHITECTURE.md#pi-layer)). Only committed work crosses (a
+WIP commit is enough). After the first start has created the disk:
 
 ```sh
 git remote add box pinfold::"$(pwd -P)"   # once, at the project root
@@ -181,18 +155,15 @@ git push box main                         # a host branch into the box as host/m
 git fetch box                             # guest branches as box/*, to merge, and new tags
 ```
 
-Crossing leaves working trees untouched; after the first push into a new disk,
-run `git switch -c main host/main` in the box. Pushed tags land as box tags,
-and `git fetch box` imports new tags
-([Git](docs/ARCHITECTURE.md#git)).
+After the first push into a new disk, run `git switch -c main host/main` in the
+box ([Git](docs/ARCHITECTURE.md#git)).
 
 Do not use `git pull box`, a refspec such as `git fetch box main:other` or
 `--prune`: they let the box's branches reach or delete your refs.
 
-Save a stopped disk to a new host directory with
-`pinfold disk export NAME DEST [--image IMAGE]` (defaults to `base`; build it if
-absent). Exported files are untrusted; inspect before opening
-([Disks](docs/ARCHITECTURE.md#disks)).
+Save a stopped disk with `pinfold disk export NAME DEST [--image IMAGE]` (build
+the default image with `pinfold build --profile base`; exported files are
+untrusted; [Disks](docs/ARCHITECTURE.md#disks)).
 
 To use another local image with a profile's settings:
 
@@ -200,9 +171,6 @@ To use another local image with a profile's settings:
 profile = "default"
 image = "localhost/pinfold/image-research-tools:latest"
 ```
-
-`image` can also be a profile default; a project `image` overrides it. An
-explicit image cannot be combined with a project Containerfile.
 
 ### Your own profile
 
@@ -215,20 +183,14 @@ them) and do not inherit `base`'s settings or files. Copy `default` with
 RUN apt-get update && apt-get install -y --no-install-recommends tree && rm -rf /var/lib/apt/lists/*
 ```
 
-Run `pinfold build --profile mine` to build `base`, `mine`
-(`FROM localhost/pinfold/profile-base:latest`), and `mine/agents/Containerfile`.
-A profile's `share/` mounts at `/opt/pinfold/profile` (requires a
-`Containerfile`), and a user profile named like a built-in replaces it
+Run `pinfold build --profile mine` to build `base`, `mine`, and
+`mine/agents/Containerfile`; `share/` is built into `/opt/pinfold/profile`
 ([Profiles](docs/ARCHITECTURE.md#profiles)).
 
-Keep Pi settings, extensions and skills in their native files under
-`home/` and `share/`. Shared files are read-only in the image.
+Keep Pi settings, extensions, and skills under `home/` and `share/`.
 
-Put an idempotent `home.sh` in the profile or project config directory to
-install into `$HOME` during `pinfold build` (`--home` forces a rerun; skipped
-while a box is running). The profile's `home/` is staged at
-`/tmp/pinfold-profile-home/`; scripts run under `/bin/sh` with only the
-project's `allow` egress ([Home step](docs/ARCHITECTURE.md#pi-layer)).
+Put an idempotent `home.sh` in the profile or project config directory to run
+during `pinfold build` (`--home` forces a rerun; [Home step](docs/ARCHITECTURE.md#pi-layer)).
 
 ## From another agent
 
@@ -274,10 +236,8 @@ disk; shares use host files directly. To start fresh:
 3. Run `pinfold disk rm NAME` sequentially for each disk; never delete state or
    disk files directly.
 
-`pinfold clean [--dry-run]` removes unused build cache and orphaned images; add
-`--idle AGE [--all-projects]` (such as `30d`) to also remove idle projects'
-state and disks, including moved checkouts under `--all-projects`
-([Maintenance](docs/ARCHITECTURE.md#maintenance)).
+Run `pinfold clean [--dry-run]` to reclaim space, or `--idle AGE [--all-projects]`
+for idle projects ([Maintenance](docs/ARCHITECTURE.md#maintenance)).
 
 ## Configuration
 
@@ -293,11 +253,11 @@ GIT_AUTHOR_NAME = "my-agent"
 GIT_AUTHOR_EMAIL = { from = "MY_AGENT_EMAIL" }
 ```
 
-When the box starts, forward host variables with `PINFOLD_ENV_<NAME>`.
-It wins over `env`; a session joining the box must hold the same values.
+Forward host variables at box start with `PINFOLD_ENV_<NAME>` (must match when
+joining).
 
-Allowlisted hosts (`allow`) and `routes` pass the proxy; other hosts get 403
-with `Proxy-Status: pinfold` (visible via `curl -v`).
+Allowlisted hosts (`allow`) and `routes` pass the proxy; blocked requests carry
+`Proxy-Status: pinfold; …` (visible via `curl -v`).
 
 Add extra host folders after the project mount (`host` absolute or `~/…`, real
 path outside the project; `guest` in-box path; applied on next box start):
@@ -314,9 +274,8 @@ For disposable Rust build outputs:
 PINFOLD_ENV_CARGO_TARGET_DIR=/tmp/pinfold-target pinfold -- pi
 ```
 
-`/tmp` is a 64 GiB scratch disk, empty at each box start and removed
-with the box. Save deliverables in the
-project’s actual cwd; commit them for disk-project crossing.
+`/tmp` is an ephemeral 64 GiB scratch disk; save deliverables in the project
+folder and commit them to cross.
 
 ### GitHub access
 
@@ -328,19 +287,13 @@ login = "github"
 from = "op://…"   # or a host variable's name
 ```
 
-The box's `git`, `gh` and `curl` then reach `github.com`,
-`api.github.com` and `uploads.github.com` by their real names, and
-`git@github.com:` remotes are rewritten to HTTPS. The proxy replaces any
-credential the box sends to these hosts with the token. They need no `allow`
-entry. Prefer a fine-grained
-token scoped to the one repository the box works on, with only the permissions it needs.
+They need no `allow` entry ([Egress proxy](docs/ARCHITECTURE.md#egress-proxy)).
+Prefer a fine-grained token scoped to one repository with minimal permissions.
 
 Release download (public and private repositories), upload and
 `--archive`, and `gh api --paginate` work. `gh run download` does not.
 
 ## Limits
-
-Read the [threat model](docs/ARCHITECTURE.md#threat-model) and [disks](docs/ARCHITECTURE.md#disks) before use.
 
 The proxy refuses names that resolve into `198.18.0.0/15`, so a host
 fake-IP DNS proxy (Surge, Clash) breaks box egress. This cannot be

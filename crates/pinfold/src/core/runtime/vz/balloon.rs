@@ -18,27 +18,6 @@ const IDLE: Duration = Duration::from_secs(5);
 /// guest is under its own pressure.
 const GUEST_PRESSURE: u64 = 500;
 
-/// One memory stream sample (`init/guest.rs`, `memory_sample`).
-pub(crate) struct Sample {
-    available: u64,
-    balloon: u64,
-    pressure: u64,
-}
-
-impl Sample {
-    pub(crate) fn decode(payload: &[u8]) -> Option<Self> {
-        let (&[available, balloon, pressure], []) = payload.as_chunks::<8>() else {
-            return None;
-        };
-        let [available, balloon, pressure] = [available, balloon, pressure].map(u64::from_be_bytes);
-        Some(Sample {
-            available: available >> 10,
-            balloon: balloon >> 10,
-            pressure,
-        })
-    }
-}
-
 /// Whether the host is under memory pressure: warn or critical.
 pub(crate) fn host_pressure() -> bool {
     let mut level: nix::libc::c_int = 0;
@@ -84,13 +63,19 @@ impl Controller {
     }
 
     /// The balloon's new target, if it changes.
-    pub(crate) fn sample(&mut self, sample: &Sample, pressure: bool, now: Instant) -> Option<u64> {
+    pub(crate) fn sample(&mut self, payload: &[u8], pressure: bool, now: Instant) -> Option<u64> {
+        let (&[available, balloon, guest_pressure], []) = payload.as_chunks::<8>() else {
+            return None;
+        };
+        let [available, balloon, guest_pressure] =
+            [available, balloon, guest_pressure].map(u64::from_be_bytes);
+        let (available, balloon) = (available >> 10, balloon >> 10);
         // Against `memory`, not MemTotal, so the guest keeps the whole
         // margin: the kernel's reserved memory counts as use.
-        let used = self.full.saturating_sub(sample.available + sample.balloon);
+        let used = self.full.saturating_sub(available + balloon);
         // The guest took ballooned pages back, on OOM.
-        let deflated = sample.balloon < self.balloon && sample.balloon < self.full - self.target;
-        self.balloon = sample.balloon;
+        let deflated = balloon < self.balloon && balloon < self.full - self.target;
+        self.balloon = balloon;
         self.high = self.high.max(used);
         self.recent.push_back((now, used));
         while self
@@ -110,7 +95,7 @@ impl Controller {
         // to GUEST_PRESSURE gates the next shrink, and the kernel updates
         // avg10 every 2 s, so a deflate and shrink cycle takes at least two
         // updates.
-        if sample.pressure > GUEST_PRESSURE && self.target < self.full {
+        if guest_pressure > GUEST_PRESSURE && self.target < self.full {
             self.high = self.full;
             return self.set(self.full);
         }
@@ -132,7 +117,7 @@ impl Controller {
         // a guest at a fresh peak.
         let peak = self.recent.iter().map(|&(_, used)| used).max()?;
         let wanted = peak + MARGIN;
-        if wanted >= self.high.min(self.target) || sample.pressure > GUEST_PRESSURE {
+        if wanted >= self.high.min(self.target) || guest_pressure > GUEST_PRESSURE {
             return None;
         }
         self.high = used;

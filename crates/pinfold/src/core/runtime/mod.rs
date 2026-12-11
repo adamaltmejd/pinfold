@@ -148,27 +148,22 @@ fn known_info(record: ownership::Record) -> io::Result<Option<BoxInfo>> {
     Ok(running(&record)?.and_then(|running| info(record, running)))
 }
 
-/// Every image the claim's VMs may write: a box's writable disks, in its
-/// own state root, and its `/tmp` image, and a build job's recorded images.
-fn written_images(record: &ownership::Record) -> Vec<PathBuf> {
+/// Whether a VM of the claim runs: the VM process holds an exclusive
+/// `flock` on each image it writes (writable disks in its own state root,
+/// `/tmp`, and recorded build images), for its whole life (Transport). A
+/// missing image is held by none.
+pub(crate) fn vm_alive(record: &ownership::Record) -> io::Result<bool> {
     // Records are host-wide: a box's disks are in its own state root,
     // `ROOT/boxes/KEY`'s `ROOT/disks`, not the caller's.
     let root = record.state_dir.parent().and_then(Path::parent);
-    record
+    let images = record
         .disks
         .iter()
         .filter(|disk| !disk.readonly)
         .filter_map(|disk| Some(root?.join("disks").join(format!("{}.ext4", disk.name))))
         .chain([tmp_image(&record.state_dir)])
-        .chain(record.images.iter().cloned())
-        .collect()
-}
-
-/// Whether a VM of the claim runs: the VM process holds an exclusive
-/// `flock` on each image it writes, for its whole life (Transport). A
-/// missing image is held by none.
-pub(crate) fn vm_alive(record: &ownership::Record) -> io::Result<bool> {
-    for image in written_images(record) {
+        .chain(record.images.iter().cloned());
+    for image in images {
         let file = match fs::File::open(&image) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -216,7 +211,7 @@ pub fn create_disk(name: &str, bytes: u64) -> io::Result<()> {
 
 /// Run offline `e2fsck` + `resize2fs` on `name` in the formatter VM.
 pub fn resize_disk(name: &str) -> io::Result<()> {
-    vz::formatter::resize_image(&disk_path(name)?, None)
+    vz::formatter::resize_image(&disk_path(name)?)
 }
 
 /// The box as inventory observes it after init's ready protocol. The
@@ -295,9 +290,7 @@ pub fn list() -> io::Result<Vec<BoxInfo>> {
                 true
             }
         };
-        if let Some(box_) = info(record, running) {
-            boxes.push(box_);
-        }
+        boxes.extend(info(record, running));
     }
     Ok(boxes)
 }
@@ -352,27 +345,23 @@ fn ext4_usage(path: &Path) -> Option<DiskUsage> {
     }
     let block_size = 1024u64 << log_block_size;
     let is_64bit = u32_at(0x60) & 0x80 != 0;
-    let total_blocks = u64::from(u32_at(0x04))
-        | if is_64bit {
-            u64::from(u32_at(0x150)) << 32
-        } else {
-            0
-        };
-    let free_blocks = u64::from(u32_at(0x0C))
-        | if is_64bit {
-            u64::from(u32_at(0x158)) << 32
-        } else {
-            0
-        };
+    let u64_at = |lo, hi| {
+        u64::from(u32_at(lo))
+            | if is_64bit {
+                u64::from(u32_at(hi)) << 32
+            } else {
+                0
+            }
+    };
+    let total_blocks = u64_at(0x04, 0x150);
+    let free_blocks = u64_at(0x0C, 0x158);
     let inodes_total = u64::from(u32_at(0x00));
     let inodes_free = u64::from(u32_at(0x10));
     if free_blocks > total_blocks || inodes_free > inodes_total {
         return None;
     }
     Some(DiskUsage {
-        used: total_blocks
-            .checked_sub(free_blocks)?
-            .checked_mul(block_size)?,
+        used: (total_blocks - free_blocks).checked_mul(block_size)?,
         free: free_blocks.checked_mul(block_size)?,
         inodes_used: inodes_total - inodes_free,
         inodes_total,

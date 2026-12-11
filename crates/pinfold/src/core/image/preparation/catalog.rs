@@ -21,7 +21,7 @@ use crate::init::{OCI_BYTES, ROOT_BYTES};
 
 const HEADER_MAX: usize = 8 << 10;
 const JSON_MAX: u64 = 1 << 20;
-pub(super) const METADATA_BYTES: u64 = 512 << 20;
+const METADATA_BYTES: u64 = 512 << 20;
 const OBJECT_MAX: usize = 4096;
 const INDEX: &str = "application/vnd.oci.image.index.v1+json";
 const MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
@@ -715,7 +715,6 @@ pub fn resolve_leased(reference: &str) -> io::Result<Result<(ImageInfo, Flock<Fi
     let _lock = startup_lock("catalog")?;
     Ok(match resolve(reference)? {
         Some(image) if image.runnable => {
-            digest_hex(&image.id)?;
             let lease = startup_lock(&image.id)?;
             Ok((image, lease))
         }
@@ -911,30 +910,23 @@ pub fn publish(
     {
         return Err(invalid("image-store: invalid publication"));
     }
-    let mut image = match root {
-        Some((_, root_sha, root_bytes, recipe)) => {
-            digest_hex(root_sha)?;
-            if root_bytes == 0 || root_bytes > ROOT_BYTES || recipe.is_empty() {
-                return Err(invalid("image-store: invalid publication"));
-            }
-            Image {
-                labels: verified.labels,
-                env: verified.env,
-                recipe: Some(recipe.to_string()),
-                root_sha: Some(root_sha.to_string()),
-                root_bytes: Some(root_bytes),
-                sources: verified.sources,
-            }
-        }
-        None => Image {
-            labels: verified.labels,
-            env: verified.env,
-            recipe: None,
-            root_sha: None,
-            root_bytes: None,
-            sources: verified.sources,
-        },
+    let mut image = Image {
+        labels: verified.labels,
+        env: verified.env,
+        recipe: None,
+        root_sha: None,
+        root_bytes: None,
+        sources: verified.sources,
     };
+    if let Some((_, root_sha, root_bytes, recipe)) = root {
+        digest_hex(root_sha)?;
+        if root_bytes == 0 || root_bytes > ROOT_BYTES || recipe.is_empty() {
+            return Err(invalid("image-store: invalid publication"));
+        }
+        image.recipe = Some(recipe.to_string());
+        image.root_sha = Some(root_sha.to_string());
+        image.root_bytes = Some(root_bytes);
+    }
     directory(&store()?)?;
     let _lease = {
         let _shared = lock("catalog", FlockArg::LockShared)?;
@@ -959,13 +951,10 @@ pub fn publish(
         verify_existing(&verified.id, &image)?;
         layout_verified = true;
     }
-    let root_dest = match root {
-        Some((_, root_sha, _, recipe)) => Some(root_path(&verified.id, recipe, root_sha)?),
-        None => None,
-    };
-    let staged_root = match root {
-        Some((root_source, root_sha, root_bytes, _)) => {
-            match verify_root(&verified.id, &image, Some(cancel)) {
+    let (root_dest, staged_root) = match root {
+        Some((root_source, root_sha, root_bytes, recipe)) => {
+            let dest = root_path(&verified.id, recipe, root_sha)?;
+            let staged = match verify_root(&verified.id, &image, Some(cancel)) {
                 Ok(_) => None,
                 Err(error)
                     if matches!(
@@ -1001,9 +990,10 @@ pub fn publish(
                     Some(staging)
                 }
                 Err(error) => return Err(error),
-            }
+            };
+            (Some(dest), staged)
         }
-        None => None,
+        None => (None, None),
     };
     let committed = (|| {
         check_cancel(cancel)?;

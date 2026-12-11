@@ -193,7 +193,6 @@ pub(super) async fn admission(
     signals: &mut Signals,
     deadline: Instant,
     reply_bound: Option<Duration>,
-    launch: &mut Option<File>,
 ) -> io::Result<Option<(UnixStream, Reply)>> {
     let (stream, reply) = match exchange(locator, request, signals, deadline, reply_bound).await {
         Ok(value) => value,
@@ -206,7 +205,6 @@ pub(super) async fn admission(
     match &reply {
         Reply::Draining { generation } if Some(generation) == locator.generation.as_ref() => {
             wait_name(&locator.name, signals, None).await?;
-            drop(launch.take());
             Ok(None)
         }
         Reply::Admitted { name, generation }

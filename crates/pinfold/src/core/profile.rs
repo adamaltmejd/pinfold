@@ -61,7 +61,7 @@ fn read_files(root: &Path) -> io::Result<Vec<Seed>> {
             let full = root.join(&path);
             Ok(Seed {
                 contents: fs::read(&full)?,
-                executable: executable(&full)?,
+                executable: fs::metadata(&full)?.permissions().mode() & 0o111 != 0,
                 path,
             })
         })
@@ -86,10 +86,6 @@ fn read_share(root: &Path) -> io::Result<Vec<ShareFile>> {
             Ok((name.to_string(), seed.contents, seed.executable))
         })
         .collect()
-}
-
-fn executable(path: &Path) -> io::Result<bool> {
-    Ok(fs::metadata(path)?.permissions().mode() & 0o111 != 0)
 }
 
 pub(crate) fn write_share(files: &[ShareFile], root: &Path) -> io::Result<()> {

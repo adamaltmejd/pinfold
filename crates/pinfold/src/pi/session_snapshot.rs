@@ -330,11 +330,6 @@ impl Snapshot {
                 "config-changed: the project mount kind changed (project.mount). Restore the previous mount kind or finish active sessions and run `pinfold stop` before retrying.",
             ));
         }
-        if config.repository != context.repository {
-            return Err(io::Error::other(
-                "git-discovery: repository changed during configuration",
-            ));
-        }
         config.check_host_paths(root)?;
         context.verify(config.mount)?;
         let id = state::project_id(root);
@@ -410,7 +405,7 @@ impl Snapshot {
         }
         let snapshot = Self {
             roots,
-            repository: config.repository,
+            repository: context.repository,
             project_mount: config.mount,
             profile: ProfileSelection {
                 name: config.profile.name.clone(),

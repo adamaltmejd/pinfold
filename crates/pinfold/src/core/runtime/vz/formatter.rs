@@ -45,6 +45,20 @@ pub(crate) struct Artifacts<'a> {
     pub initramfs: &'a Path,
 }
 
+fn run_with_artifacts(
+    cancel: Option<&AtomicBool>,
+    f: impl FnOnce(&Artifacts<'_>) -> io::Result<()>,
+) -> io::Result<()> {
+    let kernel = artifacts::kernel(cancel)?;
+    let root = artifacts::builder(cancel)?;
+    let initramfs = artifacts::initramfs()?;
+    f(&Artifacts {
+        kernel: &kernel,
+        root: &root,
+        initramfs: &initramfs,
+    })
+}
+
 /// Create and format an empty sparse 0600 ext4 image, verifying artifacts first.
 pub(crate) fn new_image(
     path: &Path,
@@ -52,21 +66,9 @@ pub(crate) fn new_image(
     options: &[impl AsRef<str>],
     cancel: Option<&AtomicBool>,
 ) -> io::Result<()> {
-    let kernel = artifacts::kernel(cancel)?;
-    let root = artifacts::builder(cancel)?;
-    let initramfs = artifacts::initramfs()?;
-    new_image_with(
-        path,
-        bytes,
-        options,
-        None,
-        &Artifacts {
-            kernel: &kernel,
-            root: &root,
-            initramfs: &initramfs,
-        },
-        cancel,
-    )
+    run_with_artifacts(cancel, |artifacts| {
+        new_image_with(path, bytes, options, None, artifacts, cancel)
+    })
 }
 
 /// Create and format a sparse 0600 ext4 image using pre-verified `artifacts`.
@@ -102,23 +104,17 @@ pub(crate) fn new_image_with(
 }
 
 /// Check and grow an existing ext4 image file to its current backing size.
-pub(crate) fn resize_image(path: &Path, cancel: Option<&AtomicBool>) -> io::Result<()> {
-    cancel.map_or(Ok(()), pipe::check_cancel)?;
-    let kernel = artifacts::kernel(cancel)?;
-    let root = artifacts::builder(cancel)?;
-    let initramfs = artifacts::initramfs()?;
-    run_vm(
-        path,
-        &Artifacts {
-            kernel: &kernel,
-            root: &root,
-            initramfs: &initramfs,
-        },
-        RESIZE,
-        &wire::encode_resize("vdb"),
-        None,
-        cancel,
-    )
+pub(crate) fn resize_image(path: &Path) -> io::Result<()> {
+    run_with_artifacts(None, |artifacts| {
+        run_vm(
+            path,
+            artifacts,
+            RESIZE,
+            &wire::encode_resize("vdb"),
+            None,
+            None,
+        )
+    })
 }
 
 fn run_vm(
@@ -237,8 +233,7 @@ pub(crate) fn tmp_image(image: &Path, cancel: Option<&AtomicBool>) -> io::Result
     }
     let key = format!("tmp-template:{}", crate::dirs::state_root_key()?);
     let _lock = loop {
-        let lock = ownership::open_lock(&key)?;
-        match ownership::try_flock(lock, FlockArg::LockExclusiveNonblock)? {
+        match ownership::try_lock(&key, FlockArg::LockExclusiveNonblock)? {
             Some(lock) => break lock,
             None => {
                 pipe::remaining(None, cancel, "formatter")?;

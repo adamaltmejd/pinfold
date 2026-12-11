@@ -225,13 +225,7 @@ pub(super) fn check_scope(scope: &Scope, request: &Plain) -> Result<(), (u16, &'
             return Err((403, "route scope"));
         }
         if byte == b'%' {
-            let Some(high) = bytes.next().and_then(|b| char::from(b).to_digit(16)) else {
-                return Err((400, "malformed request"));
-            };
-            let Some(low) = bytes.next().and_then(|b| char::from(b).to_digit(16)) else {
-                return Err((400, "malformed request"));
-            };
-            let decoded = (high * 16 + low) as u8;
+            let decoded = hex_escape(&mut bytes).ok_or((400, "malformed request"))?;
             if matches!(decoded, b'/' | b'\\' | b'.' | b';') || decoded < 0x20 || decoded == 0x7f {
                 return Err((403, "route scope"));
             }
@@ -258,7 +252,6 @@ pub(super) fn check_scope(scope: &Scope, request: &Plain) -> Result<(), (u16, &'
 /// Validate login channels before asking the helper or contacting upstream.
 /// Only guest fields are removed; trusted headers are appended afterward.
 pub(super) fn login_removals(request: &Plain) -> Result<Vec<&str>, (u16, &'static str)> {
-    let mut remove = Vec::new();
     if let Some((_, query)) = request.target.split_once('?') {
         let mut forbidden = false;
         for field in query.split(['&', ';']) {
@@ -308,16 +301,25 @@ pub(super) fn login_removals(request: &Plain) -> Result<Vec<&str>, (u16, &'stati
         "Cookie",
         "Cookie2",
     ];
-    remove.extend(request.headers.iter().filter_map(|(name, _)| {
-        (CREDENTIALS
-            .iter()
-            .any(|known| name.eq_ignore_ascii_case(known))
-            || name
-                .get(..6)
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("proxy-")))
-        .then_some(name.as_str())
-    }));
-    Ok(remove)
+    Ok(request
+        .headers
+        .iter()
+        .filter_map(|(name, _)| {
+            (CREDENTIALS
+                .iter()
+                .any(|known| name.eq_ignore_ascii_case(known))
+                || name
+                    .get(..6)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("proxy-")))
+            .then_some(name.as_str())
+        })
+        .collect())
+}
+
+fn hex_escape(bytes: &mut std::str::Bytes<'_>) -> Option<u8> {
+    let high = char::from(bytes.next()?).to_digit(16)?;
+    let low = char::from(bytes.next()?).to_digit(16)?;
+    Some((high * 16 + low) as u8)
 }
 
 /// Decode query bytes once, including strict escapes in parameter values.
@@ -326,11 +328,7 @@ fn query_decode(value: &str) -> Option<Vec<u8>> {
     let mut bytes = value.bytes();
     while let Some(byte) = bytes.next() {
         decoded.push(match byte {
-            b'%' => {
-                let high = char::from(bytes.next()?).to_digit(16)?;
-                let low = char::from(bytes.next()?).to_digit(16)?;
-                (high * 16 + low) as u8
-            }
+            b'%' => hex_escape(&mut bytes)?,
             b'+' => b' ',
             _ => byte,
         });

@@ -20,7 +20,6 @@ pub mod profile;
 pub mod proxy;
 pub mod runs;
 pub mod runtime;
-pub mod tls;
 
 use std::fs;
 use std::io::{self, Read, Write};

@@ -75,7 +75,6 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         let (reader, mut writer) = stream.into_split();
         let initial = tokio::spawn(watch_departure(reader, 0, events.clone()));
         let mut heartbeat = tokio::time::interval(Duration::from_secs(2));
-        let mut launch = Some(launch);
         let mut owned_box = None;
         let mut owned_name = None;
         let result = async {
@@ -315,7 +314,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
             leases.insert(0, writer);
             wire::write::<Reply>(leases.get_mut(&0).expect("initial lease"), reply).await
         };
-        drop(launch.take());
+        drop(launch);
         if !keep && acknowledged.is_err() { leases.remove(&0); }
         serve(box_, &locator, &root, resolved.snapshot, control, leases, keep, relay, &mut signals).await
         }.await;

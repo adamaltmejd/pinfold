@@ -74,7 +74,7 @@ pub(super) fn boot() -> ! {
     }
 }
 
-fn prepare_builder(host: &mut UnixStream) -> io::Result<(bool, Option<String>)> {
+fn run(host: &mut UnixStream) -> io::Result<()> {
     let (request, control, trims) = bootstrap::prepare(host, true)?;
     drop((control, trims));
     bootstrap::mount(
@@ -90,34 +90,12 @@ fn prepare_builder(host: &mut UnixStream) -> io::Result<(bool, Option<String>)> 
     )?;
     fs::create_dir(format!("{}/service", bootstrap::WORK))?;
     fs::create_dir(format!("{}/jobs", bootstrap::WORK))?;
+    let relay = request.relay;
     let selected = request
         .attachments
         .iter()
         .find(|attachment| attachment.guest == Path::new("/selected"))
         .map(|attachment| attachment.device.clone());
-    Ok((request.relay, selected))
-}
-
-fn mount_builder_input(device: &str) -> io::Result<()> {
-    let file = File::open(device)?;
-    // BLKFLSBUF is permitted on a read-only FD with the trusted service's
-    // existing SYS_ADMIN. Init leaves this device unopened until host handoff.
-    // SAFETY: this no-argument block-device ioctl reads no userspace memory.
-    if unsafe { libc::ioctl(file.as_raw_fd(), 0x1261) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    drop(file);
-    bootstrap::mount(
-        device,
-        Path::new("/selected"),
-        "ext4",
-        MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_RDONLY,
-        Some("noinit_itable"),
-    )
-}
-
-fn run(host: &mut UnixStream) -> io::Result<()> {
-    let (relay, selected) = prepare_builder(host)?;
     let mut job = read_job("/input/job.json")?;
     if relay == (job.phase == Phase::Convert) {
         return Err(io::Error::other("invalid builder egress role"));
@@ -148,10 +126,23 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
             if kind != b'G' || !payload.is_empty() {
                 return Err(io::Error::other("invalid builder handoff"));
             }
-            mount_builder_input(
-                selected
-                    .as_deref()
-                    .ok_or_else(|| io::Error::other("no selected input device"))?,
+            let device = selected
+                .as_deref()
+                .ok_or_else(|| io::Error::other("no selected input device"))?;
+            let file = File::open(device)?;
+            // BLKFLSBUF is permitted on a read-only FD with the trusted service's
+            // existing SYS_ADMIN. Init leaves this device unopened until host handoff.
+            // SAFETY: this no-argument block-device ioctl reads no userspace memory.
+            if unsafe { libc::ioctl(file.as_raw_fd(), 0x1261) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            drop(file);
+            bootstrap::mount(
+                device,
+                Path::new("/selected"),
+                "ext4",
+                MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_RDONLY,
+                Some("noinit_itable"),
             )?;
             selected_mounted = true;
             job = read_job("/selected/job.json")?;
@@ -162,7 +153,13 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
         } else {
             "/input"
         };
-        build(&job, input, Arc::clone(&log))
+        let mut build = frontend_command(&job, input, false)?;
+        build.arg("--output").arg(if job.phase == Phase::Convert {
+            "type=tar,dest=/work/root.tar"
+        } else {
+            "type=oci,dest=/work/oci,tar=false,oci-mediatypes=true"
+        });
+        logged(build, Arc::clone(&log))
     })();
     let pruning = if built.is_err() && relay {
         let mut prune = command("buildctl", false);
@@ -325,16 +322,11 @@ impl Tail {
 }
 
 fn failed(error: io::Error, log: &Mutex<Tail>) -> io::Error {
-    let text = log
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .text();
-    if text.is_empty() {
+    let mut tail = log.lock().unwrap_or_else(|poison| poison.into_inner());
+    if tail.bytes.is_empty() {
         return error;
     }
-    let mut tail = Tail::default();
-    tail.push(text.as_bytes());
-    if !text.ends_with('\n') {
+    if tail.bytes.back().copied() != Some(b'\n') {
         tail.push(b"\n");
     }
     // A resource refusal must retain its reason after progress diagnostics.
@@ -376,16 +368,8 @@ impl Daemon {
         let reader = thread::spawn(move || {
             let mut pending = Some(ready);
             let mut line = VecDeque::new();
-            let mut buffer = [0; 4096];
-            loop {
-                let count = reader.read(&mut buffer)?;
-                if count == 0 {
-                    return Ok(());
-                }
-                log.lock()
-                    .unwrap_or_else(|poison| poison.into_inner())
-                    .push(&buffer[..count]);
-                for &byte in &buffer[..count] {
+            record(&mut reader, &log, |chunk| {
+                for &byte in chunk {
                     line.push_back(byte);
                     if line.len() > 4096 {
                         line.pop_front();
@@ -402,7 +386,7 @@ impl Daemon {
                         line.clear();
                     }
                 }
-            }
+            })
         });
         let mut daemon = Self {
             child,
@@ -446,16 +430,22 @@ impl Drop for Daemon {
 }
 
 /// Push everything `reader` yields into `log`, until its end.
-fn record(reader: &mut io::PipeReader, log: &Mutex<Tail>) -> io::Result<()> {
+fn record(
+    reader: &mut io::PipeReader,
+    log: &Mutex<Tail>,
+    mut inspect: impl FnMut(&[u8]),
+) -> io::Result<()> {
     let mut buffer = [0; 4096];
     loop {
         let count = reader.read(&mut buffer)?;
         if count == 0 {
             return Ok(());
         }
+        let chunk = &buffer[..count];
         log.lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .push(&buffer[..count]);
+            .push(chunk);
+        inspect(chunk);
     }
 }
 
@@ -465,7 +455,7 @@ fn logged(mut command: Command, log: Arc<Mutex<Tail>>) -> io::Result<()> {
     let child = command.spawn();
     drop(command);
     let mut child = child?;
-    if let Err(error) = record(&mut reader, &log) {
+    if let Err(error) = record(&mut reader, &log, |_| {}) {
         let _ = child.kill();
         let _ = child.wait();
         return Err(error);
@@ -565,16 +555,6 @@ fn frontend_command(job: &Job, input: &str, discovery: bool) -> io::Result<Comma
     Ok(build)
 }
 
-fn build(job: &Job, input: &str, log: Arc<Mutex<Tail>>) -> io::Result<()> {
-    let mut build = frontend_command(job, input, false)?;
-    build.arg("--output").arg(if job.phase == Phase::Convert {
-        "type=tar,dest=/work/root.tar"
-    } else {
-        "type=oci,dest=/work/oci,tar=false,oci-mediatypes=true"
-    });
-    logged(build, log)
-}
-
 fn discover(job: &Job, host: &mut UnixStream, log: Arc<Mutex<Tail>>) -> io::Result<()> {
     match fs::remove_file("/work/discovery.json") {
         Ok(()) => {}
@@ -590,7 +570,7 @@ fn discover(job: &Job, host: &mut UnixStream, log: Arc<Mutex<Tail>>) -> io::Resu
     let child = command.spawn();
     drop(command);
     let mut child = child?;
-    let errors = thread::spawn(move || record(&mut reader, &log));
+    let errors = thread::spawn(move || record(&mut reader, &log, |_| {}));
     let queries = (|| {
         let mut output = BufReader::new(child.stdout.take().expect("discovery stdout is piped"));
         let mut input = child.stdin.take().expect("discovery stdin is piped");
@@ -658,9 +638,7 @@ fn convert(log: Arc<Mutex<Tail>>) -> io::Result<()> {
         .and_then(|size| size.checked_mul(1024))
         .filter(|&size| size <= ROOT_BYTES)
         .ok_or_else(|| io::Error::other("resource: converted root size"))?;
-    let file = File::create("/work/root.ext4")?;
-    file.set_len(size)?;
-    drop(file);
+    File::create("/work/root.ext4")?.set_len(size)?;
     let mut mkfs = command("mkfs.ext4", false);
     mkfs.args(["-q", "-F", "-m", "0", "-O", "^has_journal", "-N"])
         .arg((entries + 1024).to_string())

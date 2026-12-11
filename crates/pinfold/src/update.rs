@@ -155,14 +155,8 @@ fn loaded_version(path: &Path) -> io::Result<()> {
 fn executable_lock(mode: FlockArg) -> io::Result<(PathBuf, Flock<File>)> {
     let path = installed()?;
     let file = File::open(&path)?;
-    let lock = Flock::lock(file, mode).map_err(|(_, error)| {
-        if error == nix::errno::Errno::EAGAIN {
-            io::Error::other(
-                "update-busy: another pinfold command is active; close boxes and retry",
-            )
-        } else {
-            io::Error::from(error)
-        }
+    let lock = core::ownership::try_flock(file, mode)?.ok_or_else(|| {
+        io::Error::other("update-busy: another pinfold command is active; close boxes and retry")
     })?;
     let opened = lock.metadata()?;
     let installed = fs::metadata(&path)?;

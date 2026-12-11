@@ -124,7 +124,7 @@ pub(crate) fn run(root: &Path, config: &Config, image: &str, forced: bool) -> io
                 eprintln!("pinfold build: {line}");
                 return Ok(0);
             };
-            let id = &state::project_id(root);
+            let id = &id;
             // A build that waited on another's step does not rerun its scripts.
             if !forced && state::home_recorded(id, &hash)? {
                 return Ok(0);

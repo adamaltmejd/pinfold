@@ -12,12 +12,13 @@ use std::time::{Duration, Instant};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::socket::{MsgFlags, recv};
 use rustls::pki_types::ServerName;
+use rustls::server::{Accepted, Acceptor};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
 use super::audit::{AuditLog, record};
 use super::http::{Client, Plain, refuse_with, respond, route_fields};
 use super::{Connection, IDLE_TIMEOUT, MAX_CONNECTIONS, lock};
-use crate::core::{network, tls};
+use crate::core::network;
 use crate::init::Deadline;
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -43,6 +44,64 @@ pub(super) fn timed_out(error: &io::Error) -> bool {
     )
 }
 
+/// The most that is buffered before the ClientHello is complete. Real ones
+/// are under 2 KiB; the cap only stops a client growing the buffer without
+/// bound.
+const MAX_HELLO: usize = 16 * 1024;
+const MALFORMED: &str = "malformed clienthello";
+
+/// A reader that keeps every byte it passes on, up to [`MAX_HELLO`].
+struct Tee<'a, R> {
+    reader: &'a mut R,
+    bytes: Vec<u8>,
+}
+
+impl<R: Read> Read for Tee<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let room = MAX_HELLO - self.bytes.len();
+        if room == 0 {
+            return Err(io::Error::other("clienthello too large"));
+        }
+        let end = buf.len().min(room);
+        let read = self.reader.read(&mut buf[..end])?;
+        self.bytes.extend_from_slice(&buf[..read]);
+        Ok(read)
+    }
+}
+
+/// Read until rustls has one whole ClientHello, and check that its SNI
+/// names `host`. It also returns every byte read, the ClientHello and
+/// anything the client sent after it in the same reads, for a tunnel to
+/// forward to the server unchanged; the error is the refusal's log reason.
+fn read_client_hello(
+    reader: &mut impl Read,
+    host: &str,
+) -> Result<(Accepted, Vec<u8>), &'static str> {
+    let mut tee = Tee {
+        reader,
+        bytes: Vec::new(),
+    };
+    let mut acceptor = Acceptor::default();
+    let accepted = loop {
+        match acceptor.read_tls(&mut tee) {
+            Ok(0) => return Err(MALFORMED),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(MALFORMED),
+        }
+        match acceptor.accept() {
+            Ok(Some(accepted)) => break accepted,
+            Ok(None) => {}
+            Err(_) => return Err(MALFORMED),
+        }
+    };
+    match accepted.client_hello().server_name() {
+        None => Err("sni missing"),
+        Some(sni) if !sni.eq_ignore_ascii_case(host) => Err("sni mismatch"),
+        Some(_) => Ok((accepted, tee.bytes)),
+    }
+}
+
 /// Answer a CONNECT with 200, then read the ClientHello the client sends
 /// only after it, with its bytes and any unread pipelined bytes; an
 /// unreadable one or a name other than HOST is logged as refused.
@@ -51,10 +110,10 @@ pub(super) fn client_hello(
     leftover: &[u8],
     log: &AuditLog,
     host: &str,
-) -> Option<(rustls::server::Accepted, Vec<u8>, Vec<u8>)> {
+) -> Option<(Accepted, Vec<u8>, Vec<u8>)> {
     respond(&mut Client::plain(&mut *socket), 200).ok()?;
     let mut reader = Cursor::new(leftover).chain(&mut *socket);
-    let (accepted, hello) = tls::read_client_hello(&mut reader, host)
+    let (accepted, hello) = read_client_hello(&mut reader, host)
         .map_err(|reason| {
             let _ = record(log, host, "refused", reason, None);
         })
@@ -186,23 +245,14 @@ fn dial_one(address: SocketAddr, deadline: Instant, connection: &Connection) -> 
         Err(_) => return None,
     };
     if pending {
-        loop {
-            if connection.cancelled() {
-                return None;
-            }
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .filter(|duration| !duration.is_zero())?;
-            let wait = remaining.min(Duration::from_millis(100));
-            let timeout = PollTimeout::try_from(wait.max(Duration::from_millis(1)))
-                .expect("100 ms timeout fits poll");
-            let mut ready = [PollFd::new(server.as_fd(), PollFlags::POLLOUT)];
-            match poll(&mut ready, timeout) {
-                Ok(0) | Err(nix::errno::Errno::EINTR) => continue,
-                Err(_) => return None,
-                Ok(_) => break,
-            }
-        }
+        crate::core::pipe::wait_ready(
+            Some(server.as_fd()),
+            PollFlags::POLLOUT,
+            deadline,
+            Some(&connection.control.cancelled),
+            "proxy dial",
+        )
+        .ok()?;
         if server.take_error().ok()?.is_some() {
             return None;
         }

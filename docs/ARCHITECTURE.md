@@ -40,7 +40,7 @@ script, and config defaults.
 from its first start or home step.
 
 **Disk**: a named ext4 image pinfold keeps for boxes. It outlives the
-boxes that attach it; the host never mounts or reads it.
+boxes that attach it; the host never mounts it.
 _Avoid_: volume, workspace
 
 **Project disk**: a disk project's writable disk, at `/work`. Its folder
@@ -246,7 +246,7 @@ it unchanged. Inventory and cleanup remain available on older macOS.
 
 The box owner does steps 1–5, holds the proxy, and does step 7 on shutdown.
 Public `box exec` and project commands are admitted only after steps 1–5
-complete. Public `pinfold box up` ends on `down`, stdin EOF or SIGTERM.
+complete.
 
 An abnormal end leaves its claim in place, and pinfold recovers nothing
 on its own. A dead owner's claim keeps its disks attached and unclean;
@@ -268,6 +268,7 @@ pinfold box inspect RUN           # one JSON object: a run's retained records
 pinfold box events RUN [--limit N] [--after CURSOR] [--follow]   # one JSON object page, or JSON lines with --follow
 pinfold disk list [--json]        # managed disks and their recorded origins
 pinfold disk rm NAME|--all [--json] # unattached disks in this state root
+pinfold disk resize NAME SIZE [--json] # grow an unattached clean disk offline
 pinfold disk export NAME DEST [--image IMAGE] [--json] # untrusted files into a new directory
 pinfold image build NAME --containerfile PATH --context DIR [--label KEY=VALUE]… [--no-cache] [--json]
 pinfold image rm NAME [--json]
@@ -1240,17 +1241,8 @@ The agent build gets an empty context, the recipe alone, and two build
 arguments: `PINFOLD_BASE`, the unique ref of the image beneath, which the
 recipe's last stage builds `FROM`; and `PINFOLD_AGENT_RESOLVE`, new on
 every build. pinfold does not read the `FROM`, and records the image
-beneath as the base whatever it names. A stage that declares
-`PINFOLD_AGENT_RESOLVE` reruns on every build; the others use the layer
-cache.
-
-pinfold's agent recipe resolves pi, Claude and Codex's stable releases in an
-isolated resolver stage that writes only versions and their integrity
-metadata. Installation uses that file and reruns when its resolved
-versions change; a missing required asset fails it. Both stages build on
-a public base image of the recipe's own, so their cache is shared by
-every image beneath. The last stage copies the installed agents onto the
-image beneath and puts them on PATH, with no RUN step.
+beneath as the base whatever it names. A stage that declares `PINFOLD_AGENT_RESOLVE` reruns on every build; the
+others use the layer cache.
 
 ### Image preparation
 
@@ -1270,11 +1262,10 @@ builder exclusively owns one version-keyed cache, a 24 GiB disk that also
 holds the build's OCI export. When the builder starts, BuildKit's garbage
 collection trims the cache to 8 GiB. A build that ends abnormally leaves
 its claim (Lifecycle): the next build on that cache root is refused
-`builder-in-use` until `clean` or `box prune` retires it. A converter gets
-a fresh work disk and never attaches that cache. Because the VM process is
-not the owner's child, the owner stops the VM through VZ once it has the
-job's final output frame, without waiting for the guest to close the
-connection, and waits for VZ's stopped state before releasing ownership.
+`builder-in-use` until `clean` or `box prune` retires it. A converter gets a fresh work disk and never attaches that cache. The owner
+stops the VM through VZ once it has the job's final output frame, without waiting
+for the guest to close the connection, and waits for VZ's stopped state before
+releasing ownership.
 A job VM keeps its boot listener for its life: a second boot connection
 before the owner's stop is a guest restart, and the owner stops the VM
 and fails the job. Job init sends its terminal frame only after a
@@ -1349,11 +1340,10 @@ one hash of the builder bootstrap and VMM pins and the converter's code.
 
 Immutable OCI objects and, when converted, the completed root are published
 before one atomic catalog generation that carries the unique ref and `latest`
-together. Intermediate managed stages beneath a later stage (other than `base`,
-which `disk export` boots by default) publish only their verified OCI layout
-without converting an ext4 root; `base`, the final stage, and caller images
-convert. Republishing an existing manifest without conversion preserves its
-recorded root. The catalog rename commits the build. Before it, failure,
+together. Intermediate managed stages beneath a later stage publish only their verified
+OCI layout without converting an ext4 root; `base`, the final stage, and caller
+images convert. Republishing an existing manifest without conversion preserves
+its recorded root. The catalog rename commits the build. Before it, failure,
 truncation, deadline or interruption changes neither ref. After it, late stop,
 durability or cleanup errors do not change the successful outcome; durability
 and cleanup problems are reported. Running-image and build-input leases prevent
@@ -1362,9 +1352,8 @@ reads only the catalog and the completed root and config, and works with the
 builder absent; start requires a converted root (`image-missing` when absent)
 and checks that the root is a regular file of the recorded size, while
 freshness checks and local `FROM` base discovery read all published OCI
-layouts. Publication and build reuse verify the root's SHA-256. A missing or
-wrong-sized root requires a rebuild; a damaged root detected at build reuse is
-reconverted; partial roots are never reusable.
+layouts. Publication and build reuse verify the root's SHA-256; a damaged root
+detected at build reuse is reconverted, and partial roots are never reusable.
 
 The cache is `$XDG_CACHE_HOME/pinfold/images/`: `catalog.json` maps refs to
 immutable manifests and records labels, config environment, resolved image
@@ -1414,8 +1403,7 @@ standalone formatter run); a mismatch fails with `builder-integrity`.
 The init is not an artifact: it always comes from the CLI's own build
 (Code). The CLI writes its embedded aarch64 Linux guest init to the cache
 once, as `/init` in an initramfs, and boots every VM from it through
-VZ's Linux boot loader. A VM has no init disk, so its root disk is
-its first block device.
+VZ's Linux boot loader. Its root disk is its first block device.
 
 ## Profiles
 
@@ -1432,10 +1420,9 @@ its first block device.
 - `base` and `default` are built into the binary from `profile/`.
   `base` is the toolchain beneath every profile: Debian, the box user
   and shell setup, with no agents, agent seeds or allowlist. `default`
-  builds on it and adds the agents' home seeds, its `share/` (Pi's
-  `operating-context.ts` extension), `agents/Containerfile` and the
-  agents' hosts as its `allow` (`profile/default/pinfold.toml`). A
-  project that names no profile gets
+  builds on it and adds the agents' home seeds, its `share/`,
+  `agents/Containerfile` and the agents' hosts as its `allow`
+  (`profile/default/pinfold.toml`). A project that names no profile gets
   `default`. A user profile with the same name replaces the whole
   built-in; a user `base` is also what every other profile builds on.
 - A profile is complete: its `pinfold.toml`, `home/`, `share/`,
@@ -1497,8 +1484,8 @@ pinfold formats disks with `mkfs.ext4` and grows them offline with `e2fsck` and
 and each 24 GiB build or converter work disk is an APFS clone of its builder
 cache template (formatted when absent, or directly off APFS).
 `pinfold disk list` reads each filled disk's primary ext4 superblock on the host
-to report filesystem used/free bytes and inode usage alongside sparse capacity
-and host-allocated blocks (advisory while attached writable).
+to report filesystem used/free bytes and inode usage (advisory while attached
+writable).
 `pinfold disk resize NAME SIZE` grows an unattached, clean disk to `SIZE`
 (`<n>G`, `n >= 1`, no-op when equal); it marks the disk unclean before
 extending the backing file, runs `e2fsck -f -p` and `resize2fs` in the formatter
@@ -1615,10 +1602,19 @@ never deletion authority. Human sizes
 use B, KiB, MiB and GiB as appropriate.
 
 A trailing `--json` selects structured output. `disk list --json` prints
-one line per disk, with exact byte counts:
+one line per disk, with exact byte counts (or `null` for `used`, `free`,
+`inodes_used` and `inodes_total` when unfilled or unreadable):
 
 ```json
-{"name":NAME,"size":BYTES,"allocated":BYTES,"attached":[{"box":NAME,"readonly":BOOL}],"clean":BOOL}
+{"name":NAME,"size":BYTES,"allocated":BYTES,"used":BYTES|null,"free":BYTES|null,"inodes_used":N|null,"inodes_total":N|null,"attached":[{"box":NAME,"readonly":BOOL}],"clean":BOOL}
+```
+
+`disk resize NAME SIZE` grows an unattached, clean disk offline. With `--json`,
+it prints:
+
+```json
+{"event":"resized","disk":NAME,"old_size":BYTES,"new_size":BYTES}
+{"event":"refused","disk":NAME,"reason":"disk-in-use"|"disk-missing"|"disk-unclean"|"spec","detail":TEXT}
 ```
 
 `disk rm NAME` removes a disk no box attaches, and exits 0 for an absent
@@ -1799,7 +1795,7 @@ ownership until it exits.
 - **Home step:** the selected profile's `home.sh` and the project's
   (Configuration) install into the home disk. Only `pinfold build` of a
   project runs them, after its images, whose ref it has printed; starts
-  never do, though the build a start offers is that build (Images). With neither script, nothing runs and no box starts.
+  never do (Images). With neither script, nothing runs and no box starts.
   Otherwise the step runs when `--home` is given or its hash
   differs from the one recorded in the project's state after the last
   successful step on this home disk. The hash is a SHA-256 over each
@@ -2310,8 +2306,8 @@ cut rows.
 | 5 | **Nothing can gain privileges.** Box work runs as the host uid with no capabilities and cannot regain privileges, in a VM with its own kernel. | In a box on the built-in `base` image, a grandchild of an exec'd command (fork then exec) has the host uid, every capability set empty and `NoNewPrivs` 1, and its `unshare -U` fails with `ENOSPC`. The box's root is not writable, and its `/tmp` is. PID 1 keeps only `CAP_SYS_ADMIN` and `CAP_SYS_TIME` and has `NoNewPrivs` 1 in `/proc/1/status`, read through `box exec`, and the exec service is the host uid with every capability set empty. Control: a plain child runs in the same box, and the grandchild's `unshare(0)` succeeds. Two boxes report different `/proc/sys/kernel/random/boot_id` values, so each box boots its own kernel. |
 | 8 | **Losing the owner fails closed.** If the owner dies, the box loses its way out. Its claim stays unclean, refusing its name, until a prune retires it once the VM is gone. | A request through the box's route reaches a host fixture that holds it open. SIGKILL of `box up` closes that connection; another state root sees the owner dead and the box `unclean`, a restart of the name is refused `name-in-use`, `box prune` retires the claim, and the name is reusable. SIGKILL of a detached project owner while a session runs makes the client exit 125. Control: before the kill, another state root lists the owner alive. |
 | 10 | **Disk-project branches and tags cross only through the Git remote.** A fetch writes box branches only under `refs/remotes/box/*` and adds only new tags; it never moves or deletes the host's own branches or tags, except as the threat model lists. A push lands only in the box's `refs/remotes/host/*` and its tags. Crossing carries no hook or configuration. | (a) A box that writes its own listing names a branch at a host-only commit. `git fetch box` fails naming that branch, no ref under `refs/remotes/box/` changes, and `.git/objects` is unchanged. So does a bundle whose pack also carries an unreachable tag of a tag of a missing commit, failing naming that commit; and, with the host a partial clone of a local promisor, a listing that names the branch at a commit only the promisor holds and a bundle naming it as a prerequisite. (b) Separately, a valid listing carries a tag named like a host tag at another object. After `git fetch --force --tags --prune --prune-tags box`, every host tag and branch is where it was. The box then commits hooks under every client-side name, `core.hooksPath`, `.husky/` and `.githooks/`; the host fetches, merges and checks out twice, and nothing planted runs. With `push.followTags`, `git push box main` lands main only in the box's `refs/remotes/host/main` and its annotated tags as box tags, and changes no box working-tree file; after it and after a repeat, the host's `refs/remotes/box/main` is the box's own main. A fresh start leaves the guest project root `/work/<name>` empty and the host's `.git/config` byte-identical; the first push creates the box repository. Control: a host hook runs, and a legitimate branch and new tag land under `refs/remotes/box/*` and `refs/tags/*`. |
-| 11 | **Disks persist and attach exclusively.** A disk outlives its box. One box at a time writes it, and a disk left unclean is not read until a writable run recovers it. Free extents of at least 1 MiB inside a disk are returned to the host by the next stop. Offline `disk resize` grows only an unattached, clean disk and never shrinks it. | Two writable `up`s race for one new disk: exactly one runs, and the other is refused `disk-in-use`. After the writer's owner is SIGKILLed, a read-only attachment is refused `disk-in-use` while the dead box's claim stands; once `box prune` retires it, the same attachment is refused `disk-unclean` until a writable run ends. `disk rm` and `disk resize` are refused `disk-in-use` while the dead box's claim stands, and `disk resize` is refused `disk-unclean` after `box prune`; after the last box, `disk rm` removes the image file. The writable run that recovers the disk writes a 256 MiB file, deletes it and makes the disk's root mode 0700; after the stop, the image's allocated bytes on the host are at least 240 MiB below where they stood after the delete. Control: a file one box writes is read by the next box that attaches the disk and, after that trim and an offline `disk resize` from `1G` to `2G` (whose `disk list --json` reports non-zero used/inodes and >1 GiB free, while shrinking back to `1G` is refused `spec`), by the read-only box with a >1.5 GiB ext4 filesystem; the image grew by at least 240 MiB when the file was written. |
-| 15 | **Cleanup removes only what pinfold made, and never a live project.** `clean` never removes a live project's state or disks, host files, the newest image of a project whose state remains, or an image a box uses; `clean --idle` without `--all-projects` removes only the current folder's project; and `clean --dry-run` removes nothing. | A kept project with a live box and no clients, its image a retired profile's, beside an idle project with a project image and its agent image, a second retired profile's image and an artifact version no pin names. `clean --dry-run` from a state root whose daily pass is due keeps that version. `clean --idle 0s` from the live project's folder keeps the idle project's state, disks and images (its intermediate OCI image in `catalog.json` and its runnable agent image), and the live box's image; `box up` finds both runnable images. Then `clean --idle 0s --all-projects` keeps the live project's: its state directory is unchanged, its disks remain, and a write still reads back through its box. The idle project's checkout tree and configuration file are unchanged. Control: that clean removes the second retired profile's image (`box up` refuses `image-missing`); `clean --idle 0s` from the idle project's own folder removes its state, disks and images and the unpinned version. |
+| 11 | **Disks persist and attach exclusively.** A disk outlives its box. One box at a time writes it, and a disk left unclean is not read until a writable run recovers it. Free extents of at least 1 MiB inside a disk are returned to the host by the next stop. Offline `disk resize` grows only an unattached, clean disk and never shrinks it. | Two writable `up`s race for one new disk: exactly one runs, and the other is refused `disk-in-use`. After the writer's owner is SIGKILLed, a read-only attachment is refused `disk-in-use` while the dead box's claim stands; once `box prune` retires it, the same attachment is refused `disk-unclean` until a writable run ends. `disk rm` and `disk resize` are refused `disk-in-use` while the dead box's claim stands, and `disk resize` is refused `disk-unclean` after `box prune`; after the last box, `disk rm` removes the image file. The writable run that recovers the disk writes a 256 MiB file, deletes it and makes the disk's root mode 0700; after the stop, the image's allocated bytes on the host are at least 240 MiB below where they stood after the delete. Control: a file one box writes is read by the next box that attaches the disk and, after that trim and an offline `disk resize` from `1G` to `2G` (while shrinking back to `1G` is refused `spec`), by the read-only box with a >1.5 GiB ext4 filesystem; the image grew by at least 240 MiB when the file was written. |
+| 15 | **Cleanup removes only what pinfold made, and never a live project.** `clean` never removes a live project's state or disks, host files, the newest image of a project whose state remains, or an image a box uses; `clean --idle` without `--all-projects` removes only the current folder's project; and `clean --dry-run` removes nothing. | A kept project with a live box and no clients, its image a retired profile's, beside an idle project with a project image and its agent image, a second retired profile's image and an artifact version no pin names. `clean --dry-run` from a state root whose daily pass is due keeps that version. `clean --idle 0s` from the live project's folder keeps the idle project's state, disks and image (its runnable agent image), and the live box's image; `box up` finds both runnable images. Then `clean --idle 0s --all-projects` keeps the live project's: its state directory is unchanged, its disks remain, and a write still reads back through its box. The idle project's checkout tree and configuration file are unchanged. Control: that clean removes the second retired profile's image (`box up` refuses `image-missing`); `clean --idle 0s` from the idle project's own folder removes its state, disks and images and the unpinned version. |
 | 26 | **Credentials stay on the host.** pinfold adds a route's credential at the proxy, on every request to a routed host, followed URLs included, and never puts it in the box; an upstream that returns it can still hand it back (threat model). Optional `methods` and `paths` restrict a route on segment boundaries, strip method-override headers, and refuse raw or single-encoded traversal. A `from` variable's, 1Password reference's or `PINFOLD_ENV_` value reaches the box's environment, never host argv, the runtime's records or a file pinfold writes. | One box with a scoped injecting route (`methods = ["GET"]`, `paths = ["/v1"]`), a scoped Claude login route (`methods = ["POST"]`, `paths = ["/v1"]`) and GitHub and Pi (`openrouter`, `google`) login routes at host fixtures, plus a `from` variable, a 1Password reference (a stand-in `op`) and a `PINFOLD_ENV_` value. A launch whose reference the stand-in refuses exits 125 with none of `op`'s output. Out-of-scope requests to the injecting route (wrong method, `/v10/ok` segment-boundary mismatch, `/v1/../secret`, `/v1/..;/secret`, `/v1/%2e%2e/secret`, `/v1/%2fsecret`) and over TLS to the Claude login route (wrong method, `/v2/messages`) each get 403 logged `route scope` with no upstream request, and `X-HTTP-Method-Override` is stripped on the method-scoped route. The guest sends its own credential fields, in other letter cases and under a `Connection` nomination, through each route, including the generated rewrite of a `git@github.com:` remote and a followed `upload_url`: each fixture receives only the host's credential, and a credential query (`Access_token`) gets 403 `login credential query` with no upstream request. No route credential, plain, hex or as the GitHub Basic value, is in the box's environment, any file it can read, its home disk or the egress log. On the host no secret, plain, hex or as that Basic value, is in any file under the state, config or cache roots or in any process argv; the one exemption is the `from`, reference and `PINFOLD_ENV_` values on the home disk and the box's `/tmp` scratch image, which box work writes. A configuration literal is in its own file and no other. Control: the same requests without the credential query (including `?alt=sse` on Google) and `GET /v1`, `GET /v1/ok`, and `GET /v1/ok?x=/../` on the injecting route succeed; the `from`, reference and `PINFOLD_ENV_` values arrive in the box's environment; the box search and the host sweep each find the box's canary on the home disk, and `ps` one in the session's argv; the session differing only in the refused reference starts; Claude and Pi (`openrouter`, `google`) each complete a fixture exchange through their generated configuration. |
 | 38 | **Every egress decision is recorded, or the box stops.** Each run has its own egress log and launch record. The launch record is the policy applied at start. | The live egress log is padded to one byte below its 128 MiB cap. The next route request stops the owner with `audit-log` and exit 1, and the log's length is unchanged. Control: in a second run of the same name under another allowlist and memory, an allowed and a refused request each appear once in that run's log, and the first run's log and launch record are unchanged. Each run's launch record names the allowlist, routes, cpus and memory it applied, and env names without values. |
 | 44 | **Image work stays in its own VM.** A build's RUN steps have no network but the build's proxy, which refuses the Egress proxy's refused addresses. | In one build, a RUN step's direct connection to a public address, bypassing the proxy, fails; through the proxy `localhost` gets a 403 whose `Proxy-Status` `details`, seen by the RUN step, is `loopback`. Control: in the same RUN step, `example.com` answers through the proxy, and the host reaches the address the direct connection tried. |

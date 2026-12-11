@@ -3,8 +3,6 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufReader, Read};
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -27,30 +25,49 @@ pub(super) fn format() -> ! {
     let answer = prepare(&mut host, false).and_then(|(_, control, trims)| {
         drop(trims);
         let (kind, payload) = read_frame(&mut host)?;
+        image_job_capabilities()?;
         match kind {
             FORMAT => {
                 let request = FormatRequest::decode(&payload)?;
-                image_job_capabilities()?;
-                let args: Vec<&OsStr> = request
-                    .options
-                    .iter()
-                    .map(AsRef::as_ref)
-                    .chain([OsStr::new(&request.device)])
-                    .collect();
-                run_tool("/usr/sbin/mkfs.ext4", &args, |code| code == Some(0))?;
-                finish_image(&mut host, &control, &request.device, request.input)
+                run_tool(
+                    "/usr/sbin/mkfs.ext4",
+                    request
+                        .options
+                        .iter()
+                        .map(AsRef::<OsStr>::as_ref)
+                        .chain([OsStr::new(&request.device)]),
+                    |code| code == Some(0),
+                )?;
+                let target = Path::new("/mnt");
+                mount(
+                    &request.device,
+                    target,
+                    "ext4",
+                    MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
+                    None,
+                )?;
+                fs::remove_dir(target.join("lost+found"))?;
+                if request.input {
+                    write_frame(&mut host, READY, &[])?;
+                    let mut input = loop {
+                        if let Some(input) = accept_host(&control) {
+                            break input;
+                        }
+                    };
+                    super::pid1::receive_into(target, &mut BufReader::new(&mut input), false)
+                        .map_err(|error| io::Error::other(format!("copy in the input: {error}")))?;
+                }
+                nix::unistd::sync();
+                nix::mount::umount(target)?;
+                nix::unistd::sync();
+                Ok(())
             }
             RESIZE => {
                 let device = decode_resize(&payload)?;
-                image_job_capabilities()?;
-                run_tool(
-                    "/usr/sbin/e2fsck",
-                    &[OsStr::new("-f"), OsStr::new("-p"), OsStr::new(&device)],
-                    |code| matches!(code, Some(0 | 1)),
-                )?;
-                run_tool("/usr/sbin/resize2fs", &[OsStr::new(&device)], |code| {
-                    code == Some(0)
-                })
+                run_tool("/usr/sbin/e2fsck", ["-f", "-p", &device], |code| {
+                    matches!(code, Some(0 | 1))
+                })?;
+                run_tool("/usr/sbin/resize2fs", [&device], |code| code == Some(0))
             }
             _ => Err(io::Error::other(format!(
                 "expected FORMAT or RESIZE, got frame {kind}"
@@ -68,7 +85,7 @@ pub(super) fn format() -> ! {
 
 fn run_tool(
     program: &str,
-    args: &[&OsStr],
+    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     ok: impl FnOnce(Option<i32>) -> bool,
 ) -> io::Result<()> {
     let mut child = Command::new(program)
@@ -87,39 +104,6 @@ fn run_tool(
         let text = &text[text.ceil_char_boundary(text.len().saturating_sub(FORMAT_STDERR_BYTES))..];
         return Err(io::Error::other(format!("{program}: {status}: {text}")));
     }
-    Ok(())
-}
-
-/// Mount the formatted `device`, remove mkfs's empty `lost+found`, write
-/// the owner's copy stream onto it if asked, then sync and unmount it.
-fn finish_image(
-    host: &mut UnixStream,
-    control: &OwnedFd,
-    device: &str,
-    input: bool,
-) -> io::Result<()> {
-    let target = Path::new("/mnt");
-    mount(
-        device,
-        target,
-        "ext4",
-        MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
-        None,
-    )?;
-    fs::remove_dir(target.join("lost+found"))?;
-    if input {
-        write_frame(host, READY, &[])?;
-        let mut input = loop {
-            if let Some(input) = accept_host(control) {
-                break input;
-            }
-        };
-        super::pid1::receive_into(target, &mut BufReader::new(&mut input), false)
-            .map_err(|error| io::Error::other(format!("copy in the input: {error}")))?;
-    }
-    nix::unistd::sync();
-    nix::mount::umount(target)?;
-    nix::unistd::sync();
     Ok(())
 }
 
