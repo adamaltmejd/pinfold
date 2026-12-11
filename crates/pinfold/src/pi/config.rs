@@ -237,8 +237,6 @@ pub struct Config {
     /// `~/` expanded to the user's canonical home. A box start admits each
     /// host only as its own real path ([`admit_folder`]).
     pub folders: Vec<Mount>,
-    /// Whether the project is a Git checkout to cross.
-    pub repository: bool,
     /// The project's configuration file.
     pub path: PathBuf,
     pub project_profile: Option<String>,
@@ -340,16 +338,11 @@ impl Config {
     }
 
     fn from_project(
-        root: &Path,
+        _root: &Path,
         dir: PathBuf,
         mut project: Layer,
         mount: ProjectMount,
     ) -> io::Result<Self> {
-        let repository = match fs::symlink_metadata(root.join(".git")) {
-            Ok(metadata) => metadata.is_dir(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-            Err(error) => return Err(error),
-        };
         let project_profile = project.profile.take();
         let profile_name = profile_name(project_profile.clone())?;
         let profile = Profile::load(&profile_name)?;
@@ -399,7 +392,6 @@ impl Config {
         Ok(Config {
             mount,
             folders: Vec::new(),
-            repository,
             path: dir.join("pinfold.toml"),
             project_profile,
             profile,

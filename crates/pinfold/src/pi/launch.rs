@@ -83,9 +83,7 @@ where
                 lease.release_launch();
                 (name, None)
             } else {
-                if !crate::core::runtime::list_disks()?
-                    .iter()
-                    .any(|listed| listed.name == disk)
+                if !std::fs::exists(crate::core::runtime::disk_path(&disk)?)?
                     || disk::unfilled(&disk)?
                 {
                     return Err(no_disk());

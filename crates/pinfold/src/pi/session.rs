@@ -198,20 +198,10 @@ async fn admit(
                 generation: locator.generation.clone().ok_or_else(unavailable)?,
                 roots: Roots::resolve()?,
             };
-            let mount = match exchange(&locator, request, signals, deadline, None).await {
-                Ok((_, Reply::Compatible { mount })) => mount,
-                Ok((_, Reply::Draining { generation }))
-                    if Some(&generation) == locator.generation.as_ref() =>
-                {
-                    wait_name(&locator.name, signals, None).await?;
-                    continue;
-                }
-                _ if retired_or_removing(&locator)? => {
-                    wait_name(&locator.name, signals, None).await?;
-                    continue;
-                }
-                Ok((_, other)) => return Err(reply_error(other)),
-                Err(error) => return Err(error),
+            let mount = match admission(&locator, request, signals, deadline, None).await? {
+                Some((_, Reply::Compatible { mount })) => mount,
+                Some((_, other)) => return Err(reply_error(other)),
+                None => continue,
             };
             let Resolved {
                 snapshot, config, ..
@@ -235,16 +225,8 @@ async fn admit(
                 },
             };
             let reply_bound = matches!(intent, Intent::KeepRex).then_some(rex::REPLY_DEADLINE);
-            let mut launch = Some(launch);
-            let Some((stream, reply)) = admission(
-                &locator,
-                request,
-                signals,
-                deadline,
-                reply_bound,
-                &mut launch,
-            )
-            .await?
+            let Some((stream, reply)) =
+                admission(&locator, request, signals, deadline, reply_bound).await?
             else {
                 continue;
             };
@@ -809,7 +791,7 @@ pub(crate) async fn borrow(root: &Path, signals: &mut Signals) -> io::Result<Cro
                 share_only: false,
             };
             let Some((stream, reply)) =
-                admission(&locator, request, signals, deadline, None, &mut None).await?
+                admission(&locator, request, signals, deadline, None).await?
             else {
                 continue;
             };
