@@ -179,11 +179,9 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
     }
     if let Ok((_, config)) = &project {
         print_profile(config)?;
-    }
-    if let Some(image) = image {
-        println!("Image     {}", terminal_text(&image));
-    }
-    if let Ok((_, config)) = &project {
+        if let Some(image) = image {
+            println!("Image     {}", terminal_text(&image));
+        }
         let logins: Vec<String> = config
             .routes
             .iter()

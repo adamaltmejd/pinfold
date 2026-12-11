@@ -62,46 +62,35 @@ fn image_build(args: &[String]) -> i32 {
             1,
         ),
         Err(ImageError::Refused(reason, detail)) => {
-            return image_refused(json, "build", name, reason, &detail);
+            return refused("image", (!json).then_some("build"), name, reason, &detail);
         }
     };
     println!("{line}");
     code
 }
 
-fn image_refused(
-    json: bool,
-    verb: &str,
-    name: Option<&str>,
-    reason: RefusalReason,
-    detail: &str,
-) -> i32 {
-    if json {
-        return refused("image", name, reason, detail);
-    }
-    eprintln!(
-        "pinfold image {verb}: {}: {}",
-        reason.token(),
-        terminal_text(detail)
-    );
-    1
-}
-
 fn image_rm(args: &[String], json: bool) -> io::Result<i32> {
-    let refused =
-        |name, detail: String| image_refused(json, "rm", name, RefusalReason::Spec, &detail);
+    let refuse = |name, detail: String| {
+        refused(
+            "image",
+            (!json).then_some("rm"),
+            name,
+            RefusalReason::Spec,
+            &detail,
+        )
+    };
     let name = args.first().map(String::as_str);
     let Some(name) = name.filter(|arg| !arg.starts_with("--")) else {
-        return Ok(refused(name, "image rm needs an image name".to_string()));
+        return Ok(refuse(name, "image rm needs an image name".to_string()));
     };
     if args.len() > 1 {
-        return Ok(refused(
+        return Ok(refuse(
             Some(name),
             format!("unknown image rm argument {:?}", args[1]),
         ));
     }
     if let Err(error) = profile::check_name("image", name) {
-        return Ok(refused(Some(name), error.to_string()));
+        return Ok(refuse(Some(name), error.to_string()));
     }
     let removed = core_clean::remove_images(None, name)?;
     if !json {

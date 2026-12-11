@@ -127,11 +127,9 @@ fn project_intro(unconfigured: &mut bool) -> io::Result<Option<Option<PathBuf>>>
                 None => println!("Box       running"),
             }
             println!("Box files {}", project_files(*mount, root));
+            println!("\nThe next launch uses these settings.");
         }
         Ok(ProjectStatus::Unavailable) | Err(_) => println!("Box       status unavailable"),
-    }
-    if matches!(status, Ok(ProjectStatus::Running { .. })) {
-        println!("\nThe next launch uses these settings.");
     }
     let config = if configured {
         loaded?
@@ -302,16 +300,30 @@ pub fn help(verb: &str, args: &[String]) -> bool {
     asks
 }
 
-fn refused(kind: &str, name: Option<&str>, reason: RefusalReason, detail: &str) -> i32 {
-    println!(
-        "{}",
-        serde_json::json!({
-            "event": "refused",
-            kind: name,
-            "reason": reason,
-            "detail": detail,
-        })
-    );
+fn refused(
+    kind: &str,
+    human: Option<&str>,
+    name: Option<&str>,
+    reason: RefusalReason,
+    detail: &str,
+) -> i32 {
+    if let Some(verb) = human {
+        eprintln!(
+            "pinfold {kind} {verb}: {}: {}",
+            reason.token(),
+            terminal_text(detail)
+        );
+    } else {
+        println!(
+            "{}",
+            serde_json::json!({
+                "event": "refused",
+                kind: name,
+                "reason": reason,
+                "detail": detail,
+            })
+        );
+    }
     1
 }
 
@@ -330,8 +342,6 @@ pub(super) fn human_size(bytes: u64) -> String {
     }
 }
 
-/// A disk project's Git remote needs `git-remote-pinfold` on PATH, and
-/// Git runs whichever pinfold that one resolves to.
 fn profile_override(config: &Config) -> String {
     match config.project_profile.as_deref() {
         Some(saved)
@@ -392,7 +402,6 @@ fn print_table(rows: &[Vec<String>]) {
     }
 }
 
-/// The login routes, whose credentials stay on the host, from configuration
 pub(super) fn project_config(cwd: &Path) -> io::Result<(PathBuf, Config)> {
     let context = crate::pi::context::Context::discover(cwd)?;
     let config = Config::load(&context.root)?;
