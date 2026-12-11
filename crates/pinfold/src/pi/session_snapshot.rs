@@ -367,7 +367,9 @@ impl Snapshot {
             .map_err(io::Error::other)?;
         let memory_mib = memory_mib(&config.memory)
             .ok_or_else(|| io::Error::other("spec-invalid: invalid memory"))?;
-        let identity = image::resolve_image(&image)?.map(|image| image.id);
+        let identity = image::resolve_image(&image)?
+            .filter(|image| image.runnable)
+            .map(|image| image.id);
         let mounts = plan
             .mounts
             .iter()

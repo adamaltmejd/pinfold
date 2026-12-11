@@ -102,10 +102,8 @@ fn cleanup_removes_only_pinfolds_garbage() {
 
     let (live, idle) = (Facts::of(&env, &live), Facts::of(&env, &idle));
     // The project image's and its agent image's repositories (Images).
-    let idle_images = [
-        format!("localhost/pinfold/project-{}:latest", idle.id),
-        format!("localhost/pinfold/agents-project-{}:latest", idle.id),
-    ];
+    let idle_project = format!("localhost/pinfold/project-{}:latest", idle.id);
+    let idle_agent = format!("localhost/pinfold/agents-project-{}:latest", idle.id);
     // The live box's image, by id: which of its tags stays is not the
     // guarantee.
     let listed = run(
@@ -159,12 +157,15 @@ fn cleanup_removes_only_pinfolds_garbage() {
     for path in idle.state() {
         assert!(path.exists(), "{} after scoped clean", path.display());
     }
-    // The retired profile's image is gone; the idle project's, whose state
-    // stays, and the retired one a live box runs, stay.
+    // The retired profile's image is gone; the idle project's
+    // intermediate OCI image and runnable agent image, whose state stays,
+    // and the retired one a live box runs, stay.
     assert!(!has_image(&env, &retired), "clean kept {retired}");
-    for image in &idle_images {
-        assert!(has_image(&env, image), "clean removed {image}");
-    }
+    assert!(
+        has_cached_image(&env, &idle_project),
+        "clean removed {idle_project}"
+    );
+    assert!(has_image(&env, &idle_agent), "clean removed {idle_agent}");
     assert!(has_image(&env, &boxed_id), "clean removed {boxed_id}");
     // From its own folder, it removes it.
     let cleaned = run(
@@ -177,9 +178,11 @@ fn cleanup_removes_only_pinfolds_garbage() {
         assert!(!path.exists(), "{} after clean", path.display());
     }
     // Its images went with its state.
-    for image in &idle_images {
-        assert!(!has_image(&env, image), "clean kept {image}");
-    }
+    assert!(
+        !has_cached_image(&env, &idle_project),
+        "clean kept {idle_project}"
+    );
+    assert!(!has_image(&env, &idle_agent), "clean kept {idle_agent}");
     assert_eq!(tree(&idle.root), idle_tree);
     assert_eq!(fs::read(&idle.config).unwrap(), idle_config);
 
@@ -240,6 +243,21 @@ fn has_image(env: &TestEnv, image: &str) -> bool {
             false
         }
     }
+}
+
+/// Whether an intermediate OCI-only image reference is published in
+/// `$XDG_CACHE_HOME/pinfold/images/catalog.json` with its OCI layout.
+fn has_cached_image(env: &TestEnv, reference: &str) -> bool {
+    let store = env.cache_home().join("pinfold/images");
+    let Ok(bytes) = fs::read(store.join("catalog.json")) else {
+        return false;
+    };
+    let catalog: serde_json::Value = serde_json::from_slice(&bytes).expect("parse catalog.json");
+    let Some(digest) = catalog["references"][reference].as_str() else {
+        return false;
+    };
+    let hex = digest.strip_prefix("sha256:").expect("sha256 digest");
+    store.join(hex).join("oci").is_dir()
 }
 
 /// Every file under `dir` and its bytes.

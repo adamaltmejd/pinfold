@@ -100,6 +100,8 @@ pub struct Build<'a> {
     pub context: Context<'a>,
     /// Whether the runtime may reuse its layer cache.
     pub cache: bool,
+    /// Whether to convert the built OCI image into a runnable ext4 root.
+    pub convert: bool,
     /// Labels beyond the family labels: a managed build's base.
     pub labels: BTreeMap<String, String>,
 }
@@ -183,6 +185,7 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
             tags: vec![latest.clone(), reference.clone()],
             labels: labels.clone(),
             cache: build.cache,
+            convert: build.convert,
             build_args: build_args.clone(),
         })
     };
@@ -268,6 +271,7 @@ pub fn build_image(request: ImageRequest) -> Result<Built, ImageError> {
             containerfile: &request.containerfile,
         },
         cache: request.cache,
+        convert: true,
         labels: request.labels,
     })
     .map_err(failed)?
@@ -283,6 +287,8 @@ pub struct ImageInfo {
     pub reference: String,
     /// The labels recorded on the image.
     pub labels: BTreeMap<String, String>,
+    /// Whether a converted ext4 root is recorded for launching boxes.
+    pub runnable: bool,
 }
 
 /// One image build: a context, a Containerfile, the names to tag the result
@@ -299,6 +305,8 @@ pub struct BuildRequest {
     /// Whether the runtime may reuse its layer cache. Without it every step
     /// reruns.
     pub cache: bool,
+    /// Whether to convert the built OCI image into a runnable ext4 root.
+    pub convert: bool,
     /// Build arguments; only the agent stage has any.
     pub build_args: BTreeMap<String, String>,
 }

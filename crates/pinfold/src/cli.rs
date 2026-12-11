@@ -148,7 +148,10 @@ fn project_intro(unconfigured: &mut bool) -> io::Result<Option<Option<PathBuf>>>
     println!("Files     {}", project_files(config.mount, root));
     let reference = crate::pi::launch::resolve_image(&config, &crate::pi::state::project_id(root));
     // Only a definite absence earns a line; an unknown answer stays quiet.
-    if matches!(image::resolve_image(&reference), Ok(None)) {
+    if matches!(
+        image::resolve_image(&reference).map(|found| found.filter(|image| image.runnable)),
+        Ok(None)
+    ) {
         match (&config.image, configured) {
             (Some(image), _) => println!(
                 "Image     {} is not available locally. Make it available before running.",
@@ -1413,7 +1416,10 @@ fn config_report(
     let project = crate::pi::state::project_id(root);
     let [home_disk, project_disk] = crate::pi::state::disk_names(&project);
     let (image_built, image_error) = match resolved {
-        Ok(found) => (Some(found.is_some()), None),
+        Ok(found) => (
+            Some(found.as_ref().is_some_and(|image| image.runnable)),
+            None,
+        ),
         Err(error) => (None, Some(error.to_string())),
     };
     let profile_dir = config.profile.dir()?;
