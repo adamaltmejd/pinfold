@@ -192,6 +192,8 @@ Project
   build           Build the selected image, then its home.sh step
   start           Keep the box running between commands
   stop            Shut down the project box, or another project's by NAME
+  events          Show or follow egress events for this project's box
+  stat            Show memory, PIDs and OOM kills for this project's running box
 
 Isolated disk: the box has its own files, separate from your folder; work crosses through Git
   git push|fetch  Move branches and tags with remote box; first: git remote add box pinfold::ROOT
@@ -226,6 +228,8 @@ pinfold doctor [--artifacts] [--json]
 pinfold update [--check]
 pinfold config [ROOT] [--json]
 pinfold config edit
+pinfold events [--limit N] [--after CURSOR] [--follow] [--json]
+pinfold stat [--json]
 pinfold disk list [--json]
 pinfold disk rm NAME|--all [--json]
 pinfold disk export NAME DEST [--image IMAGE] [--json]
@@ -574,26 +578,13 @@ fn events(args: &[String]) -> io::Result<i32> {
                 let Some(value) = options.next() else {
                     return Err(usage("box events", "--limit needs a value"));
                 };
-                limit = Some(
-                    value
-                        .parse()
-                        .ok()
-                        .filter(|limit| (1..=runs::MAX_EVENTS).contains(limit))
-                        .ok_or_else(|| {
-                            usage("box events", &format!("--limit {value:?} is not 1 to 100"))
-                        })?,
-                );
+                limit = Some(parse_events_limit("box events", value)?);
             }
             "--after" => {
                 let Some(value) = options.next() else {
                     return Err(usage("box events", "--after needs a value"));
                 };
-                after = Some(runs::Cursor::parse(run_id, value).ok_or_else(|| {
-                    usage(
-                        "box events",
-                        &format!("--after {value:?} is not a cursor of this run"),
-                    )
-                })?);
+                after = Some(parse_events_cursor("box events", run_id, value)?);
             }
             _ => {
                 return Err(usage(
@@ -620,6 +611,183 @@ fn events(args: &[String]) -> io::Result<i32> {
         run_id,
         runs::events(run_id, limit.unwrap_or(runs::MAX_EVENTS), after)?,
     )
+}
+
+fn parse_events_limit(verb: &str, value: &str) -> io::Result<usize> {
+    value
+        .parse()
+        .ok()
+        .filter(|limit| (1..=runs::MAX_EVENTS).contains(limit))
+        .ok_or_else(|| usage(verb, &format!("--limit {value:?} is not 1 to 100")))
+}
+
+fn parse_events_cursor(verb: &str, run_id: &str, value: &str) -> io::Result<runs::Cursor> {
+    runs::Cursor::parse(run_id, value).ok_or_else(|| {
+        usage(
+            verb,
+            &format!("--after {value:?} is not a cursor of this run"),
+        )
+    })
+}
+
+/// `pinfold stat [--json]`: memory, PIDs and OOM kills for this project's running box.
+pub fn project_stat(args: &[String]) -> io::Result<i32> {
+    let json = match args {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        _ => return Err(usage("stat", "unexpected arguments")),
+    };
+    let root = crate::pi::session::current_project_root()?;
+    let Some((name, generation)) = crate::pi::session::live_box(&root)? else {
+        return Err(io::Error::other("no box running for this project"));
+    };
+    if generation.is_none() {
+        return Err(io::Error::other("project box is starting"));
+    }
+    if runtime::inspect(&name)?.is_none() {
+        return Err(io::Error::other("no box running for this project"));
+    }
+    let stats = runtime::stat(&name)?;
+    if json {
+        let report = serde_json::to_string(&stats).map_err(io::Error::other)?;
+        println!("{report}");
+        return Ok(0);
+    }
+    let opt_size = |bytes: Option<u64>| bytes.map_or_else(|| "n/a".to_string(), human_size);
+    let opt_count = |count: Option<u64>| count.map_or_else(|| "n/a".to_string(), |n| n.to_string());
+    println!("Box:       {}", terminal_text(&stats.name));
+    println!(
+        "Memory:    {} / {} (peak {})",
+        opt_size(stats.memory.current),
+        human_size(stats.memory.limit),
+        opt_size(stats.memory.peak),
+    );
+    println!(
+        "PIDs:      {} / {}",
+        opt_count(stats.pids.current),
+        opt_count(stats.pids.limit),
+    );
+    println!("OOM kills: {}", opt_count(stats.oom_kills));
+    Ok(0)
+}
+
+/// `pinfold events [--limit N] [--after CURSOR] [--follow] [--json]`:
+/// egress events for this project's running or latest box run.
+pub fn project_events(args: &[String]) -> io::Result<i32> {
+    let mut limit = None;
+    let mut after_raw: Option<&str> = None;
+    let mut follow = false;
+    let mut json = false;
+    let mut options = args.iter();
+    while let Some(option) = options.next() {
+        match option.as_str() {
+            "--follow" => follow = true,
+            "--json" => json = true,
+            "--limit" => {
+                let Some(value) = options.next() else {
+                    return Err(usage("events", "--limit needs a value"));
+                };
+                limit = Some(parse_events_limit("events", value)?);
+            }
+            "--after" => {
+                let Some(value) = options.next() else {
+                    return Err(usage("events", "--after needs a value"));
+                };
+                after_raw = Some(value.as_str());
+            }
+            _ => {
+                return Err(usage(
+                    "events",
+                    &format!("unknown events option {option:?}"),
+                ));
+            }
+        }
+    }
+    if follow && limit.is_some() {
+        return Err(usage("events", "--follow cannot be combined with --limit"));
+    }
+    let root = crate::pi::session::current_project_root()?;
+    let run_id = match crate::pi::session::live_box(&root)? {
+        Some((_, Some(generation))) => generation,
+        _ => runs::latest_for_project(&crate::pi::state::project_id(&root))?
+            .ok_or_else(|| io::Error::other("no runs found for this project"))?,
+    };
+    let after = after_raw
+        .map(|value| parse_events_cursor("events", &run_id, value))
+        .transpose()?;
+    if follow {
+        let outcome = if json {
+            runs::follow_events(&run_id, after)?
+        } else {
+            let mut stdout = io::stdout();
+            runs::follow_events_with(&run_id, after, |_cursor, event| {
+                writeln!(stdout, "{}", format_event(event))?;
+                stdout.flush()
+            })?
+        };
+        if outcome.is_none() {
+            return Err(io::Error::other("no runs found for this project"));
+        }
+        return Ok(0);
+    }
+    let Some(page) = runs::events(&run_id, limit.unwrap_or(runs::MAX_EVENTS), after)? else {
+        return Err(io::Error::other("no runs found for this project"));
+    };
+    if json {
+        println!("{page}");
+        return Ok(0);
+    }
+    match page["state"].as_str() {
+        Some("not-applicable") => println!("No egress log for this run."),
+        Some("unavailable") => return Err(io::Error::other("egress log is unavailable")),
+        Some("available") => {
+            let items = page["events"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            if items.is_empty() {
+                println!("No egress events.");
+            } else {
+                for event in items {
+                    println!("{}", format_event(event));
+                }
+            }
+            if page["more"].as_bool() == Some(true)
+                && let Some(next) = page["next"].as_str()
+            {
+                println!("More events available (--after {}).", terminal_text(next));
+            }
+        }
+        _ => return Err(io::Error::other("egress log is unavailable")),
+    }
+    Ok(0)
+}
+
+fn format_event(event: &serde_json::Value) -> String {
+    if event["unreadable"].as_bool() == Some(true) {
+        return "<unreadable event>".to_string();
+    }
+    let field = |name: &str| {
+        event[name]
+            .as_str()
+            .map(terminal_text)
+            .unwrap_or_else(|| "-".to_string())
+    };
+    let mut line = format!(
+        "{}  {}  {}  {}",
+        field("time"),
+        field("decision"),
+        field("host"),
+        field("reason"),
+    );
+    if let (Some(method), Some(path)) = (event["method"].as_str(), event["path"].as_str()) {
+        line.push_str(&format!(
+            "  {} {}",
+            terminal_text(method),
+            terminal_text(path)
+        ));
+        if let Some(status) = event["status"].as_u64() {
+            line.push_str(&format!(" -> {status}"));
+        }
+    }
+    line
 }
 
 fn parse_run_id<'a>(verb: &str, run_id: &'a str) -> io::Result<&'a str> {

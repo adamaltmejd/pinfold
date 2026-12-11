@@ -81,7 +81,9 @@ launch reports `image-outdated`.
 
 Run `pinfold config` to see which folder, profile and image the project
 uses, `pinfold` for the box status and project settings (before setup, a
-preview of what the first run asks to confirm), `pinfold doctor` to check
+preview of what the first run asks to confirm), `pinfold events` (or `--follow`)
+to inspect egress decisions for the running or latest box run, `pinfold stat`
+for the running box's memory, PIDs and OOM kills, `pinfold doctor` to check
 for problems and `pinfold --help` to list the commands.
 
 For scripts, prepare the project first with `pinfold config edit` and
@@ -157,7 +159,7 @@ Arguments after `--` pass literally to the command, including `--help`.
 Command exit codes pass through; a pinfold failure exits 125. CMD owns
 stdout; pinfold diagnostics use stderr.
 
-Add `--json` to `config`, `doctor`, `disk` and `image` for structured output;
+Add `--json` to `config`, `doctor`, `events`, `stat`, `disk` and `image` for structured output;
 `pinfold doctor --artifacts --json` lists artifact pins.
 
 The `default` profile, which a project gets unless it names another,

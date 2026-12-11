@@ -1752,7 +1752,7 @@ Automatic, never prompting:
   in the last hour stays, so the ref its `built` line named still comes
   up; past the hour the newest-build rule applies.
 - At most once a day, at the start of a working command (except the deferred
-  cases below, and not `--version`, `--help`, `doctor`, `config`, `profile`, `profile list`, `update`, `box list`, `box down`, `box inspect`, `box events`, `box prune`, `clean`, `stop` or the private owner entrypoint): prune leftover sockets no claim names,
+  cases below, and not `--version`, `--help`, `doctor`, `config`, `events`, `stat`, `profile`, `profile list`, `update`, `box list`, `box down`, `box inspect`, `box events`, `box stat`, `box prune`, `clean`, `stop` or the private owner entrypoint): prune leftover sockets no claim names,
   artifact `<name>/<version>` directories no pin names (`init/` aside),
   builds older than each repository's newest (the after-build rule, applied
   even when no build follows), and inactive runs' records (below).
@@ -2297,6 +2297,8 @@ pinfold doctor [--artifacts] [--json]   diagnose this host and project, or list 
 pinfold update [--check]         check for a release, or download and install it
 pinfold config [ROOT] [--json]   selected project settings and image
 pinfold config edit              create this project's configuration file if missing, and open it in $VISUAL or $EDITOR
+pinfold events [--limit N] [--after CURSOR] [--follow] [--json]   egress events for this project's running or latest box run
+pinfold stat [--json]            memory, PIDs and OOM kills for this project's running box
 git fetch box / git push box     a disk project's branches and tags, through git-remote-pinfold (Git)
 pinfold box …                    boxes from a box spec (Process interface)
 pinfold image build|rm NAME … [--json]   a caller's image, built from its own context, or retired (Process interface)
