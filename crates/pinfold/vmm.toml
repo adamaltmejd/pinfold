@@ -1,18 +1,16 @@
 # pinfold's arm64 Linux guest kernel, embedded at build time. Assets are
 # pinned as in host-helper.toml. Virtualization.framework boots this kernel.
 #
-# `version` is the Firecracker guest-config version, then the guest kernel's,
-# so a change to either installs into a new directory. guest-kernel/build.sh
-# and the guest-kernel workflow read it here. scripts/bump-pins.py moves the
-# config version and kernel release together.
+# `version` is `<kernel>+<config-sha256-prefix>`, so a change to either installs
+# into a new directory.
 
 name = "vmm"
-version = "1.18.0+6.18.57"
+version = "6.18.57+ace1a6f104fb"
 
 # guest-kernel/'s build, published by the guest-kernel workflow.
 [[asset]]
 os-arch = "darwin-arm64"
-url = "https://github.com/adamaltmejd/pinfold/releases/download/guest-kernel-6.18.57-firecracker-v1.18.0/Image-6.18.57"
-sha256 = "45e1c790c1f20b2945ef411739b7fc7139870ef08fcae9736618e4068cf6087d"
+url = "https://github.com/adamaltmejd/pinfold/releases/download/guest-kernel-6.18.57-ace1a6f104fb/Image-6.18.57"
+sha256 = "af16ceb6a8dc983b458fce8004b0517267b7d16f51450730224e39fa9aab49c0"
 install = "executable"
 as = "Image"
