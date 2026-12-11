@@ -1504,9 +1504,11 @@ its first block device.
   Without either, core refuses as `profile`, with `image-source-missing`.
 - `home/` needs `$HOME` on a writable disk, with no mount between them and
   no share where a seed (Terms) would land, or the start is refused.
-- `default` seeds missing-only home
-  defaults and instructions (`.pi/agent/APPEND_SYSTEM.md`,
-  `.claude/CLAUDE.md`, `.codex/AGENTS.md`); instructions are guidance and
+- `default` seeds missing-only home defaults and box guidance
+  (`.claude/rules/pinfold.md`, Codex `developer_instructions` in
+  `.codex/config.toml`; Pi gets its guidance from `operating-context.ts`
+  in `share/`), leaving `.claude/CLAUDE.md`, `.codex/AGENTS.md` and
+  `.pi/agent/AGENTS.md` free for homes and `profile new` copies; instructions are guidance and
   enforce nothing. It also seeds `~/.claude.json` with Claude's
   onboarding and auto-mode nudge done and `/work` trusted. Route-generated system files contain
   authentication configuration only.

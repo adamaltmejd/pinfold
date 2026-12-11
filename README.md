@@ -169,10 +169,12 @@ releases and rebuilds only the agent image when one changed, or
 everything with `--no-cache`. Launch never installs agents. In a running
 box, `cat /opt/pinfold/agents/install.txt` shows the installed versions.
 
-`default` seeds `.pi/agent/APPEND_SYSTEM.md`,
-`.claude/CLAUDE.md`, `.codex/AGENTS.md` and agent settings, including these
-[Pi settings](profile/default/home/.pi/agent/settings.json), into a home only
-when missing.
+`default` seeds agent settings (including these
+[Pi settings](profile/default/home/.pi/agent/settings.json)) and pinfold box
+guidance (`.claude/rules/pinfold.md` and `developer_instructions` in
+`.codex/config.toml`; Pi gets it from `operating-context.ts`) into a home only
+when missing, leaving `.claude/CLAUDE.md`, `.codex/AGENTS.md` and
+`.pi/agent/AGENTS.md` free for homes and `profile new` copies.
 
 A build's RUN steps reach any host through pinfold's proxy, except IP
 literals and names resolving to loopback, private or other local
