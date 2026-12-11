@@ -289,7 +289,7 @@ fn install(release: &str, path: &Path, staging: &Path) -> io::Result<()> {
         1024 * 1024,
         None,
     )?;
-    core::download::file(
+    let (_, binary_sha) = core::download::file(
         &format!("{base}/{name}"),
         &binary,
         Duration::from_secs(300),
@@ -304,7 +304,7 @@ fn install(release: &str, path: &Path, staging: &Path) -> io::Result<()> {
     let expected = checksums
         .next()
         .ok_or_else(|| io::Error::other("checksum-mismatch: asset absent from SHA256SUMS"))?;
-    if checksums.next().is_some() || expected != core::download::sha256_file(&binary)? {
+    if checksums.next().is_some() || expected != binary_sha {
         return Err(io::Error::other(
             "checksum-mismatch: downloaded binary differs from SHA256SUMS",
         ));

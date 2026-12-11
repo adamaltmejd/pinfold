@@ -112,12 +112,7 @@ pub fn build(args: &[String]) -> io::Result<i32> {
             1 => eprintln!("pinfold: building {name} for {selected}"),
             _ => eprintln!("pinfold: building {name} ({}/{count})", index + 1),
         }
-        let base = below.as_ref().and_then(|built| built.id.clone());
-        if below.is_some() && base.is_none() {
-            return Err(io::Error::other(
-                "image-base-changed: rebuilt image identity unavailable",
-            ));
-        }
+        let base = below.as_ref().map(|built| built.id.clone());
         let source = match recipe {
             Recipe::Profile => Source::Profile(source),
             Recipe::Project => Source::Project(source),

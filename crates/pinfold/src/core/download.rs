@@ -3,7 +3,7 @@
 use crate::core::process::{CommandGuard, ExitWait};
 
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
@@ -23,7 +23,7 @@ pub fn file(
     timeout: Duration,
     limit: u64,
     cancel: Option<&AtomicBool>,
-) -> io::Result<()> {
+) -> io::Result<(u64, String)> {
     transfer(url, timeout, limit, cancel, &mut File::create(path)?)
 }
 
@@ -33,7 +33,7 @@ fn transfer(
     limit: u64,
     cancel: Option<&AtomicBool>,
     output: &mut impl Write,
-) -> io::Result<()> {
+) -> io::Result<(u64, String)> {
     let deadline = Instant::now() + timeout;
     let mut child = Command::new("curl")
         .args([
@@ -54,6 +54,7 @@ fn transfer(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn_guarded()?;
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
     let result = (|| {
         let mut source = child.stdout.take().expect("curl stdout is piped");
         nonblocking(&source, "download")?;
@@ -65,7 +66,7 @@ fn transfer(
             if read == 0 {
                 if let Some(status) = child.try_wait()? {
                     return if status.success() {
-                        Ok(())
+                        Ok((total, crate::core::hex(hash.finish().as_ref())))
                     } else {
                         Err(io::Error::other(format!("download failed: {status}")))
                     };
@@ -78,6 +79,7 @@ fn transfer(
             if total > limit {
                 return Err(io::Error::other("download exceeds byte limit"));
             }
+            hash.update(&buffer[..read]);
             output.write_all(&buffer[..read])?;
         }
     })();
@@ -86,18 +88,4 @@ fn transfer(
     }
     let _ = child.wait();
     result
-}
-
-pub fn sha256_file(path: &Path) -> io::Result<String> {
-    let mut file = File::open(path)?;
-    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hash.update(&buffer[..read]);
-    }
-    Ok(crate::core::hex(hash.finish().as_ref()))
 }

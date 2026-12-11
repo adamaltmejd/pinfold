@@ -47,8 +47,8 @@ pub type ShareFile = (String, Vec<u8>, bool);
 /// Where a profile's image holds its `share/` files.
 pub const SHARE_GUEST: &str = "/opt/pinfold/profile";
 
-/// Every file under a user profile's `share/`, read whole.
-fn read_share(root: &Path) -> io::Result<Vec<ShareFile>> {
+/// Read every regular file under `root` in sorted relative-path order.
+fn read_files(root: &Path) -> io::Result<Vec<Seed>> {
     if !root.is_dir() {
         return Ok(Vec::new());
     }
@@ -59,7 +59,22 @@ fn read_share(root: &Path) -> io::Result<Vec<ShareFile>> {
         .into_iter()
         .map(|path| {
             let full = root.join(&path);
-            let name = path.to_str().ok_or_else(|| {
+            Ok(Seed {
+                contents: fs::read(&full)?,
+                executable: executable(&full)?,
+                path,
+            })
+        })
+        .collect()
+}
+
+/// Every file under a user profile's `share/`, read whole.
+fn read_share(root: &Path) -> io::Result<Vec<ShareFile>> {
+    read_files(root)?
+        .into_iter()
+        .map(|seed| {
+            let name = seed.path.to_str().ok_or_else(|| {
+                let full = root.join(&seed.path);
                 io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!(
@@ -68,7 +83,7 @@ fn read_share(root: &Path) -> io::Result<Vec<ShareFile>> {
                     ),
                 )
             })?;
-            Ok((name.to_string(), fs::read(&full)?, executable(&full)?))
+            Ok((name.to_string(), seed.contents, seed.executable))
         })
         .collect()
 }
@@ -293,22 +308,7 @@ fn load_dir(name: &str, root: &Path) -> io::Result<Profile> {
     };
     let containerfile = read("Containerfile")?;
     let config = read("pinfold.toml")?.unwrap_or_default();
-    let home_dir = root.join("home");
-    let mut home = Vec::new();
-    if home_dir.is_dir() {
-        files(&home_dir, &home_dir, &mut home)?;
-    }
-    let home = home
-        .into_iter()
-        .map(|path| {
-            let full = home_dir.join(&path);
-            Ok(Seed {
-                contents: fs::read(&full)?,
-                executable: executable(&full)?,
-                path,
-            })
-        })
-        .collect::<io::Result<_>>()?;
+    let home = read_files(&root.join("home"))?;
     Ok(Profile {
         name: name.to_string(),
         built_in: false,
