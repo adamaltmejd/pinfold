@@ -369,28 +369,32 @@ impl Inject {
             if values.pending(&source) {
                 continue;
             }
-            let value = match values.get(&source).map(OsStr::to_str) {
-                Some(Some(value)) => value,
-                None => return Err(unset("route", route, values, &source)),
-                Some(None) => {
-                    return Err(invalid(format!(
-                        "route header {name:?}: {} is not UTF-8",
-                        source.name()
-                    )));
-                }
+            let Some(raw) = values.get(&source) else {
+                return Err(unset("route", route, values, &source));
             };
-            // A line break or NUL would let the value frame its own headers.
-            if value.contains(['\r', '\n', '\0']) {
-                return Err(invalid(format!(
-                    "route header {name:?}: {} holds CR, LF or NUL",
-                    source.name()
-                )));
-            }
+            let value = header_value(name, &source, raw)?;
             let value = format!("{}{value}", header.prefix);
             headers.push((name.clone(), value));
         }
         Ok((target, headers))
     }
+}
+
+fn header_value<'a>(header: &str, source: &Source, raw: &'a OsStr) -> Result<&'a str, String> {
+    let value = raw.to_str().ok_or_else(|| {
+        invalid(format!(
+            "route header {header:?}: {} is not UTF-8",
+            source.name()
+        ))
+    })?;
+    // A line break or NUL would let the value frame its own headers.
+    if value.contains(['\r', '\n', '\0']) {
+        return Err(invalid(format!(
+            "route header {header:?}: {} holds CR, LF or NUL",
+            source.name()
+        )));
+    }
+    Ok(value)
 }
 
 /// The box's fixed placeholder for a login token; the proxy injects the
@@ -662,19 +666,8 @@ impl Login {
             Some(value) if value.is_empty() => {
                 return Err(format!("the host variable {} is empty", source.name()));
             }
-            Some(value) => value.to_str().ok_or_else(|| {
-                invalid(format!(
-                    "route header {header:?}: {} is not UTF-8",
-                    source.name()
-                ))
-            })?,
+            Some(value) => header_value(header, &source, value)?,
         };
-        if value.contains(['\r', '\n', '\0']) {
-            return Err(invalid(format!(
-                "route header {header:?}: {} holds CR, LF or NUL",
-                source.name()
-            )));
-        }
         let mut served = Vec::new();
         for serving in self.served()? {
             let headers = if !self.is_github() {

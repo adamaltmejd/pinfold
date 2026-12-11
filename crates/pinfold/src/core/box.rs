@@ -276,8 +276,7 @@ impl Box {
         let mut plan = startup_work(signals, &mut cancel_start, None, move || {
             crate::core::mounts::prepare(&mut plan, profile.as_ref())
                 .map_err(|error| refused(&plan, RefusalReason::Spec, error.to_string()))?;
-            let extra: Vec<&Path> = layout_destinations.iter().map(PathBuf::as_path).collect();
-            validate_generated(&plan, &extra)
+            validate_generated(&plan, &layout_destinations)
                 .map_err(|error| refused(&plan, RefusalReason::Spec, error))?;
             if maintenance {
                 clean::maintain();
@@ -981,8 +980,7 @@ pub(crate) fn validate_project(
         plan.check_variables(values)?;
     }
     let destinations = login_destinations(plan)?;
-    let extra: Vec<&Path> = destinations.iter().map(PathBuf::as_path).collect();
-    validate_generated(plan, &extra)?;
+    validate_generated(plan, &destinations)?;
     if !profile.home.is_empty() {
         home_disk(plan, Vec::new()).map_err(|error| error.to_string())?;
     }
@@ -1005,7 +1003,7 @@ fn login_destinations(plan: &Plan) -> Result<Vec<PathBuf>, String> {
     Ok(destinations)
 }
 
-fn validate_generated(plan: &Plan, extra: &[&Path]) -> Result<(), String> {
+fn validate_generated(plan: &Plan, extra: &[PathBuf]) -> Result<(), String> {
     plan.validate_guests(extra)?;
     // The bundle is written over the image's own file, not attached, so
     // only a mount or disk at or above it can hide it.
@@ -1095,19 +1093,6 @@ fn prepare_logins(plan: &mut Plan, state_dir: &Path, destinations: &[PathBuf]) -
         })
         .unwrap_or_default();
     let has_github = plan.logins().any(|(_, login)| login.is_github());
-    let pi_providers = destinations
-        .iter()
-        .any(|destination| {
-            destination != Path::new(login::CLAUDE_CONFIG_DIR)
-                && destination != Path::new(login::CODEX_CONFIG_DIR)
-        })
-        .then(|| {
-            plan.logins()
-                .filter(|(_, login)| login.is_pi())
-                .map(|(_, login)| login.pi_provider().map_err(io::Error::other))
-                .collect::<io::Result<Vec<_>>>()
-        })
-        .transpose()?;
     plan.env
         .entry("PINFOLD_ALLOW".to_owned())
         .or_insert(Env::Exact(reachable));
@@ -1134,8 +1119,12 @@ fn prepare_logins(plan: &mut Plan, state_dir: &Path, destinations: &[PathBuf]) -
         } else if destination == Path::new(login::CODEX_CONFIG_DIR) {
             ("codex", "config.toml", login::CODEX_CONFIG.to_owned())
         } else {
-            let providers = pi_providers.as_deref().unwrap_or(&[]);
-            ("login", "index.ts", login::pi_extension(providers))
+            let providers = plan
+                .logins()
+                .filter(|(_, login)| login.is_pi())
+                .map(|(_, login)| login.pi_provider().map_err(io::Error::other))
+                .collect::<io::Result<Vec<_>>>()?;
+            ("login", "index.ts", login::pi_extension(&providers))
         };
         let dir = state_dir.join(name);
         fs::create_dir(&dir)?;

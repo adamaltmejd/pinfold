@@ -228,23 +228,22 @@ impl Plan {
                         "egress allow entry {entry:?} ends in a dot"
                     )));
                 }
-                if let Some(suffix) = entry.strip_prefix('.')
-                    && on_or_above_public_suffix(suffix)
-                {
-                    return Err(invalid(format!(
-                        "egress allow entry {entry:?} is on or above a public suffix"
-                    )));
-                }
-                // The list spells internationalized suffixes in Unicode, so
-                // their Punycode form would pass the check above (#604).
-                if let Some(suffix) = entry.strip_prefix('.')
-                    && suffix
+                if let Some(suffix) = entry.strip_prefix('.') {
+                    if on_or_above_public_suffix(suffix) {
+                        return Err(invalid(format!(
+                            "egress allow entry {entry:?} is on or above a public suffix"
+                        )));
+                    }
+                    // The list spells internationalized suffixes in Unicode, so
+                    // their Punycode form would pass the check above (#604).
+                    if suffix
                         .split('.')
                         .any(|label| label.to_ascii_lowercase().starts_with("xn--"))
-                {
-                    return Err(invalid(format!(
-                        "egress allow entry {entry:?} has a Punycode label"
-                    )));
+                    {
+                        return Err(invalid(format!(
+                            "egress allow entry {entry:?} has a Punycode label"
+                        )));
+                    }
                 }
             }
             let mut logins = BTreeSet::new();
@@ -294,9 +293,8 @@ impl Plan {
                     }
                     Route::Inject(inject) => {
                         validate_scope(name, &inject.methods, &inject.paths, false)?;
-                        match values {
-                            Some(values) => _ = inject.resolve(name, values)?,
-                            None => _ = inject.check()?,
+                        if let Some(values) = values {
+                            inject.resolve(name, values)?;
                         }
                     }
                     Route::Login(login) => {
@@ -395,14 +393,14 @@ impl Plan {
     /// Refuse two mounts or disks at one lexical guest path, or one on the
     /// kernel's or a hiding path. `Box::up` calls it after `validate`, with
     /// `extra` the paths pinfold adds itself.
-    pub fn validate_guests(&self, extra: &[&Path]) -> Result<(), String> {
+    pub fn validate_guests(&self, extra: &[PathBuf]) -> Result<(), String> {
         let mut guests = BTreeSet::new();
         for guest in self
             .mounts
             .iter()
             .map(|m| m.guest.as_path())
             .chain(self.disks.iter().map(|disk| disk.guest.as_path()))
-            .chain(extra.iter().copied())
+            .chain(extra.iter().map(PathBuf::as_path))
         {
             if !guest.is_absolute() || !valid_mount_path(guest) {
                 return Err(invalid(format!(
