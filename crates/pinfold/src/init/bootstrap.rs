@@ -331,21 +331,53 @@ fn mount_at(
     Ok(target)
 }
 
+/// The most of an image's bundle pinfold copies; Debian's is about 220 KiB.
+const MAX_BUNDLE: usize = 4 * 1024 * 1024;
+
 /// Replace the image's CA bundle in the overlay with itself and `ca`
 /// appended, walking the path without following a link.
 fn write_bundle(root: &Path, ca: &[u8]) -> io::Result<()> {
     use nix::fcntl::OFlag;
-    let root = super::pid1::open_directory(root)?;
-    let mut bundle = super::pid1::image_bundle(&root)?;
+    let path = Path::new(super::BUNDLE)
+        .strip_prefix("/")
+        .expect("absolute");
+    let certs = super::pid1::make_directories(
+        super::pid1::open_directory(root)?,
+        path.parent().expect("a directory"),
+    )?;
+    let name = path.file_name().expect("a file name");
+    let missing = || {
+        io::Error::other(format!(
+            "the image has no regular file at {}; box images are Debian-based with the ca-certificates package installed",
+            super::BUNDLE
+        ))
+    };
+    // Non-blocking, so a FIFO there cannot stall the open.
+    let bundle_file = nix::fcntl::openat(
+        &certs,
+        name,
+        OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
+        nix::sys::stat::Mode::empty(),
+    )
+    .map(File::from)
+    .map_err(|_| missing())?;
+    if !bundle_file.metadata()?.is_file() {
+        return Err(missing());
+    }
+    let mut bundle = Vec::new();
+    bundle_file
+        .take(MAX_BUNDLE as u64 + 1)
+        .read_to_end(&mut bundle)?;
+    if bundle.len() > MAX_BUNDLE {
+        return Err(io::Error::other(format!(
+            "the image's {} exceeds 4 MiB",
+            super::BUNDLE
+        )));
+    }
     if !bundle.is_empty() && !bundle.ends_with(b"\n") {
         bundle.push(b'\n');
     }
     bundle.extend_from_slice(ca);
-    let path = Path::new(super::BUNDLE)
-        .strip_prefix("/")
-        .expect("absolute");
-    let certs = super::pid1::make_directories(root, path.parent().expect("a directory"))?;
-    let name = path.file_name().expect("a file name");
     match nix::unistd::unlinkat(&certs, name, nix::unistd::UnlinkatFlags::NoRemoveDir) {
         Ok(()) | Err(nix::errno::Errno::ENOENT) => {}
         Err(error) => return Err(error.into()),

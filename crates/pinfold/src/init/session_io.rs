@@ -49,13 +49,12 @@ pub(super) fn relay(
     let mut consumed = 0usize;
     let mut next_output = 0usize;
     let mut connected = true;
-    let mut status = None;
     let mut exit = None;
     let mut drain = None;
     let lost = libc::POLLHUP | libc::POLLERR | libc::POLLRDHUP;
 
     loop {
-        observe(&mut session, &mut status, &mut exit, &mut drain)?;
+        observe(&mut session, &mut exit, &mut drain)?;
         flush_control(
             &connection,
             &mut connected,
@@ -63,11 +62,13 @@ pub(super) fn relay(
             &mut exit,
             &mut consumed,
         )?;
-        if status.is_some() && drain.is_some_and(|deadline| Instant::now() >= deadline) && connected
+        if session.is_none()
+            && drain.is_some_and(|deadline| Instant::now() >= deadline)
+            && connected
         {
             disconnect(&connection, &mut connected, &mut writer);
         }
-        if status.is_some()
+        if session.is_none()
             && !connected
             && terminal.is_none()
             && outputs.iter().all(Option::is_none)
@@ -77,14 +78,12 @@ pub(super) fn relay(
         if !connected {
             bytes.clear();
             input.take();
-            if project && status.is_none() {
+            if project && let Some(session) = &mut session {
                 terminal.take();
-                if let Some(session) = &mut session {
-                    session.depart()?;
-                }
+                session.depart()?;
             }
         }
-        if status.is_some()
+        if session.is_none()
             && connected
             && !writer.pending()
             && exit.is_none()
@@ -116,17 +115,15 @@ pub(super) fn relay(
                 } else {
                     -1
                 },
-                libc::POLLIN | if writer.pending() { libc::POLLOUT } else { 0 },
+                libc::POLLIN
+                    | if writer.pending() { libc::POLLOUT } else { 0 }
+                    | if project && session.is_some() {
+                        lost
+                    } else {
+                        0
+                    },
             ),
             fd(session.as_ref().map_or(-1, Session::fd), libc::POLLIN),
-            fd(
-                if connected && project && status.is_none() {
-                    connection.as_raw_fd()
-                } else {
-                    -1
-                },
-                lost,
-            ),
             fd(if !bytes.is_empty() { input_fd } else { -1 }, libc::POLLOUT),
             fd(
                 if !connected || (!writer.pending() && credit[0] != 0) {
@@ -169,8 +166,8 @@ pub(super) fn relay(
             return Err(error);
         }
         // Observe completion before handling a simultaneously ready departure.
-        observe(&mut session, &mut status, &mut exit, &mut drain)?;
-        if fds[2].revents & lost != 0 {
+        observe(&mut session, &mut exit, &mut drain)?;
+        if connected && project && session.is_some() && fds[0].revents & lost != 0 {
             disconnect(&connection, &mut connected, &mut writer);
             continue;
         }
@@ -188,7 +185,7 @@ pub(super) fn relay(
                     (STDIN, payload)
                         if payload.len() <= CHUNK && bytes.len() + payload.len() <= WINDOW =>
                     {
-                        if status.is_none() && (terminal.is_some() || input.is_some()) {
+                        if session.is_some() && (terminal.is_some() || input.is_some()) {
                             bytes.extend(payload);
                         } else {
                             consumed += payload.len();
@@ -237,7 +234,7 @@ pub(super) fn relay(
             }
         }
         if connected
-            && fds[3].revents != 0
+            && fds[2].revents != 0
             && !bytes.is_empty()
             && let Some(target) = terminal.as_ref().or(input.as_ref())
         {
@@ -265,7 +262,7 @@ pub(super) fn relay(
         let first_output = next_output;
         for offset in 0..2 {
             let index = (first_output + offset) % 2;
-            if fds[index + 4].revents == 0 || (connected && writer.pending()) {
+            if fds[index + 3].revents == 0 || (connected && writer.pending()) {
                 continue;
             }
             // Control may have closed a reader since the poll snapshot.
@@ -275,9 +272,6 @@ pub(super) fn relay(
                 outputs[index].as_ref()
             };
             let Some(output) = output else { continue };
-            if output.as_raw_fd() != output_fds[index] {
-                continue;
-            }
             let mut buffer = [0; CHUNK];
             let available = if connected {
                 credit[index].min(CHUNK)
@@ -341,22 +335,18 @@ fn flush_control(
 
 fn observe(
     session: &mut Option<Session>,
-    status: &mut Option<i32>,
     exit: &mut Option<i32>,
     drain: &mut Option<Instant>,
 ) -> io::Result<()> {
-    if let Some(session) = session
-        && let Some(completed) = session.status()?
-    {
-        let code = completed
-            .code()
-            .or_else(|| completed.signal().map(|signal| 128 + signal))
-            .unwrap_or(1);
-        *status = Some(code);
-        *exit = Some(code);
+    if let Some(completed) = session.as_mut().and_then(|s| s.status().transpose()) {
+        let completed = completed?;
+        *exit = Some(
+            completed
+                .code()
+                .or_else(|| completed.signal().map(|signal| 128 + signal))
+                .unwrap_or(1),
+        );
         *drain = Some(Instant::now() + Duration::from_secs(1));
-    }
-    if status.is_some() {
         session.take();
     }
     Ok(())
