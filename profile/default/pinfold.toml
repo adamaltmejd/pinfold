@@ -8,6 +8,13 @@ allow = [
   "opencode.ai",
   "oauth2.googleapis.com",
   "generativelanguage.googleapis.com",
+  "www.googleapis.com",
+  "cloudcode-pa.googleapis.com",
+  "daily-cloudcode-pa.googleapis.com",
+  "aicode.googleapis.com",
+  "businessaicode.googleapis.com",
+  "aiplatform.googleapis.com",
+  "discoveryengine.googleapis.com",
   "registry.npmjs.org",
   "pi.dev",
 ]

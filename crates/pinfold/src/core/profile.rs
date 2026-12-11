@@ -34,6 +34,8 @@ const HOME: &[(&str, &[u8])] = &[
     bundled!("default/home", ".claude.json"),
     bundled!("default/home", ".codex/config.toml"),
     bundled!("default/home", ".codex/app-server-daemon/settings.json"),
+    bundled!("default/home", ".gemini/antigravity-cli/settings.json"),
+    bundled!("default/home", ".gemini/config/rules/pinfold.md"),
 ];
 const SHARE: &[(&str, &[u8])] = &[
     bundled!("default/share", "pi/package.json"),

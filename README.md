@@ -6,7 +6,7 @@ the box, `.git` included, so the agent commits with ordinary Git; you can
 also choose a private disk that starts empty.
 Network egress goes through an allowlisting proxy.
 
-- **Interactive:** `pinfold -- pi`, `pinfold -- claude` or `pinfold -- sh`.
+- **Interactive:** `pinfold -- pi`, `pinfold -- claude`, `pinfold -- codex`, `pinfold -- agy` or `pinfold -- sh`.
 - **From another agent:** `pinfold -- pi -p` (see below).
 - Spec: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
@@ -129,11 +129,10 @@ Sessions share one running project box; config changes apply after
 Arguments after `--` pass literally; command exit codes pass through (pinfold
 failures exit 125 on stderr).
 
-The `default` profile installs `pi`, `claude`, `codex`, and
-`codex-code-mode-host` on `PATH` from `agents/Containerfile`; `pinfold build`
-updates them (`--no-cache` rebuilds all stages;
-[Profiles](docs/ARCHITECTURE.md#profiles)). `cat /opt/pinfold/agents/install.txt`
-shows installed versions.
+The `default` profile installs `pi`, `claude`, `codex`, `codex-code-mode-host`,
+and `agy` on `PATH` from `agents/Containerfile`; `pinfold build` updates them
+(`--no-cache` rebuilds all stages; [Profiles](docs/ARCHITECTURE.md#profiles)).
+`cat /opt/pinfold/agents/install.txt` shows installed versions.
 
 With a share, export `GIT_OPTIONAL_LOCKS=0` in your shell and Git tools, and
 avoid index-touching host Git commands (`git diff`, `git add`, `git commit`)

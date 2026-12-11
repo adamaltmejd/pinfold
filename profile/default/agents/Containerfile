@@ -1,8 +1,9 @@
-# pinfold's agent recipe: Pi, Claude and Codex. pinfold builds it last, on
-# the image beneath, which PINFOLD_BASE names; edit a copy in a profile's
-# agents/ to install fewer or other agents. Resolution and installation
-# build on a base of their own, so their cache is shared by every image
-# beneath; the last stage only copies onto it, with no RUN step.
+# pinfold's agent recipe: Pi, Claude, Codex and Antigravity (agy). pinfold
+# builds it last, on the image beneath, which PINFOLD_BASE names; edit a
+# copy in a profile's agents/ to install fewer or other agents. Resolution
+# and installation build on a base of their own, so their cache is shared
+# by every image beneath; the last stage only copies onto it, with no RUN
+# step.
 ARG PINFOLD_BASE
 
 FROM debian:trixie-slim AS tools
@@ -42,11 +43,15 @@ RUN set -eu; \
     claude_checksum=$(jq -er --arg platform "linux-$arch" '.platforms[$platform].checksum | strings | select(test("^[a-f0-9]{64}$"))' /tmp/claude-manifest.json); \
     codex_version=$(github_latest openai/codex 'rust-v[0-9]+\.[0-9]+\.[0-9]+'); \
     codex_asset=$(github_asset openai/codex "$codex_version" codex-package_SHA256SUMS "codex-package-$target.tar.gz"); \
+    agy_base=https://antigravity-cli-auto-updater-974169037036.us-central1.run.app; \
+    curl -fsSL --retry 3 --retry-all-errors -H 'Cache-Control: no-cache' "$agy_base/manifests/linux_arm64.json" -o /tmp/agy-manifest.json; \
+    agy_asset=$(jq -er '{version: (.version | strings | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))), url: (.url | strings | select(startswith("https://storage.googleapis.com/antigravity-public/antigravity-cli/"))), sha512: (.sha512 | strings | select(test("^[a-f0-9]{128}$")))}' /tmp/agy-manifest.json); \
     jq -nSc --arg pi "$pi_version" --argjson pi_asset "$pi_asset" \
         --arg claude "$claude_version" --arg claude_url "$claude_base/$claude_version/linux-$arch/claude" --arg claude_sha256 "$claude_checksum" \
         --arg codex "$codex_version" --argjson codex_asset "$codex_asset" \
-        '{pi: ($pi_asset + {version: $pi}), claude: {version: $claude, url: $claude_url, sha256: $claude_sha256}, codex: ($codex_asset + {version: $codex})}' > /resolved.json; \
-    rm -f /tmp/SHA256SUMS /tmp/claude-manifest.json
+        --argjson agy_asset "$agy_asset" \
+        '{pi: ($pi_asset + {version: $pi}), claude: {version: $claude, url: $claude_url, sha256: $claude_sha256}, codex: ($codex_asset + {version: $codex}), agy: $agy_asset}' > /resolved.json; \
+    rm -f /tmp/SHA256SUMS /tmp/claude-manifest.json /tmp/agy-manifest.json
 
 FROM tools AS agents
 COPY --from=agent-resolve /resolved.json /resolved.json
@@ -59,15 +64,21 @@ RUN set -eu; \
     download() { \
         agent=$1; file=$2; \
         url=$(jq -er --arg agent "$agent" '.[$agent].url' /resolved.json); \
-        checksum=$(jq -er --arg agent "$agent" '.[$agent].sha256' /resolved.json); \
-        printf '%s\n' "$checksum" | grep -Eq '^[a-f0-9]{64}$'; \
         echo "agent download: $url" | tee -a "$receipt"; \
         curl -fsSL "$url" -o "$file"; \
-        printf '%s  %s\n' "$checksum" "$file" | sha256sum -c -; \
+        if checksum=$(jq -er --arg agent "$agent" '.[$agent].sha256 // empty' /resolved.json); then \
+            printf '%s\n' "$checksum" | grep -Eq '^[a-f0-9]{64}$'; \
+            printf '%s  %s\n' "$checksum" "$file" | sha256sum -c -; \
+        else \
+            checksum=$(jq -er --arg agent "$agent" '.[$agent].sha512' /resolved.json); \
+            printf '%s\n' "$checksum" | grep -Eq '^[a-f0-9]{128}$'; \
+            printf '%s  %s\n' "$checksum" "$file" | sha512sum -c -; \
+        fi; \
     }; \
     pi_version=$(jq -er '.pi.version' /resolved.json); \
     claude_version=$(jq -er '.claude.version' /resolved.json); \
     codex_version=$(jq -er '.codex.version' /resolved.json); \
+    agy_version=$(jq -er '.agy.version' /resolved.json); \
     pi_archive="$downloads/pi.tar.gz"; \
     download pi "$pi_archive"; \
     tar -xzf "$pi_archive" -C /opt/pinfold/agents; \
@@ -83,17 +94,25 @@ RUN set -eu; \
     download codex "$codex_archive"; \
     mkdir -p /opt/pinfold/agents/codex; \
     tar -xzf "$codex_archive" -C /opt/pinfold/agents/codex; \
+    agy_archive="$downloads/agy.tar.gz"; \
+    download agy "$agy_archive"; \
+    mkdir -p /opt/pinfold/agents/agy; \
+    tar -xzf "$agy_archive" -C /opt/pinfold/agents/agy antigravity; \
+    mv /opt/pinfold/agents/agy/antigravity /opt/pinfold/agents/agy/agy; \
+    chmod 0755 /opt/pinfold/agents/agy/agy; \
     rm -rf "$downloads"; \
     jq -e --arg version "${codex_version#rust-v}" --arg target "$target" '.layoutVersion == 1 and .version == $version and .target == $target and .variant == "codex" and .entrypoint == "bin/codex" and .execServer == "bin/codex-exec-server" and .resourcesDir == "codex-resources" and .pathDir == "codex-path"' /opt/pinfold/agents/codex/codex-package.json; \
     for binary in codex codex-code-mode-host codex-exec-server; do test -x "/opt/pinfold/agents/codex/bin/$binary"; done; \
     test -x /opt/pinfold/agents/codex/codex-path/rg; \
+    test -x /opt/pinfold/agents/agy/agy; \
     rm -f /resolved.json; \
     chmod -R a+rX /opt/pinfold/agents; \
-    printf 'installed agents: pi=%s claude=%s codex=%s\n' "$pi_version" "$claude_version" "$codex_version" | tee -a "$receipt"; \
+    printf 'installed agents: pi=%s claude=%s codex=%s agy=%s\n' "$pi_version" "$claude_version" "$codex_version" "$agy_version" | tee -a "$receipt"; \
     ln -s /opt/pinfold/agents/pi/pi /usr/local/bin/pi; \
     ln -s /opt/pinfold/agents/claude/claude /usr/local/bin/claude; \
     ln -s /opt/pinfold/agents/codex/bin/codex /usr/local/bin/codex; \
-    ln -s /opt/pinfold/agents/codex/bin/codex-code-mode-host /usr/local/bin/codex-code-mode-host
+    ln -s /opt/pinfold/agents/codex/bin/codex-code-mode-host /usr/local/bin/codex-code-mode-host; \
+    ln -s /opt/pinfold/agents/agy/agy /usr/local/bin/agy
 
 FROM ${PINFOLD_BASE}
 COPY --from=agents /opt/pinfold/agents /opt/pinfold/agents

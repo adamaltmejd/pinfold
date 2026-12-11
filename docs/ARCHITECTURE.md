@@ -1453,9 +1453,11 @@ VZ's Linux boot loader. Its root disk is its first block device.
   no share where a seed (Terms) would land, or the start is refused.
 - `default` seeds missing-only home defaults, `~/.claude.json` onboarding and
   `/work` trust state, `.claude/rules/pinfold.md`, Codex
-  `developer_instructions` in `.codex/config.toml`, and `operating-context.ts`
-  in `share/` for Pi, leaving `.claude/CLAUDE.md`, `.codex/AGENTS.md` and
-  `.pi/agent/AGENTS.md` free.
+  `developer_instructions` in `.codex/config.toml`, Antigravity's
+  `.gemini/antigravity-cli/settings.json` and `.gemini/config/rules/pinfold.md`,
+  and `operating-context.ts` in `share/` for Pi, leaving `.claude/CLAUDE.md`,
+  `.codex/AGENTS.md`, `.pi/agent/AGENTS.md`, `.gemini/AGENTS.md` and
+  `.gemini/GEMINI.md` free.
 
 ## Disks
 
