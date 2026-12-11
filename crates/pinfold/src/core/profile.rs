@@ -27,11 +27,8 @@ const BASE: &[u8] = bundled!("base/Containerfile");
 const DEFAULT: &[u8] = bundled!("default/Containerfile");
 const CONFIG: &[u8] = bundled!("default/pinfold.toml");
 const AGENTS: &[u8] = bundled!("default/agents/Containerfile");
-// The two other instruction files link to APPEND_SYSTEM.md.
 const HOME: &[(&str, &[u8])] = &[
-    bundled!("default/home", ".pi/agent/APPEND_SYSTEM.md"),
-    bundled!("default/home", ".claude/CLAUDE.md"),
-    bundled!("default/home", ".codex/AGENTS.md"),
+    bundled!("default/home", ".claude/rules/pinfold.md"),
     bundled!("default/home", ".pi/agent/settings.json"),
     bundled!("default/home", ".claude/settings.json"),
     bundled!("default/home", ".claude.json"),
