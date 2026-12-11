@@ -209,8 +209,12 @@ pub(crate) fn exec_lock(name: &str, generation: &str) -> io::Result<Option<Flock
     Ok(Some(lock))
 }
 
-pub fn socket(name: &str) -> io::Result<PathBuf> {
-    path(&format!("box:{name}"), "sock")
+fn socket_leaf(name: &str) -> String {
+    format!("{}.sock", sha256_hex(format!("box:{name}")))
+}
+
+fn socket(name: &str) -> io::Result<PathBuf> {
+    Ok(host_dir()?.join(socket_leaf(name)))
 }
 
 fn publish(record: &Record) -> io::Result<()> {
@@ -247,7 +251,7 @@ pub fn remove_record(name: &str, generation: &str) -> io::Result<()> {
         mark_retiring(&mut record)?;
         let cleanup = Sockets::remove(generation);
         absent_ok(fs::remove_dir_all(&record.state_dir))?;
-        sockets::remove_socket(&socket(name)?)?;
+        sockets::HostSocket::remove_left(&socket_leaf(name))?;
         absent_ok(fs::remove_file(path(&format!("box:{name}"), "owner")?))?;
         File::open(host_dir()?)?.sync_all()?;
         cleanup?;
@@ -334,7 +338,7 @@ impl Claim {
             fs::create_dir(state_dir)?;
         } else {
             fs::create_dir_all(state_dir)?;
-            sockets::remove_socket(&endpoint)?;
+            sockets::HostSocket::remove_left(&socket_leaf(&self.name))?;
         }
         let (_, host) = sockets::host()?;
         sockets::check_length(&endpoint)?;
@@ -524,7 +528,7 @@ impl Drop for Claim {
             let _ = remove_record(&self.name, &generation);
         }
         if self.record.is_some() {
-            let _ = socket(&self.name).and_then(|socket| sockets::remove_socket(&socket));
+            let _ = sockets::HostSocket::remove_left(&socket_leaf(&self.name));
         }
     }
 }
@@ -549,7 +553,7 @@ pub(crate) fn request_stop(
         if record(name)?.is_none_or(|current| current.generation != observed.generation) {
             return Ok(false);
         }
-        let connected = sockets::connect_shutdown(&socket(name)?, deadline);
+        let connected = sockets::connect_shutdown(&socket_leaf(name), deadline);
         match connected {
             Ok(mut stream) => {
                 let exchange: io::Result<bool> = (|| {

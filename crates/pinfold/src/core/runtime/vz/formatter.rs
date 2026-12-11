@@ -69,48 +69,6 @@ pub(crate) fn new_image(
     )
 }
 
-/// Format `image` using `artifacts` already verified for this build transaction.
-pub(crate) fn format_with(
-    image: &Path,
-    options: &[impl AsRef<str>],
-    input: Option<&Path>,
-    artifacts: &Artifacts<'_>,
-    cancel: Option<&AtomicBool>,
-) -> io::Result<()> {
-    let console = PathBuf::from(format!("{}.console", image.display()));
-    let deadline = Instant::now() + DEADLINE;
-    let result = Vm::start(&Config {
-        kernel: artifacts.kernel,
-        initramfs: artifacts.initramfs,
-        command_line: COMMAND_LINE,
-        cpus: 1,
-        memory_mib: MEMORY_MIB,
-        root: artifacts.root,
-        drives: &[(image.to_path_buf(), true)],
-        console: &console,
-        proxy: None,
-        balloon: false,
-        directories: &[],
-    })
-    .and_then(|vm| {
-        let formatted = run(&vm, options, input, deadline, cancel);
-        formatted.and(vm.stop())?;
-        in_time(deadline)
-    })
-    .map_err(|error| {
-        let text = match console_tail(&console) {
-            Some(tail) if !tail.trim().is_empty() => format!(
-                "formatter: {error}\nguest console:\n{}",
-                crate::formatting::terminal_text(&tail)
-            ),
-            _ => format!("formatter: {error}"),
-        };
-        io::Error::new(error.kind(), text)
-    });
-    let _ = fs::remove_file(&console);
-    result
-}
-
 /// Create and format a sparse 0600 ext4 image using pre-verified `artifacts`.
 pub(crate) fn new_image_with(
     path: &Path,
@@ -129,11 +87,79 @@ pub(crate) fn new_image_with(
         .custom_flags(nix::libc::O_NOFOLLOW)
         .open(path)?
         .set_len(bytes);
-    let made = sized.and_then(|()| format_with(path, options, input, artifacts, cancel));
+    let made = sized.and_then(|()| {
+        let console = PathBuf::from(format!("{}.console", path.display()));
+        let deadline = Instant::now() + DEADLINE;
+        let result = Vm::start(&Config {
+            kernel: artifacts.kernel,
+            initramfs: artifacts.initramfs,
+            command_line: COMMAND_LINE,
+            cpus: 1,
+            memory_mib: MEMORY_MIB,
+            root: artifacts.root,
+            drives: &[(path.to_path_buf(), true)],
+            console: &console,
+            proxy: None,
+            balloon: false,
+            directories: &[],
+        })
+        .and_then(|vm| {
+            let formatted = run(&vm, options, input, deadline, cancel);
+            formatted.and(vm.stop())?;
+            // After the VM stops, only the deadline: a cancel then would
+            // discard a finished format.
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "the formatter's deadline passed",
+                ));
+            }
+            Ok(())
+        })
+        .map_err(|error| {
+            let text = match console_tail(&console) {
+                Some(tail) if !tail.trim().is_empty() => format!(
+                    "formatter: {error}\nguest console:\n{}",
+                    crate::formatting::terminal_text(&tail)
+                ),
+                _ => format!("formatter: {error}"),
+            };
+            io::Error::new(error.kind(), text)
+        });
+        let _ = fs::remove_file(&console);
+        result
+    });
     if made.is_err() {
         let _ = fs::remove_file(path);
     }
     made
+}
+
+/// Sync `image`, ensure `template`'s parent exists, APFS-clone `image` to a
+/// staging file and atomically rename it to `template`.
+fn publish_template(
+    image: &Path,
+    template: &Path,
+    staging: &Path,
+    sync_dir: bool,
+) -> io::Result<()> {
+    let _ = fs::remove_file(staging);
+    let published = (|| -> io::Result<()> {
+        fs::File::open(image)?.sync_all()?;
+        if let Some(parent) = template.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        clone(image, staging)?;
+        fs::rename(staging, template)?;
+        if sync_dir && let Some(parent) = template.parent() {
+            let _ = fs::File::open(parent).and_then(|dir| dir.sync_all());
+        }
+        Ok(())
+    })();
+    if published.is_err() {
+        let _ = fs::remove_file(staging);
+    }
+    published
 }
 
 /// Make `image`, an empty build cache or converter work disk of `bytes`, an
@@ -159,22 +185,7 @@ pub(crate) fn work_image(
     // Publishing the template is a best-effort cache optimization; `image` is
     // already formatted and valid even if caching fails (e.g. non-APFS cache).
     let staging = template.with_extension("ext4.staging");
-    let _ = fs::remove_file(&staging);
-    let published = (|| -> io::Result<()> {
-        fs::File::open(image)?.sync_all()?;
-        if let Some(parent) = template.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        clone(image, &staging)?;
-        fs::rename(&staging, template)?;
-        if let Some(parent) = template.parent() {
-            let _ = fs::File::open(parent).and_then(|dir| dir.sync_all());
-        }
-        Ok(())
-    })();
-    if published.is_err() {
-        let _ = fs::remove_file(&staging);
-    }
+    let _ = publish_template(image, template, &staging, true);
     Ok(())
 }
 
@@ -203,15 +214,8 @@ pub(crate) fn tmp_image(image: &Path, cancel: Option<&AtomicBool>) -> io::Result
         return clone(&template, image);
     }
     new_image(image, TMP_BYTES, &TMP_MKFS_OPTIONS, cancel)?;
-    fs::File::open(image)?.sync_all()?;
-    fs::create_dir_all(template.parent().expect("the template has a directory"))?;
     let staging = template.with_extension(format!("ext4.{}", std::process::id()));
-    let _ = fs::remove_file(&staging);
-    let published = clone(image, &staging).and_then(|()| fs::rename(&staging, &template));
-    if published.is_err() {
-        let _ = fs::remove_file(&staging);
-    }
-    published
+    publish_template(image, &template, &staging, false)
 }
 
 /// An APFS clone of `source` at `target`: it shares the source's blocks
@@ -275,12 +279,9 @@ fn run(
                 && payload.is_empty()
                 && let Some(tree) = input.take()
             {
-                let (connection, held) = vm
+                let connection = vm
                     .connector()
-                    .connect(CONTROL_PORT, || check(deadline, cancel))?;
-                // VZ holds the connection for the VM's life.
-                held.keep();
-                connection.set_nonblocking(true)?;
+                    .dial(CONTROL_PORT, || check(deadline, cancel))?;
                 // Each write waits for room until the deadline, so a slow
                 // guest cannot hold a large file's transfer past it.
                 let mut writer = pipe::Bounded {
@@ -322,18 +323,6 @@ fn run(
 
 fn check(deadline: Instant, cancel: Option<&AtomicBool>) -> io::Result<()> {
     pipe::remaining(deadline, cancel, "formatter").map(drop)
-}
-
-/// After the VM stops, only the deadline: a cancel then would discard a
-/// finished format.
-fn in_time(deadline: Instant) -> io::Result<()> {
-    if Instant::now() >= deadline {
-        return Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "the formatter's deadline passed",
-        ));
-    }
-    Ok(())
 }
 
 /// The console's last [`CONSOLE_TAIL`] bytes.

@@ -92,23 +92,6 @@ fn check(file: &File, directory: bool) -> io::Result<()> {
 }
 
 /// Open every component without following a link. Ancestors may be public;
-/// the final directory must be private and owned by this user.
-fn checked_directory(path: &Path) -> io::Result<File> {
-    if !path.is_absolute() {
-        return Err(failure("socket directory is not absolute"));
-    }
-    let mut current = File::open("/")?;
-    for component in path.components() {
-        match component {
-            Component::RootDir => {}
-            Component::Normal(value) => current = directory_at(&current, value).map_err(failure)?,
-            _ => return Err(failure("socket directory is not an absolute plain path")),
-        }
-    }
-    check(&current, true)?;
-    Ok(current)
-}
-
 pub(crate) fn host() -> io::Result<(PathBuf, File)> {
     open_host(true)?.ok_or_else(|| failure("host socket directory disappeared"))
 }
@@ -143,11 +126,7 @@ pub(crate) fn open_host(create: bool) -> io::Result<Option<(PathBuf, File)>> {
 }
 
 fn generation_name(generation: &str) -> io::Result<String> {
-    if generation.len() != 64
-        || !generation
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+    if !crate::core::runs::valid_id(generation) {
         return Err(failure("invalid generation"));
     }
     Ok(format!("r-{}", &generation[..32]))
@@ -197,7 +176,6 @@ impl Sockets {
         let (base, host) =
             open_host(false)?.ok_or_else(|| failure("missing host socket directory"))?;
         let directory = directory_at(&host, OsStr::new(&leaf)).map_err(failure)?;
-        check(&directory, true)?;
         Self::checked(host, directory, base.join(leaf), generation)
     }
 
@@ -497,18 +475,6 @@ pub(crate) fn check_length(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// `path`'s checked directory and its leaf.
-fn parent_leaf(path: &Path) -> io::Result<(File, &OsStr)> {
-    let directory = checked_directory(
-        path.parent()
-            .ok_or_else(|| failure("socket has no directory"))?,
-    )?;
-    let leaf = path
-        .file_name()
-        .ok_or_else(|| failure("socket has no name"))?;
-    Ok((directory, leaf))
-}
-
 pub(crate) fn bind_at(
     directory: &File,
     leaf: &OsStr,
@@ -522,12 +488,14 @@ pub(crate) fn bind_at(
 
 /// Connect to one checked host-only shutdown socket without a blocking backlog wait.
 pub(crate) fn connect_shutdown(
-    path: &Path,
+    leaf: &str,
     deadline: Instant,
 ) -> io::Result<std::os::unix::net::UnixStream> {
     crate::core::pipe::remaining(deadline, None, "box teardown")?;
-    check_length(path)?;
-    let (directory, leaf) = parent_leaf(path)?;
+    let (base, directory) =
+        open_host(false)?.ok_or_else(|| failure("missing host socket directory"))?;
+    check_length(&base.join(leaf))?;
+    let leaf = OsStr::new(leaf);
     check_socket(&directory, leaf, true, true)?;
     connect_at(&directory, leaf, deadline, None)
 }
@@ -702,13 +670,6 @@ fn wait_connected(socket: BorrowedFd<'_>, deadline: Instant) -> io::Result<()> {
         0 => Ok(()),
         error => Err(io::Error::from_raw_os_error(error)),
     }
-}
-
-/// Remove an existing checked socket, never a link or another file type.
-pub(crate) fn remove_socket(path: &Path) -> io::Result<()> {
-    let (directory, leaf) = parent_leaf(path)?;
-    check_socket(&directory, leaf, true, false)?;
-    unlink_at(&directory, leaf, UnlinkatFlags::NoRemoveDir)
 }
 
 fn entries(directory: &File) -> io::Result<Vec<std::ffi::OsString>> {

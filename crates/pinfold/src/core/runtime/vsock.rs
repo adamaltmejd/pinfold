@@ -4,14 +4,13 @@
 use std::ffi::OsString;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::UnixStream;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::core::pipe::{Bounded, check_cancel};
+use crate::core::pipe::{Bounded, check_cancel, remaining};
 use crate::core::runtime::sockets::Sockets;
 use crate::core::runtime::vz::Connector;
 use crate::formatting::terminal_text;
@@ -55,7 +54,9 @@ pub fn set_env(
 ) -> io::Result<()> {
     check_cancel(cancel)?;
     let deadline = Instant::now() + EXEC_DEADLINE;
-    let stream = guest.dial(EXEC_PORT, deadline, Some(cancel), "exec handshake")?;
+    let stream = guest.dial(EXEC_PORT, || {
+        remaining(deadline, Some(cancel), "exec handshake").map(drop)
+    })?;
     let mut transport = Bounded {
         stream: &stream,
         deadline: None,
@@ -95,7 +96,9 @@ pub fn stat(guest: &Sockets) -> io::Result<[Option<u64>; 5]> {
 /// Ask PID 1 to kill the work cgroup, sync and unmount every attachment.
 pub fn unmount(guest: &Connector) -> io::Result<()> {
     let deadline = Instant::now() + UNMOUNT_TIMEOUT;
-    let stream = guest.dial(CONTROL_PORT, deadline, None, "box unmount")?;
+    let stream = guest.dial(CONTROL_PORT, || {
+        remaining(deadline, None, "box unmount").map(drop)
+    })?;
     let mut transport = Bounded {
         stream: &stream,
         deadline: Some(deadline),
@@ -106,11 +109,14 @@ pub fn unmount(guest: &Connector) -> io::Result<()> {
     answer(&mut transport, CLEAN).map(drop)
 }
 
-/// Send the host's wall clock to PID 1 on `stream`, a new connection to
-/// its control port, stamped just before the write.
-pub(crate) fn set_time(stream: &UnixStream, deadline: Instant) -> io::Result<()> {
+fn set_time(connector: &Connector, deadline: Instant) -> io::Result<()> {
+    // Not `dial`: each send's connection ends with it.
+    let (stream, _held) = connector.connect(CONTROL_PORT, || {
+        remaining(deadline, None, "box clock").map(drop)
+    })?;
+    stream.set_nonblocking(true)?;
     let mut transport = Bounded {
-        stream,
+        stream: &stream,
         deadline: Some(deadline),
         cancel: None,
         operation: "box clock",
@@ -131,10 +137,8 @@ pub(crate) struct Clock {
 }
 
 impl Clock {
-    /// `send` connects to PID 1 and sends the time once, by its deadline.
-    pub(crate) fn start(
-        send: impl Fn(Instant) -> io::Result<()> + Send + 'static,
-    ) -> io::Result<Clock> {
+    /// Connects to PID 1 and sends the time periodically until stopped.
+    pub(crate) fn start(connector: Connector) -> io::Result<Clock> {
         let (stop, stopped) = mpsc::channel();
         let worker = thread::Builder::new()
             .name("box-clock".into())
@@ -142,7 +146,7 @@ impl Clock {
                 loop {
                     // A failed send waits for the next interval; the VM's
                     // end is the runtime's to report.
-                    let _ = send(Instant::now() + CLOCK_DEADLINE);
+                    let _ = set_time(&connector, Instant::now() + CLOCK_DEADLINE);
                     if stopped.recv_timeout(CLOCK_INTERVAL) != Err(mpsc::RecvTimeoutError::Timeout)
                     {
                         return;

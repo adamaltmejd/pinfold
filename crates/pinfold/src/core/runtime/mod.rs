@@ -37,11 +37,6 @@ pub enum Stopped {
     Exited(String),
 }
 
-/// An exit code, or `128+n` for signal `n`, as an exit status.
-fn exit_status(code: i32) -> ExitStatus {
-    <ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw((code & 0xff) << 8)
-}
-
 /// One box, from its claim.
 #[derive(Debug, Clone)]
 pub struct BoxInfo {
@@ -200,7 +195,12 @@ pub(crate) fn tmp_image(state_dir: &Path) -> PathBuf {
 pub fn create_disk(name: &str, bytes: u64) -> io::Result<()> {
     let path = disk_path(name)?;
     fs::create_dir_all(path.parent().expect("a disk path has a directory"))?;
-    vz::formatter::new_image(&path, bytes, &disk_mkfs_options(), None)
+    let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid());
+    let options = [
+        "-E".to_string(),
+        format!("lazy_itable_init=1,lazy_journal_init=1,root_owner={uid}:{gid}"),
+    ];
+    vz::formatter::new_image(&path, bytes, &options, None)
 }
 
 /// The box as inventory observes it after init's ready protocol. The
@@ -225,7 +225,8 @@ pub fn exec(name: &str, context: &ExecContext<'_>, argv: &[String]) -> io::Resul
     let sockets = sockets::Sockets::open(&record(name)?.generation)?;
     let deadline = Instant::now() + vsock::EXEC_DEADLINE;
     let connection = sockets.connect(deadline, context.cancel)?;
-    exec_transport::exec(&connection, context, argv).map(exit_status)
+    let code = exec_transport::exec(&connection, context, argv)?;
+    Ok(<ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw((code & 0xff) << 8))
 }
 
 /// `box exec` of this executable, for a caller that pipes its stdio.
@@ -315,16 +316,6 @@ pub fn list_disks() -> io::Result<Vec<DiskInfo>> {
 /// Remove a disk no box attaches.
 pub fn remove_disk(name: &str) -> io::Result<()> {
     crate::core::absent_ok(std::fs::remove_file(disk_path(name)?))
-}
-
-/// `mkfs.ext4`'s options for a new disk, its root the user's. Inode tables
-/// and the journal initialize lazily, so the image stays sparse.
-pub(crate) fn disk_mkfs_options() -> [String; 2] {
-    let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid());
-    [
-        "-E".into(),
-        format!("lazy_itable_init=1,lazy_journal_init=1,root_owner={uid}:{gid}"),
-    ]
 }
 
 /// `$XDG_STATE_HOME/pinfold/disks`.
