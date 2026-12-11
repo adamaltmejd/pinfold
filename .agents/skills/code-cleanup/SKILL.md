@@ -64,7 +64,7 @@ session's. The code modules take the family's mid tier, the one below its
 largest model (in Claude, Opus); the spec and the user-facing docs take
 the tier below that (in Claude, Sonnet), never the smallest. Modules:
 `cli/` (`cli.rs`, `cli/clean.rs`, `cli/build.rs`), `core/box`,
-`core/runtime` (including `vz/`), `core/proxy`,
+`core/runtime` (including `vz/`), `core/proxy/`,
 `core/clean` with `core/image` and `core/artifacts`, `dirs` and `init/`,
 `pi/` (including `pi/config.rs` and `pi/session/`),
 `crates/e2e/src/lib.rs`, and the spec
