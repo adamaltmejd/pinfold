@@ -172,7 +172,7 @@ box, `cat /opt/pinfold/agents/install.txt` shows the installed versions.
 guidance (`.claude/rules/pinfold.md` and `developer_instructions` in
 `.codex/config.toml`; Pi gets it from `operating-context.ts`) into a home only
 when missing, leaving `.claude/CLAUDE.md`, `.codex/AGENTS.md` and
-`.pi/agent/AGENTS.md` free for custom profiles.
+`.pi/agent/AGENTS.md` free for homes and `profile new` copies.
 
 A build's RUN steps reach any host through pinfold's proxy, except IP
 literals and names resolving to loopback, private or other local

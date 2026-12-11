@@ -1507,7 +1507,7 @@ its first block device.
   (`.claude/rules/pinfold.md`, Codex `developer_instructions` in
   `.codex/config.toml`; Pi gets its guidance from `operating-context.ts`
   in `share/`), leaving `.claude/CLAUDE.md`, `.codex/AGENTS.md` and
-  `.pi/agent/AGENTS.md` free for profiles; instructions are guidance and
+  `.pi/agent/AGENTS.md` free for homes and `profile new` copies; instructions are guidance and
   enforce nothing. It also seeds `~/.claude.json` with Claude's
   onboarding and auto-mode nudge done and `/work` trusted. Route-generated system files contain
   authentication configuration only.
