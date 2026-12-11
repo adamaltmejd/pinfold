@@ -564,7 +564,7 @@ pub enum PiCredential {
     HostCodex { placeholder: &'static str },
 }
 
-pub const PI_PROVIDERS: [PiProvider; 5] = [
+pub const PI_PROVIDERS: [PiProvider; 6] = [
     PiProvider {
         name: "openrouter",
         pi: "openrouter",
@@ -609,6 +609,17 @@ pub const PI_PROVIDERS: [PiProvider; 5] = [
             placeholder: "sk-ant-oat-pinfold-placeholder",
             header: "Authorization",
             prefix: "Bearer ",
+        },
+    },
+    PiProvider {
+        name: "google",
+        pi: "google",
+        origin: "https://generativelanguage.googleapis.com",
+        base_path: "/v1beta",
+        credential: PiCredential::Key {
+            placeholder: LOGIN_PLACEHOLDER,
+            header: "x-goog-api-key",
+            prefix: "",
         },
     },
     PiProvider {
