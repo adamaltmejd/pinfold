@@ -98,9 +98,9 @@ fn main() -> ExitCode {
         // A profile listing only reads.
         | ("profile", None | Some("list"))
         // `box prune` reports each box it removes; the pass would remove them silently.
-        | ("box", Some("up" | "list" | "down" | "inspect" | "events" | "stat" | "prune")) => {}
+        | ("box", Some("up" | "list" | "down" | "inspect" | "events" | "stat" | "prune"))
         // `clean` removes everything automatic itself; `--dry-run` only lists.
-        ("clean", _) => {}
+        | ("clean", _) => {}
         _ => crate::core::clean::maintain(),
     }
     let result = run(args);

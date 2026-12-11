@@ -94,9 +94,10 @@ pub fn build(args: &[String]) -> io::Result<i32> {
         })
         .collect();
     let count = names.len();
-    let selected = match project_selected {
-        true => "this project",
-        false => &profile.name,
+    let selected = if project_selected {
+        "this project"
+    } else {
+        &profile.name
     };
     if count > 1 {
         let order = names.join(", ");
