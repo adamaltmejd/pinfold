@@ -119,6 +119,26 @@ pub struct Built {
     pub labels: BTreeMap<String, String>,
 }
 
+/// Reuse a fresh managed profile or project stage without booting a builder
+/// when its recipe hash, base id, verified OCI layout and (when `convert` is
+/// requested) verified runnable root match `:latest`.
+pub fn reuse(
+    source: &Source,
+    containerfile: &[u8],
+    share: &[profile::ShareFile],
+    base: Option<&str>,
+    convert: bool,
+) -> io::Result<Option<Built>> {
+    crate::core::runtime::preflight()?;
+    let (profile, repository) = match source {
+        Source::Profile(name) => (true, format!("localhost/pinfold/profile-{name}")),
+        Source::Project(id) => (false, format!("localhost/pinfold/project-{id}")),
+        Source::Agents(_) | Source::Caller(_) => return Ok(None),
+    };
+    let expected_hash = recipe_hash(profile, containerfile, share);
+    preparation::reuse_managed(&repository, &expected_hash, base.unwrap_or(""), convert)
+}
+
 /// Build one source's image, tag it uniquely and move the stable ref to it,
 /// then run retention for the source's images. The inner `Err` is the
 /// build's output when the build ran and failed.

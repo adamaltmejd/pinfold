@@ -1,0 +1,24 @@
+{
+  "agentMode": "accept-edits",
+  "toolPermission": "always-proceed",
+  "artifactReviewPolicy": "always-proceed",
+  "allowNonWorkspaceAccess": true,
+  "enableTerminalSandbox": false,
+  "permissions": {
+    "allow": [
+      "command(*)",
+      "write_file(*)",
+      "read_url(*)",
+      "execute_url(*)",
+      "mcp(*)"
+    ]
+  },
+  "trustedWorkspaces": ["/", "/work"],
+  "verbosity": "low",
+  "showTips": false,
+  "showFeedbackSurvey": false,
+  "runningLightSpeed": "off",
+  "notifications": false,
+  "clearScrollbackOnResize": false,
+  "usageIndicators": ["context", "quota", "reset"]
+}

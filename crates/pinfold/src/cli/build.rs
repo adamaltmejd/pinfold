@@ -106,13 +106,6 @@ pub fn build(args: &[String]) -> io::Result<i32> {
     let mut below: Option<image::Built> = None;
     for (index, (recipe, source, bytes, share)) in recipes.iter().enumerate() {
         let name = names[index];
-        match count {
-            1 if name == selected || *recipe == Recipe::Project => {
-                eprintln!("pinfold: building {name}")
-            }
-            1 => eprintln!("pinfold: building {name} for {selected}"),
-            _ => eprintln!("pinfold: building {name} ({}/{count})", index + 1),
-        }
         let base = below.as_ref().map(|built| built.id.clone());
         let convert = index + 1 == count || (*recipe == Recipe::Profile && source == "base");
         let source = match recipe {
@@ -122,6 +115,21 @@ pub fn build(args: &[String]) -> io::Result<i32> {
                 Source::Agents(below.as_ref().expect("the agent stage builds on an image"))
             }
         };
+        let log_stage = |verb: &str| match count {
+            1 if name == selected || *recipe == Recipe::Project => {
+                eprintln!("pinfold: {verb} {name}")
+            }
+            1 => eprintln!("pinfold: {verb} {name} for {selected}"),
+            _ => eprintln!("pinfold: {verb} {name} ({}/{count})", index + 1),
+        };
+        if cache
+            && let Some(reused) = image::reuse(&source, bytes, share, base.as_deref(), convert)?
+        {
+            log_stage("reusing");
+            below = Some(reused);
+            continue;
+        }
+        log_stage("building");
         let built = image::build(Build {
             source,
             context: Context::Alone {

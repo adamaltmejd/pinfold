@@ -6,7 +6,7 @@ the box, `.git` included, so the agent commits with ordinary Git; you can
 also choose a private disk that starts empty.
 Network egress goes through an allowlisting proxy.
 
-- **Interactive:** `pinfold -- pi`, `pinfold -- claude` or `pinfold -- sh`.
+- **Interactive:** `pinfold -- pi`, `pinfold -- claude`, `pinfold -- codex`, `pinfold -- agy` or `pinfold -- sh`.
 - **From another agent:** `pinfold -- pi -p` (see below).
 - Spec: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
@@ -129,9 +129,9 @@ Sessions share one running project box; config changes apply after
 Arguments after `--` pass literally; command exit codes pass through (pinfold
 failures exit 125 on stderr).
 
-The `default` profile installs `pi`, `claude`, `codex`, and
-`codex-code-mode-host` on `PATH` from `agents/Containerfile`; `pinfold build`
-updates them (`--no-cache` rebuilds all stages;
+The `default` profile installs `pi`, `claude`, `codex`, `codex-code-mode-host`,
+and `agy` on `PATH` from `agents/Containerfile`; `pinfold build` updates them
+while reusing unchanged lower stages (`--no-cache` rebuilds all stages;
 [Profiles](docs/ARCHITECTURE.md#profiles)). `cat /opt/pinfold/agents/install.txt`
 shows installed versions.
 
@@ -256,8 +256,9 @@ GIT_AUTHOR_EMAIL = { from = "MY_AGENT_EMAIL" }
 Forward host variables at box start with `PINFOLD_ENV_<NAME>` (must match when
 joining).
 
-Allowlisted hosts (`allow`) and `routes` pass the proxy; blocked requests carry
-`Proxy-Status: pinfold; …` (visible via `curl -v`).
+Allowlisted hosts (`allow` to replace a profile's list, or `extra_allow` in a
+project's `pinfold.toml` to extend it) and `routes` pass the proxy; blocked
+requests carry `Proxy-Status: pinfold; …` (visible via `curl -v`).
 
 Add extra host folders after the project mount (`host` absolute or `~/…`, real
 path outside the project; `guest` in-box path; applied on next box start):

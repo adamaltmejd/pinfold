@@ -271,6 +271,26 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<String, String>
     }
 }
 
+pub(super) fn converter_recipe() -> String {
+    sha256_hex(
+        [
+            include_bytes!("../../../../builder.toml").as_slice(),
+            include_bytes!("../../../../vmm.toml").as_slice(),
+            include_bytes!("job.rs").as_slice(),
+            include_bytes!("vz.rs").as_slice(),
+            include_bytes!("../../runtime/vz/formatter.rs").as_slice(),
+            include_bytes!("../../disk.rs").as_slice(),
+            include_bytes!("../../../../src/init/builder.rs").as_slice(),
+            include_bytes!("../../../../src/init/bootstrap.rs").as_slice(),
+            include_bytes!("../../../../src/init/formatter.rs").as_slice(),
+            include_bytes!("../../../../src/init/pid1.rs").as_slice(),
+            include_bytes!("../../../../src/init/sys.rs").as_slice(),
+            include_bytes!("../../../../src/init/wire.rs").as_slice(),
+        ]
+        .concat(),
+    )
+}
+
 async fn run_transaction(
     request: BuildRequest,
     state: PathBuf,
@@ -314,23 +334,7 @@ async fn run_transaction(
         .sources
         .clone();
     let (verified, converted) = if request.convert {
-        let recipe = sha256_hex(
-            [
-                include_bytes!("../../../../builder.toml").as_slice(),
-                include_bytes!("../../../../vmm.toml").as_slice(),
-                include_bytes!("job.rs").as_slice(),
-                include_bytes!("vz.rs").as_slice(),
-                include_bytes!("../../runtime/vz/formatter.rs").as_slice(),
-                include_bytes!("../../disk.rs").as_slice(),
-                include_bytes!("../../../../src/init/builder.rs").as_slice(),
-                include_bytes!("../../../../src/init/bootstrap.rs").as_slice(),
-                include_bytes!("../../../../src/init/formatter.rs").as_slice(),
-                include_bytes!("../../../../src/init/pid1.rs").as_slice(),
-                include_bytes!("../../../../src/init/sys.rs").as_slice(),
-                include_bytes!("../../../../src/init/wire.rs").as_slice(),
-            ]
-            .concat(),
-        );
+        let recipe = converter_recipe();
         let converting = {
             let state = state.clone();
             let cancel = cancel.clone();
