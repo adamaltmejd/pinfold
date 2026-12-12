@@ -57,7 +57,9 @@ impl ProjectMount {
 # Optional settings: uncomment a line to set it.
 {example}# Local image to run instead of the profile's (not with a Containerfile beside this file):
 # image = \"localhost/pinfold/image-my-image:latest\"
-# Hosts the box may reach; replaces the default list:
+# Extra hosts the box may reach, added to the profile's allow list:
+# extra_allow = [\"crates.io\"]
+# Or replace the profile's allow list completely (`allow = []` allows none):
 # allow = [\"api.anthropic.com\", \"github.com\"]
 # HTTP services on this machine the box may reach as http://NAME:
 # routes = {{ api = \"127.0.0.1:8080\" }}
@@ -281,6 +283,12 @@ impl Config {
             ));
         };
         let project = Layer::parse(&bytes, &source)?;
+        if project.allow.is_some() && project.extra_allow.is_some() {
+            return Err(invalid(
+                &source,
+                "spec: allow and extra_allow cannot be combined",
+            ));
+        }
         let (mount, mut folders) = ProjectMount::parse(project.mounts.as_ref(), &source)?;
         // A relative host would be walked through the project, where a
         // box can plant a link that chooses the next start's folder.
@@ -521,6 +529,7 @@ struct Layer {
     /// any other value is refused as `spec`.
     mounts: Option<toml::Value>,
     allow: Option<Vec<String>>,
+    extra_allow: Option<Vec<String>>,
     routes: Option<BTreeMap<String, Route>>,
     cpus: Option<u32>,
     memory: Option<String>,
@@ -542,6 +551,9 @@ impl Layer {
         let layer = Layer::parse(&profile.config, &source)?;
         if layer.mounts.is_some() {
             return Err(invalid(&source, "`mounts` is a project key"));
+        }
+        if layer.extra_allow.is_some() {
+            return Err(invalid(&source, "`extra_allow` is a project key"));
         }
         Ok(layer)
     }
@@ -577,7 +589,17 @@ impl Layer {
         self.memory = higher.memory.or(self.memory);
         self.home_disk_size = higher.home_disk_size.or(self.home_disk_size);
         self.project_disk_size = higher.project_disk_size.or(self.project_disk_size);
-        self.allow = higher.allow.or(self.allow);
+        if let Some(allow) = higher.allow {
+            self.allow = Some(allow);
+            self.extra_allow = None;
+        } else if let Some(extra) = higher.extra_allow {
+            let allow = self.allow.get_or_insert_default();
+            for host in extra {
+                if !allow.contains(&host) {
+                    allow.push(host);
+                }
+            }
+        }
         self.routes = higher.routes.or(self.routes);
         // Unlike the other keys, `env` is replaced name by name.
         if let Some(higher) = higher.env {

@@ -1185,15 +1185,19 @@ builds or pulls an image itself; a confirmed managed build pulls its recipe's ex
   `base` has a Containerfile. It runs no home step and refuses `--home`.
 - A profile or project build gets an empty context: the Containerfile
   alone, and a profile's `share/` files (Profiles). Other files come in by `ADD --checksum` or from the profile image.
-  Recipe steps use the layer cache. Managed `build --no-cache` forces
-  every recipe in it to run in full. Launch never installs agents. A managed build
-  first rebuilds each image beneath it that has a recipe, in order:
-  `base`, then the selected profile, then the project, and last the
-  agent stage on the selected one, when it has an agent recipe.
+  Recipe steps use the layer cache. Without `--no-cache`, a managed build
+  reuses any `base`, profile or project image whose `:latest` already matches
+  its recipe hash and base image id and whose stored OCI layout (and converted
+  root, when that stage converts one) verifies; it rebuilds in order from the
+  first missing or outdated one (`base`, then the selected profile, then the
+  project) and always builds the agent stage last, when the selected profile
+  has an agent recipe, so `PINFOLD_AGENT_RESOLVE` reruns. Managed
+  `build --no-cache` forces every recipe in it to run in full. Launch never
+  installs agents.
   Each image's publication is a separate operation: a failed build may leave
   successfully rebuilt images beneath it published. Stderr names each
-  image as its build starts; those named before the failed one are the
-  ones left published.
+  image as it is reused or its build starts; those named before the failed one
+  are the ones left published.
 - A build's identity is its unique tag, never an image label. Every
   build is tagged `<repo>:<build>` and moves the stable `<repo>:latest` to
   it. A caller build whose layers and labels are unchanged returns the
@@ -1453,9 +1457,11 @@ VZ's Linux boot loader. Its root disk is its first block device.
   no share where a seed (Terms) would land, or the start is refused.
 - `default` seeds missing-only home defaults, `~/.claude.json` onboarding and
   `/work` trust state, `.claude/rules/pinfold.md`, Codex
-  `developer_instructions` in `.codex/config.toml`, and `operating-context.ts`
-  in `share/` for Pi, leaving `.claude/CLAUDE.md`, `.codex/AGENTS.md` and
-  `.pi/agent/AGENTS.md` free.
+  `developer_instructions` in `.codex/config.toml`, Antigravity's
+  `.gemini/antigravity-cli/settings.json` and `.gemini/config/rules/pinfold.md`,
+  and `operating-context.ts` in `share/` for Pi, leaving `.claude/CLAUDE.md`,
+  `.codex/AGENTS.md`, `.pi/agent/AGENTS.md`, `.gemini/AGENTS.md` and
+  `.gemini/GEMINI.md` free.
 
 ## Disks
 
@@ -2145,7 +2151,10 @@ automatic maintenance or notices.
 Layers: environment > the project's file > the selected profile's
 `pinfold.toml` > built-in defaults. Each key takes the highest layer that sets it, lists
 included: a list replaces the ones below it, and `allow = []` allows
-nothing. An environment variable that is set, even empty, sets its key.
+nothing. In the project's file, `extra_allow` instead appends deduplicated
+entries to the selected profile's `allow` (empty when unset); combining `allow`
+and `extra_allow` in the project's file refuses as `spec`, and a set
+`PINFOLD_ALLOW` still replaces the resulting list. An environment variable that is set, even empty, sets its key.
 An override containing non-UTF-8 bytes is refused, naming only its key.
 A `PINFOLD_ENV_` variable whose name is not UTF-8 is refused the same
 way, as `PINFOLD_ENV_*`, naming no part of its name or value; its value
@@ -2177,6 +2186,7 @@ exactly the declared references, each once, within the read's bounds.
 | `profile` | `PINFOLD_PROFILE` | `default` | Profile name |
 | `image` | — | — | Local image reference, independent of the profile; project overrides profile |
 | `allow` | `PINFOLD_ALLOW` | `[]` | Hosts the proxy lets through |
+| `extra_allow` | — | — | Project file only: hosts appended to the profile's `allow` (not with `allow`) |
 | `routes` | `PINFOLD_ROUTES` | `{}` | Proxy routes: `name = "host:port"` for a host service, an injecting route `name = { to = "https://…", headers = { Authorization = { from = "VAR", prefix = "Bearer " } } }`, or a login route such as `name = { login = "pi", provider = "openrouter", from = "OPENROUTER_API_KEY" }` (`pi`, `claude`, `github` or `codex`; see Egress proxy) |
 | `mounts` | — | — | The project mount, then folders (above); project file only |
 | `cpus` | `PINFOLD_CPUS` | 4 | |
@@ -2199,7 +2209,7 @@ stderr and starts with the disk unchanged; a joining client is not refused for a
 `disk rm` and a new start create it again, empty, at the set size.
 
 An unknown key in the project's file or a profile's `pinfold.toml`, or a key
-in the file the table above does not allow it in (`mounts` in a profile's
+in the file the table above does not allow it in (`mounts` or `extra_allow` in a profile's
 file), is refused, naming the file and the key.
 
 `pinfold config` reads configuration without changing state, even when the

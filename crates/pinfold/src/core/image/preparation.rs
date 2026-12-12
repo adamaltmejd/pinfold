@@ -15,7 +15,9 @@ use nix::fcntl::Flock;
 use crate::core::{artifacts, clean, ownership, sha256_hex};
 use crate::dirs;
 
-pub use catalog::{list as list_images, remove as remove_image, resolve as resolve_image};
+pub use catalog::{
+    list as list_images, remove as remove_image, resolve as resolve_image, reuse_managed,
+};
 pub use job::build;
 
 pub(crate) const LOCAL_BASE_BYTES: u64 = 4 << 30;

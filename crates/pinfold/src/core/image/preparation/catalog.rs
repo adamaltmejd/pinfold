@@ -798,6 +798,100 @@ pub fn complete_root(id: &str, recipe: &str) -> io::Result<Option<(PathBuf, Stri
     }
 }
 
+/// Reuse a managed profile or project stage whose `:latest` already has the
+/// expected recipe hash, base id, verified OCI layout and, when `convert` is
+/// requested, a verified root for the current converter recipe.
+pub fn reuse_managed(
+    repository: &str,
+    expected_hash: &str,
+    expected_base: &str,
+    convert: bool,
+) -> io::Result<Option<crate::core::image::Built>> {
+    if !store()?.join("catalog.json").exists() {
+        return Ok(None);
+    }
+    let latest = format!("{repository}:latest");
+    let prefix = format!("{repository}:");
+    let candidate = {
+        let _lock = startup_lock("catalog")?;
+        let catalog = read_catalog()?;
+        let Some(id) = catalog.references.get(&latest).cloned() else {
+            return Ok(None);
+        };
+        let Some(image) = catalog.images.get(&id) else {
+            return Ok(None);
+        };
+        let hash = image
+            .labels
+            .get(crate::core::image::CONTAINERFILE_LABEL)
+            .map(String::as_str);
+        let base = image
+            .labels
+            .get(crate::core::clean::BASE_LABEL)
+            .map_or("", String::as_str);
+        if hash != Some(expected_hash) || base != expected_base {
+            return Ok(None);
+        }
+        if convert && image.recipe.as_deref() != Some(&super::job::converter_recipe()) {
+            return Ok(None);
+        }
+        let Some(reference) = catalog.references.iter().rev().find_map(|(tag, target)| {
+            (target == &id && tag != &latest && tag.starts_with(&prefix)).then(|| tag.clone())
+        }) else {
+            return Ok(None);
+        };
+        let guard = startup_lock(&id)?;
+        (
+            id,
+            reference,
+            Image {
+                labels: image.labels.clone(),
+                env: image.env.clone(),
+                recipe: image.recipe.clone(),
+                root_sha: image.root_sha.clone(),
+                root_bytes: image.root_bytes,
+                sources: image.sources.clone(),
+            },
+            guard,
+        )
+    };
+    let (id, reference, image, _guard) = candidate;
+    let layout = image_dir(&id)?.join("oci");
+    let cancel = AtomicBool::new(false);
+    let check = verify_stored_layout(
+        &layout,
+        &id,
+        &image.labels,
+        &image.env,
+        &cancel,
+        "image-store: existing OCI identity mismatch",
+    )
+    .and_then(|()| {
+        if convert {
+            verify_root(&id, &image, Some(&cancel)).map(|_| ())
+        } else {
+            Ok(())
+        }
+    });
+    match check {
+        Ok(()) => Ok(Some(crate::core::image::Built {
+            reference,
+            latest,
+            id,
+            labels: image.labels,
+        })),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Once the catalog rename succeeds, the build is visible. Later cancellation
 /// or directory-sync failure cannot report an unchanged failure.
 /// The result holds the directory-sync error, if any.
