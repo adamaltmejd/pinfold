@@ -169,7 +169,13 @@ impl Rules {
         }
         let server = match issued {
             Some(issued) => {
-                let mut config = ServerConfig::builder()
+                // rustls 0.23.49 deprecated ring::default_provider for lacking post-quantum;
+                // revisit if ARCHITECTURE.md switches TLS crypto away from ring.
+                #[allow(deprecated)]
+                let provider = rustls::crypto::ring::default_provider().into();
+                let mut config = ServerConfig::builder_with_provider(provider)
+                    .with_safe_default_protocol_versions()
+                    .map_err(|error| io::Error::other(format!("box TLS server: {error}")))?
                     .with_no_client_auth()
                     .with_single_cert(vec![issued.leaf], issued.key)
                     .map_err(|error| io::Error::other(format!("box TLS server: {error}")))?;

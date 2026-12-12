@@ -4,11 +4,11 @@
 
 [[host_helper]]
 name = "codex"
-version = "0.177.1"
+version = "0.177.3"
 
 [[host_helper.asset]]
 os-arch = "host-darwin-arm64"
-url = "https://github.com/openai/codex/releases/download/rust-v0.177.1/codex-app-server-aarch64-apple-darwin.tar.gz"
-sha256 = "23db01112a712c89ece7a885990c3387e944c79578dd25d77e5235d21b8faca0"
+url = "https://github.com/openai/codex/releases/download/rust-v0.177.3/codex-app-server-aarch64-apple-darwin.tar.gz"
+sha256 = "ee79984451435eefe5f77ea571dea78639f53ebc2510b71081c9effe1a8766bc"
 install = "tar.gz"
 as = "codex-app-server"

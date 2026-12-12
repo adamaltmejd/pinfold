@@ -314,8 +314,14 @@ pub(super) fn dial_tls(
     let config = Arc::clone(CONFIG.get_or_init(|| {
         let mut roots = RootCertStore::empty();
         roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        // rustls 0.23.49 deprecated ring::default_provider for lacking post-quantum;
+        // revisit if ARCHITECTURE.md switches TLS crypto away from ring.
+        #[allow(deprecated)]
+        let provider = rustls::crypto::ring::default_provider().into();
         Arc::new(
-            ClientConfig::builder()
+            ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("ring supports default TLS versions")
                 .with_root_certificates(roots)
                 .with_no_client_auth(),
         )
