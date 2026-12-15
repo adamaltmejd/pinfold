@@ -12,8 +12,7 @@ proxy. A running box returns freed memory to the host (Memory).
 owned by one foreground `box up` process or one detached project owner.
 _Avoid_: sandbox, container, run
 
-**Session**: one project command's client connection. A temporary crossing
-connection also retains the project box.
+**Session**: one project command's client connection.
 
 **Box spec**: the JSON a caller gives `box up`.
 
@@ -42,8 +41,7 @@ boxes that attach it; the host never mounts it.
 _Avoid_: volume, workspace
 
 **Project disk**: a project's writable disk, at `/work`. Its folder
-`/work/<name>`, `<name>` the project name, is the guest project root, the only folder that
-crosses (Git).
+`/work/<name>`, `<name>` the project name, is the guest project root.
 _Avoid_: workspace
 
 **Seed**: a profile file copied into a project home only when missing.
@@ -57,7 +55,7 @@ Deleting it there reseeds it at the next start.
 | pi | project commands, per-project state, disks and config, herdr | the `pinfold` CLI |
 | profiles | box defaults, optional image and agent recipes, home seeds, read-only shared files, an optional home script | applied as data |
 
-Core knows nothing of pi. It owns branch crossing (Disks).
+Core knows nothing of pi.
 Core reads nothing from a profile's `pinfold.toml`; the pi layer reads
 it when it builds a Plan. Profiles hold no code except pi packages and `home.sh`.
 
@@ -75,7 +73,7 @@ deliberately grants access to selected host files.
 | Kernel boundary | A VM per box, with its own guest kernel. |
 | No privilege | Box work cannot gain privileges, and the root is read-only (Always applied). Only the guest's PID 1 stays root. |
 | VMM confinement | The VM runs in Apple's sandboxed Virtualization service, which pinfold does not configure. |
-| Host files | Direct guest filesystem access reaches only declared mounts and disks. A writable share exposes its host files, Git metadata included, to modification. Share admission rejects the sources and destinations specified under Mounts. Disk crossing and explicit export retain their separate rules. |
+| Host files | Direct guest filesystem access reaches only declared mounts and disks. A writable share exposes its host files, Git metadata included, to modification. Share admission rejects the sources and destinations specified under Mounts. Explicit `cp` and `disk export` retain their separate rules. |
 | Profiles and configuration | Directory admission excludes protected configuration and profile paths from projects, their folders and shares (Configuration, Mounts). |
 
 Not protected:
@@ -123,28 +121,6 @@ Not protected:
   boundary: another process can replace it between the check and use.
   Host creation of aliases or replacement of admitted mount sources during
   a run is outside the admission guarantee.
-- The Git remote's guarantee ends at refs under `refs/remotes/box/*` and
-  new tags under `refs/tags/*`, and Git writes them:
-  - A refspec on the command line that maps a ref to another name
-    (`git fetch box main:other`, a branch to a tag, a tag to another tag)
-    and `git pull box` write, and with prune delete, the user's own
-    branches or tags, and `git pull` checks out box content.
-  - With `--prune` or `fetch.prune`, the box deletes `box/*` branches by
-    deleting its own.
-  - A fetched box tag is the user's tag: `push.followTags` may publish it
-    to another remote. One named like a host branch makes that short name
-    ambiguous, so `git push box main` fails until it is deleted.
-  - The fetch lists host tags as they stood when the helper read them: a
-    host tag created or moved during a pruning or tag-forcing fetch may be
-    deleted or reset.
-  - A box branch named `HEAD` lands as `refs/remotes/box/HEAD`, so `box`
-    names a commit the box chose.
-  - A fetch may update some `box/*` refs and fail others, such as `x/y`
-    beside an existing `box/x`. `--atomic` moves none, but leaves the
-    checked objects in the repository.
-  - Git's own fetch behaviour applies: it writes `FETCH_HEAD`, may run
-    auto maintenance, and may fetch submodule commits the box's history
-    names from the submodules' own remotes.
 - CDN fronting beyond the SNI check on hosts that are not routed.
 - Allowlisted services that accept writes (GitHub with a token, registries).
 - A login or injecting route gives every process in the box the host
@@ -790,11 +766,7 @@ unmount. No guest process uses the network for time.
   to that command's process group, then KILL two seconds later if it remains.
   A terminal departure first closes its PTY master, hanging up the guest terminal.
   Client signals, Leave after a signal, lease EOF and control connection loss
-  are departures. A crossing's box command is a project command whose
-  client is the crossing process itself, so it ends however the crossing
-  ends: `git-remote-pinfold` treats Git closing the helper's input as
-  SIGHUP, from before it waits for the project through box startup and
-  the crossing, so a killed Git ends it. The guest helper watches connection loss independently of command
+  are departures. The guest helper watches connection loss independently of command
   I/O. Helper setup or relay failure also ends the command group and reaps its
   leader.
   The group comes from the helper's own child, never workload data.
@@ -1533,85 +1505,7 @@ missing or unfilled, unclean, and smaller target sizes are refused as
   unclean: a read-only attachment is refused as `disk-unclean` until a
   writable one, which recovers the disk, ends with `down`.
 
-### Crossing
-
-A disk's `from` copies host files in once, when pinfold creates the
-disk; the pi layer's disks name none. Otherwise data crosses only as git
-branches and tags, through a disk project's Git remote (Git), against a live box and run in it as the box user, as a project command in the project root. Neither
-direction touches a working tree.
-
-- **Push** bundles the host refs Git names and fetches them in the box,
-  branches into the box repository's `refs/remotes/host/*` and tags into
-  its `refs/tags/*`, in one transaction. The box merges or rebases them
-  itself. Host data is trusted in this direction. When an unforced tag
-  already exists in the box at another object, the box changes nothing
-  and exits with a dedicated code, which fails every ref of the push with
-  that reason; `--force` or `+` replaces the tag. When
-  the box path has no `.git`, the push first runs `git init` there, with
-  the host repository's object format, and checks nothing out; HEAD
-  names Git's default branch, unborn, and `git switch -c BRANCH
-  host/BRANCH` in the box checks a branch out. Two such pushes may both
-  run it: a second `git init` on an existing repository leaves its refs
-  and objects, and HEAD stays unborn. The push reads nothing from the box but its exit status, and prints
-  none of the box's text; Git's push plan reads the checked listing
-  (Git).
-- **Fetch** has the box bundle its repository's branches and tags, less
-  what the host's `refs/remotes/NAME/*` already hold, where NAME is the
-  remote; an annotated tag's object is bundled every time. The box first
-  lists its branches and its tags that peel to a commit, whose names are
-  printable ASCII and that are not symbolic refs: lines of at most
-  4096 bytes, each `OID refs/heads/BRANCH` or `OID refs/tags/TAG` with a
-  full object id of the host repository's width (40 hex digits for
-  SHA-1, 64 for SHA-256), then an empty line. More than 4096 listed refs,
-  or one listed twice, fail the fetch. Every listed branch name must pass
-  `git check-ref-format` under `refs/remotes/NAME/` before git sees it; a
-  new tag name that fails it as itself is left out. The bundle's heads
-  are branches and tags the listing names, each at its listed object; any
-  other head fails. Symbolic tags and other refs stay in the box; a
-  symbolic branch is listed at the commit it resolves to. A nested annotated tag is listed only where the box's
-  Git peels `%(*objecttype)` fully. A bundle past 4 GiB is refused as `limit`, and the
-  box's command is killed. On the host, pinfold runs `git bundle verify`,
-  `git index-pack --fsck-objects` of the bundle's pack, a connectivity
-  check of every object that pack carries, a partial clone's promised
-  objects excepted,
-  and `git fetch` of the bundle, all in a
-  quarantine object directory inside the repository's, where a partial
-  clone's lazy fetches land too; a filtered bundle fails. That fetch names no destination and
-  runs with `--no-prune --no-prune-tags --no-tags`, so it writes and
-  deletes no ref whatever the user's configuration. Every listed branch
-  names a commit, never another object type: a bundle head the box's
-  pack carries itself (not a base `--fix-thin` added from the host),
-  which the quarantined fetch checked connected, or one
-  `refs/remotes/NAME/*` already reaches. A listed tag names such a
-  commit, or an annotated tag object that is a bundle head the box's pack
-  carries and that peels on the host, read through the quarantine, to
-  such a commit. An object the host holds otherwise is never the box's to
-  name. A bundle head that fails fails the fetch; a tag outside the
-  bundle that fails is left out. A fetch never changes or deletes a host tag;
-  a host tag that is itself a symbolic ref to a `refs/remotes/NAME/*` ref
-  follows that ref, and a host tag listed back under a branch's name makes the
-  short name in `git fetch box NAME` select the tag. A host tag whose name is not UTF-8 could not be
-  listed back as itself, so the fetch refuses as `spec`. A box tag whose
-  name matches a host tag's ignoring ASCII case is left out, as loose refs
-  are files on a file system that may fold case, and so is a non-ASCII
-  one. While any host tag's name is non-ASCII, no box tag is listed, as
-  Unicode normalization could match an ASCII name to it. Every host tag
-  is listed back at its own id, so
-  neither `--force`, a `+refs/tags/*` refspec nor pruning
-  (`fetch.pruneTags`, `--prune-tags`, `--prune --tags`) finds a host tag
-  to move or delete. A left-out tag's objects may still enter the object
-  store, unreferenced, with the rest of the bundle. Each new annotated tag is listed with its peeled commit, so
-  Git follows tags as from any remote. A bundle carries
-  no hook or config, and nothing is checked out. Only refs that pass
-  every check reach Git, and the quarantine's packs move into the
-  repository only when Git asks for their objects, one fetch at a time per
-  object store, and a partial move is undone. A rejected bundle leaves the repository's objects and refs as
-  they were. pinfold removes the quarantine and its bundle file as the
-  helper exits, and sweeps those a dead helper left. Fetch has no deadline or
-  memory bound: a box can stall it, or load the host, with a bundle slow
-  to write or costly to index, until the caller kills it; a kill before
-  Git writes changes no ref. The repository's own hooks and config are
-  the user's and apply as to any fetch.
+### Disk CLI
 
 `disk` prints human-readable output by default. `list` shows each disk's
 allocated storage, capacity, clean state, attachments and recorded full
@@ -1674,7 +1568,7 @@ catchable failure; a hard kill may leave private staging, never a partial
 DEST. After successful transfer and teardown, publication must not replace
 any existing DEST. An existing DEST, a symlink included, is refused with
 exit 1 and `destination-exists` on stderr. The destination root is 700.
-Export does not repair an unclean disk or change Pi's branch crossing.
+Export does not repair an unclean disk.
 
 Success exits 0. With `--json` the line is:
 `{"event":"exported","disk":NAME,"destination":DEST}`.
@@ -1733,9 +1627,7 @@ Automatic, never prompting:
   admission refusal runs no pass. Project commands defer it until their
   session lease has ended.
   `start` runs it after keep is committed, without a client lease.
-  The Git remote helper defers it until the configuration's loading and
-  protected-path check. A refusal before then runs no pass. Signal handlers are
-  installed before this deferred maintenance.
+  Signal handlers are installed before this deferred maintenance.
 
 A run is inactive when its generation owns no lifetime lock. An inactive
 run's directory goes when its newest file is older than 14 days; then,
@@ -1844,21 +1736,19 @@ ownership until it exits.
   full or the file's path is not UTF-8. The hash is recorded only once every
   script succeeded and the box stopped cleanly (Disks). pinfold does not
   know what the scripts do; they must be safe to rerun.
-- **Project mount:** other repositories in `/work` are the box's own clones: no
-  crossing guards them, and they reach their remotes through egress like any
-  box process. Export, `disk rm` and `clean --idle` take every folder in
-  `/work`. Git metadata directories and operational discovery errors never
-  become non-Git projects. Independent nested repositories retain their own
-  project discovery. The project's folders (Configuration)
-  appear at their guest paths.
+- **Project disk:** a new project disk starts empty; code enters it by cloning
+  or initializing in the box, or via `pinfold cp`. Export, `disk rm` and
+  `clean --idle` take every folder in `/work`. Git metadata directories and
+  operational discovery errors never become non-Git projects. Independent nested
+  repositories retain their own project discovery. The project's folders
+  (Configuration) appear at their guest paths.
 - **Git verification:** launches verify a discovered Git repository on the host
   before creating state; linked worktrees are refused as `worktree`.
 - **Lifetime:** one detached owner serves a canonical project host-wide,
   independently of HOME and XDG roots. A session ends when its command returns
   or its client disconnects. A departed session's command group is asked to
-  stop (Process supervision), even while a keep request or crossing lease
-  retains the box.
-  With no session, crossing lease or keep request, the owner closes admission
+  stop (Process supervision), even while a keep request retains the box.
+  With no session or keep request, the owner closes admission
   and tears down the box. Bootstrap death or a final departure racing a
   join, keep or stop never admits two writable generations.
 - **Startup:** after bootstrap validation, claim a fresh box name and publish
@@ -1956,95 +1846,10 @@ ownership until it exits.
 - **After a run:** when the box ends for a reason other than
   `sessions-ended` or `signal` (an `audit-log` stop, the box's init exiting),
   `pinfold -- CMD` prints that reason and `pinfold box inspect <run_id>` on
-  stderr after teardown. An interrupted crossing reports the same reason
-  and generation, and the helper fails. Stop accepted during startup reports
+  stderr after teardown. Stop accepted during startup reports
   `stopped`. CMD owns stdout; diagnostics use stderr. Owner discovery requires no
   project disk; liveness that cannot be probed preserves ownership and prevents
   replacement.
-
-### Git
-
-The project disk holds the box's own repository at the guest project root,
-once the box creates or clones one there or a push creates it (Crossing). Only the host's branches and tags enter
-it from the host: no host `.git` content, config, hook, stash, reflog,
-or untracked or ignored file, and a submodule only as its gitlink.
-The agent commits there,
-under the box's hooks and config, none of which reach the host.
-
-**The Git remote.** The user adds the host repository's remote `box`
-with `git remote add box pinfold::ROOT`, ROOT being the canonical project
-root; pinfold never writes host Git configuration. Git runs it
-through `git-remote-pinfold`, a link to the pinfold executable on PATH;
-invoked by that name, pinfold is the helper. `pinfold update` after an
-install, and first-run setup, create that link beside
-the resolved executable, relative, only where no file or link exists;
-setup prints the `ln -s` command, or names the taken path, when none is
-then on PATH, and `doctor` reports a disk project's missing or foreign
-one. `git fetch box` is
-Crossing's fetch: branches into `refs/remotes/box/*`, and the box's new
-tags into `refs/tags/*` by Git's tag rules (followed tags, or every
-listed one with `--tags`). `git push box
-BRANCH` is Crossing's push into the box's `refs/remotes/host/*`, and a
-pushed tag lands as the box's tag. The user merges;
-signing and host hooks are the user's. Uncommitted host edits do not
-cross. The helper:
-
-- offers `fetch` (with `list`) and `push`, never `connect`, `import` or
-  `option`, so Git refuses `push --atomic` and `push --dry-run`;
-- refuses a remote not named `box`, a URL given on the command line
-  included, as Git passes it as the name; a URL whose ROOT is not the project Git
-  runs in; a `GIT_DIR` other than ROOT's `.git`, so a linked worktree
-  too; any of `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY`,
-  `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_CONFIG`, `GIT_NAMESPACE`,
-  `GIT_REPLACE_REF_BASE`, `GIT_SHALLOW_FILE` or `GIT_GRAFT_FILE` set; a
-  remote without `remote.NAME.url` in the configuration, as a legacy
-  `.git/remotes` or `.git/branches` file names one; a configuration Git
-  cannot read; a symbolic ref under `refs/remotes/NAME/`; and a
-  configured `remote.NAME.fetch`, from a file or `git -c`, whose
-  destination lies outside `refs/remotes/NAME/`;
-- does the whole box exchange and every check at Git's `list`, answers
-  with the repository's object format, the checked branches and the tags
-  Fetch lists (Crossing), and moves the quarantine's packs in at
-  Git's `fetch`; it serves one listing per process;
-- pushes each `refs/heads/SRC:refs/heads/BRANCH` Git sends to the box's
-  `refs/remotes/host/BRANCH`, and each `refs/tags/SRC:refs/tags/TAG` to
-  the box's `refs/tags/TAG`, rejecting other pairings, sources (a stash,
-  a commit expression) and destinations, and deletions; a box failure,
-  an existing box tag at another object included, rejects every ref of
-  that push. It reports each pushed branch as the box's
-  `refs/remotes/host/BRANCH`, which host Git 2.29 or later reads, so Git
-  leaves `refs/remotes/box/BRANCH` where the last fetch put it;
-- at `list for-push`, reads the box's `refs/remotes/host/*` and
-  `refs/tags/*` through Fetch's listing checks (Crossing); a byte
-  after the empty line fails it, and nothing of it is written to disk.
-  pinfold then keeps only entries whose id is the id of a host
-  `refs/heads/*` or `refs/tags/*` ref (a tag ref's own id), from one
-  `git for-each-ref`; it looks up no box-supplied id, and every id Git
-  sees is one a host ref points at. It answers Git with the tags only,
-  and always forces branches into `refs/remotes/host/*`, bundling and
-  pushing only a branch whose box `host/NAME` is not at the host's tip;
-  it runs no push in the box when none is. A lying box can only make a
-  push skip or attempt a ref, and the listing never feeds a fetch. Any
-  listing failure but a signal lists nothing and the push goes ahead;
-- speaks Git's protocol on its own descriptors: its standard input is
-  `/dev/null` and its standard output is stderr.
-
-A refusal or failure prints `pinfold remote: DETAIL` on stderr, and the
-helper exits nonzero; Git reports
-it with its own exit code. A crossing refusal names `spec` or `limit`.
-Both directions use a running disk owner’s box with a temporary crossing
-lease, or load configuration and start a transient box on its project
-disk without egress when no owner runs. With no project disk, or one
-whose box never came ready (Disks), they fail and start no box. Crossing's box Git
-stops repository discovery at the guest project root, so a repository
-higher in `/work` is never used. Fetch
-from a box path without a repository refuses as `spec`.
-
-**First start.** A new project disk starts empty, Git project or not.
-A start runs no host Git beyond admission's verification and pushes
-nothing. Code enters the disk only by an
-explicit step: a clone or `git init` in the box, or `git push box
-BRANCH`.
 
 ## Configuration
 
@@ -2069,8 +1874,8 @@ arguments; `start` starts the box.
 Refusal or EOF before confirmation exits 125 without creating the file.
 If another caller creates the file while the prompt is open, this launch
 refuses and leaves that file in place. Without interactive I/O, `-- CMD`
-and `start` refuse as `no-config` and leave stdin untouched. `build`, `config` and
-the Git remote always refuse as `no-config`. The diagnostic names the interactive
+and `start` refuse as `no-config` and leave stdin untouched. `build` and `config`
+always refuse as `no-config`. The diagnostic names the interactive
 `pinfold -- pi` and `pinfold -- sh` setup commands.
 `doctor` reports it as a finding. An unreadable file
 or a dangling symlink fails. `pinfold config edit` checks a project as
@@ -2101,8 +1906,7 @@ A destination at, inside or containing
 `/work`, `/home/pinfold` or another folder's refuses
 as `spec` at a start. Other mount shapes refuse as `spec`. A change applies at the next
 box start; a different folder list refuses a joining client as
-`config-changed` (`mounts`). `build`, its home step included, and the
-Git remote attach no folders; a malformed `mounts` list still refuses as `spec`.
+`config-changed` (`mounts`). `build`, its home step included, attaches no folders; a malformed `mounts` list still refuses as `spec`.
 
 A project is refused as `host-path-in-project` when any of the protected
 paths listed below resolves inside it, or when a folder of it
@@ -2196,7 +2000,7 @@ runtime is unavailable.
 configured box variable to its literal or its `{"from": VAR}`, VAR the
 variable or the reference and never a value, a `PINFOLD_ENV_<NAME>`
 as `{"from": "PINFOLD_ENV_<NAME>"}`; the box's default `PINFOLD_PROJECT` is not listed. Its `project` reports its id, home path
-and `mount`, containing `kind`, canonical `host` and `guest`, the guest project root (Project mount).
+and `mount`, containing `kind`, canonical `host` and `guest`, the guest project root (Project disk).
 `project.folders` lists each folder as `{host, guest, kind}`,
 `host` as configured with `~/` expanded, `kind` `readonly` or `share`.
 `project.disks.home` names the persistent home disk and `project.disks.project`
@@ -2230,7 +2034,6 @@ pinfold config [ROOT] [--json]   selected project settings and image
 pinfold config edit              create this project's configuration file if missing, and open it in $VISUAL or $EDITOR
 pinfold events [--limit N] [--after CURSOR] [--follow] [--json]   egress events for this project's running or latest box run
 pinfold stat [--json]            memory, PIDs and OOM kills for this project's running box
-git fetch box / git push box     a disk project's branches and tags, through git-remote-pinfold (Git)
 pinfold box …                    boxes from a box spec (Process interface)
 pinfold image build|rm NAME … [--json]   a caller's image, built from its own context, or retired (Process interface)
 ```
@@ -2301,14 +2104,13 @@ cut rows.
 | 2 | **Only allowlisted hosts get through.** The proxy lets out only allowlisted names, never an IP literal or a name resolving to a refused address (Egress proxy). A route reaches exactly its one host service, and its log line names the method, the path without its query and the upstream status. The proxy answers `Expect: 100-continue` itself and refuses any other expectation. It forwards HTTP/1.1 `Transfer-Encoding: chunked` request bodies cleanly and refuses ambiguous framing. A refusal's response names the reason its log line records. An `egress.allow` entry ending in `.` is refused `spec`, as is a suffix entry with an `xn--` label. | A spec allowing `.com.`, and one allowing `.foo.XN--p1ai`, is each refused `spec`, naming the entry; control: the same spec without it comes ready. `localhost` and the host's own address are put on the allowlist and requested; each gets a 403, logged `loopback` and `ip literal`. A CONNECT to an allowlisted name whose ClientHello SNI names another host is accepted, then refused and logged `sni mismatch`. `example.com` gets a 403 logged `not allowlisted`, over CONNECT and over plain HTTP whose Host header names `api.github.com`. For each of these 403s, the `Proxy-Status` `details` curl shows in the box equals the logged reason. Control: in the same box, `api.github.com` answers, over plain HTTP too with a Host header naming `example.com`, and a route reaches the host fixture with the Host header rewritten; its log line names the method, the path without its query and the upstream status. A POST to the route with `Expect: 100-continue`, from a curl that waits longer for `100 Continue` than its own bound, reaches a second host fixture that answers 200 only to the body the box sent, and that fixture receives no `Expect`; one with another expectation in an `Expect` field between two `100-continue` ones gets 417 logged `expectation unsupported`, whose `Proxy-Status` `details` equals that reason, and reaches no fixture. A chunked POST to that second fixture answers 200 with the body delivered, while a request carrying both `Transfer-Encoding: chunked` and `Content-Length` gets 400 logged `ambiguous framing` and reaches no fixture. |
 | 5 | **Nothing can gain privileges.** Box work runs as the host uid with no capabilities and cannot regain privileges, in a VM with its own kernel. | In a box on the built-in `base` image, a grandchild of an exec'd command (fork then exec) has the host uid, every capability set empty and `NoNewPrivs` 1, and its `unshare -U` fails with `ENOSPC`. The box's root is not writable, and its `/tmp` is. PID 1 keeps only `CAP_SYS_ADMIN` and `CAP_SYS_TIME` and has `NoNewPrivs` 1 in `/proc/1/status`, read through `box exec`, and the exec service is the host uid with every capability set empty. Control: a plain child runs in the same box, and the grandchild's `unshare(0)` succeeds. Two boxes report different `/proc/sys/kernel/random/boot_id` values, so each box boots its own kernel. |
 | 8 | **Losing the owner fails closed.** If the owner dies, the box loses its way out. Its claim stays unclean, refusing its name, until a prune retires it once the VM is gone. | A request through the box's route reaches a host fixture that holds it open. SIGKILL of `box up` closes that connection; another state root sees the owner dead and the box `unclean`, a restart of the name is refused `name-in-use`, `box prune` retires the claim, and the name is reusable. SIGKILL of a detached project owner while a session runs makes the client exit 125. Control: before the kill, another state root lists the owner alive. |
-| 10 | **Disk-project branches and tags cross only through the Git remote.** A fetch writes box branches only under `refs/remotes/box/*` and adds only new tags; it never moves or deletes the host's own branches or tags, except as the threat model lists. A push lands only in the box's `refs/remotes/host/*` and its tags. Crossing carries no hook or configuration. | (a) A box that writes its own listing names a branch at a host-only commit. `git fetch box` fails naming that branch, no ref under `refs/remotes/box/` changes, and `.git/objects` is unchanged. So does a bundle whose pack also carries an unreachable tag of a tag of a missing commit, failing naming that commit; and, with the host a partial clone of a local promisor, a listing that names the branch at a commit only the promisor holds and a bundle naming it as a prerequisite. (b) Separately, a valid listing carries a tag named like a host tag at another object. After `git fetch --force --tags --prune --prune-tags box`, every host tag and branch is where it was. The box then commits hooks under every client-side name, `core.hooksPath`, `.husky/` and `.githooks/`; the host fetches, merges and checks out twice, and nothing planted runs. With `push.followTags`, `git push box main` lands main only in the box's `refs/remotes/host/main` and its annotated tags as box tags, and changes no box working-tree file; after it and after a repeat, the host's `refs/remotes/box/main` is the box's own main. A fresh start leaves the guest project root `/work/<name>` empty and the host's `.git/config` byte-identical; the first push creates the box repository. Control: a host hook runs, and a legitimate branch and new tag land under `refs/remotes/box/*` and `refs/tags/*`. |
 | 11 | **Disks persist and attach exclusively.** A disk outlives its box. One box at a time writes it, and a disk left unclean is not read until a writable run recovers it. Free extents of at least 1 MiB inside a disk are returned to the host by the next stop. Offline `disk resize` grows only an unattached, clean disk and never shrinks it. | Two writable `up`s race for one new disk: exactly one runs, and the other is refused `disk-in-use`. After the writer's owner is SIGKILLed, a read-only attachment is refused `disk-in-use` while the dead box's claim stands; once `box prune` retires it, the same attachment is refused `disk-unclean` until a writable run ends. `disk rm` and `disk resize` are refused `disk-in-use` while the dead box's claim stands, and `disk resize` is refused `disk-unclean` after `box prune`; after the last box, `disk rm` removes the image file. The writable run that recovers the disk writes a 256 MiB file, deletes it and makes the disk's root mode 0700; after the stop, the image's allocated bytes on the host are at least 240 MiB below where they stood after the delete. Control: a file one box writes is read by the next box that attaches the disk and, after that trim and an offline `disk resize` from `1G` to `2G` (while shrinking back to `1G` is refused `spec`), by the read-only box with a >1.5 GiB ext4 filesystem; the image grew by at least 240 MiB when the file was written. |
 | 15 | **Cleanup removes only what pinfold made, and never a live project.** `clean` never removes a live project's state or disks, host files, the newest image of a project whose state remains, or an image a box uses; `clean --idle` without `--all-projects` removes only the current folder's project; and `clean --dry-run` removes nothing. | A kept project with a live box and no clients, its image a retired profile's, beside an idle project with a project image and its agent image, a second retired profile's image and an artifact version no pin names. `clean --dry-run` from a state root whose daily pass is due keeps that version. `clean --idle 0s` from the live project's folder keeps the idle project's state, disks and image (its runnable agent image), and the live box's image; `box up` finds both runnable images. Then `clean --idle 0s --all-projects` keeps the live project's: its state directory is unchanged, its disks remain, and a write still reads back through its box. The idle project's checkout tree and configuration file are unchanged. Control: that clean removes the second retired profile's image (`box up` refuses `image-missing`); `clean --idle 0s` from the idle project's own folder removes its state, disks and images and the unpinned version. |
 | 26 | **Credentials stay on the host.** pinfold adds a route's credential at the proxy, on every request to a routed host, followed URLs included, and never puts it in the box; an upstream that returns it can still hand it back (threat model). Optional `methods` and `paths` restrict a route on segment boundaries, strip method-override headers, and refuse raw or single-encoded traversal. A `from` variable's, 1Password reference's or `PINFOLD_ENV_` value reaches the box's environment, never host argv, the runtime's records or a file pinfold writes. | One box with a scoped injecting route (`methods = ["GET"]`, `paths = ["/v1"]`), a scoped Claude login route (`methods = ["POST"]`, `paths = ["/v1"]`) and GitHub and Pi (`openrouter`, `google`) login routes at host fixtures, plus a `from` variable, a 1Password reference (a stand-in `op`) and a `PINFOLD_ENV_` value. A launch whose reference the stand-in refuses exits 125 with none of `op`'s output. Out-of-scope requests to the injecting route (wrong method, `/v10/ok` segment-boundary mismatch, `/v1/../secret`, `/v1/..;/secret`, `/v1/%2e%2e/secret`, `/v1/%2fsecret`) and over TLS to the Claude login route (wrong method, `/v2/messages`) each get 403 logged `route scope` with no upstream request, and `X-HTTP-Method-Override` is stripped on the method-scoped route. The guest sends its own credential fields, in other letter cases and under a `Connection` nomination, through each route, including the generated rewrite of a `git@github.com:` remote and a followed `upload_url`: each fixture receives only the host's credential, and a credential query (`Access_token`) gets 403 `login credential query` with no upstream request. No route credential, plain, hex or as the GitHub Basic value, is in the box's environment, any file it can read, its home disk or the egress log. On the host no secret, plain, hex or as that Basic value, is in any file under the state, config or cache roots or in any process argv; the one exemption is the `from`, reference and `PINFOLD_ENV_` values on the home disk and the box's `/tmp` scratch image, which box work writes. A configuration literal is in its own file and no other. Control: the same requests without the credential query (including `?alt=sse` on Google) and `GET /v1`, `GET /v1/ok`, and `GET /v1/ok?x=/../` on the injecting route succeed; the `from`, reference and `PINFOLD_ENV_` values arrive in the box's environment; the box search and the host sweep each find the box's canary on the home disk, and `ps` one in the session's argv; the session differing only in the refused reference starts; Claude and Pi (`openrouter`, `google`) each complete a fixture exchange through their generated configuration. |
 | 38 | **Every egress decision is recorded, or the box stops.** Each run has its own egress log and launch record. The launch record is the policy applied at start. | The live egress log is padded to one byte below its 128 MiB cap. The next route request stops the owner with `audit-log` and exit 1, and the log's length is unchanged. Control: in a second run of the same name under another allowlist and memory, an allowed and a refused request each appear once in that run's log, and the first run's log and launch record are unchanged. Each run's launch record names the allowlist, routes, cpus and memory it applied, and env names without values. |
 | 44 | **Image work stays in its own VM.** A build's RUN steps have no network but the build's proxy, which refuses the Egress proxy's refused addresses. | In one build, a RUN step's direct connection to a public address, bypassing the proxy, fails; through the proxy `localhost` gets a 403 whose `Proxy-Status` `details`, seen by the RUN step, is `loopback`. Control: in the same RUN step, `example.com` answers through the proxy, and the host reaches the address the direct connection tried. |
 | 45 | **Disk export and `cp` write safely without following box-planted links.** Export copies a stopped disk's files into a new directory, never over an existing one, and `cp` copies from a running box without overwriting existing destinations unless `--force` is given or following a symlink at the destination. | A stopped disk holding a symlink to a host path and an executable file is exported. The link is copied as a link and its target is untouched; the file stays executable. Export to an existing destination, a dangling symlink, is refused `destination-exists` and leaves the link unchanged. Control: export into a new destination succeeds. Against a running box holding a file, `box cp` to a host symlink pointing at an outside host directory is refused `destination-exists` and writes nothing into that directory; `box cp --force` to that symlink replaces the symlink itself with the file and leaves the target directory untouched. Control: `box cp` into a real host directory writes the file inside it. |
-| 47 | **A project's sessions share one box.** All of a project's sessions use one box under its startup configuration. One session ending does not end another, and a client with different configuration is refused. Only the launch that starts the box runs `op`. | Two simultaneous first launches, each with a stand-in `op` first on PATH that gives the reference's value, share one owner and generation, and that stand-in is asked once; the box has its value. Killing one client ends its command group while the other keeps working, and SIGKILL of a fetch's Git alone ends the box command it hung, even one that ignores TERM. A client whose `from` variable holds another value is refused `config-changed` naming `env.values`, and one whose 1Password reference differs naming `env.names`. Every later client of the project (the same-value join, the three refused ones, and the exit-code runs) has instead a stand-in `op` that refuses every read first on PATH, and none asks it. After the configuration file's allowlist changes mid-run, a new client is refused `config-changed` naming `allow`, and for the running session the started allowlist still decides. Commands get literal argv, empty arguments and `--help` included; exits 0, 23, 126 and 127 pass through. Control: the same `from` value joins and has the reference's value. |
+| 47 | **A project's sessions share one box.** All of a project's sessions use one box under its startup configuration. One session ending does not end another, and a client with different configuration is refused. Only the launch that starts the box runs `op`. | Two simultaneous first launches, each with a stand-in `op` first on PATH that gives the reference's value, share one owner and generation, and that stand-in is asked once; the box has its value. Killing one client ends its command group while the other keeps working. A client whose `from` variable holds another value is refused `config-changed` naming `env.values`, and one whose 1Password reference differs naming `env.names`. Every later client of the project (the same-value join, the three refused ones, and the exit-code runs) has instead a stand-in `op` that refuses every read first on PATH, and none asks it. After the configuration file's allowlist changes mid-run, a new client is refused `config-changed` naming `allow`, and for the running session the started allowlist still decides. Commands get literal argv, empty arguments and `--help` included; exits 0, 23, 126 and 127 pass through. Control: the same `from` value joins and has the reference's value. |
 | 48 | **A share reaches only its folder by path, a read-only folder is read-only, and a project holding a protected path is refused.** Through a share the box reaches no host path outside its declared directory; a hard link inside the share to an outside file is not covered (threat model). A project's read-only folder is readable in the box and not writable through it. No mount or disk lies below a mount's destination. A project holding a protected path, or with a read-only folder overlapping one, is refused. | With the project's configuration directory symlinked into the checkout, `-- CMD` and `config edit` are refused `host-path-in-project` and create no state. Separately, with only the selected profile's directory symlinked in, and with only the supplied init's own directory under `artifacts/init` symlinked into a project with no configuration, the same two commands are refused the same way. A project whose read-only folder is a real directory inside the state root is refused `host-path-in-project` by `-- CMD` at the box start, with the state tree unchanged; with that folder replaced by a host fixture folder at a fresh guest path, the box reads the fixture's unique file there, a write of bytes to it fails `EROFS` and the host file is unchanged. In a running box with a share mount, the box follows an outward symlink and cannot read an unmounted host fixture; a share folder containing the project root is refused `spec`, with the sibling share as its control. A `box up` whose read-only mount's destination lies below another read-only mount's is refused `spec`. Control: with each symlink removed the same project runs, and the same `box up` with the two mounts side by side starts. |
 
 ## Code

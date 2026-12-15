@@ -67,20 +67,12 @@ pub(crate) fn printed(result: io::Result<()>) {
 pub fn print_intro() {
     let mut unconfigured = false;
     match project_intro(&mut unconfigured) {
-        Ok(Some(git_disk)) => {
-            println!("\nRun a command    pinfold -- CMD\nKeep it running  pinfold start");
-            if let Some(root) = git_disk {
-                if !crate::pi::remote::has_box_remote(&root) {
-                    println!(
-                        "Add Git remote   git remote add box {}",
-                        crate::pi::remote::pinfold_url(&root)
-                    );
-                }
-                println!("Send a branch    git push box BRANCH\nBring work back  git fetch box");
-            }
-            println!("Change settings  pinfold config edit\nAll commands     pinfold --help");
+        Ok(true) => {
+            println!(
+                "\nRun a command    pinfold -- CMD\nCopy files       pinfold cp :PATH .\nKeep it running  pinfold start\nChange settings  pinfold config edit\nAll commands     pinfold --help"
+            );
         }
-        Ok(None) => println!(
+        Ok(false) => println!(
             "\nSet up and run     pinfold -- CMD     (e.g. pinfold -- claude)\nChange settings    pinfold config edit   (creates the settings file)\nAll commands       pinfold --help"
         ),
         Err(error) => {
@@ -97,10 +89,9 @@ pub fn print_intro() {
     }
 }
 
-/// `None` without a configuration; otherwise the root of a Git disk
-/// project, whose branches cross through the remote `box`.
+/// Whether the project has a configuration file.
 /// `unconfigured` is set once known, so a later failure's footer has it.
-fn project_intro(unconfigured: &mut bool) -> io::Result<Option<Option<PathBuf>>> {
+fn project_intro(unconfigured: &mut bool) -> io::Result<bool> {
     use crate::pi::session::{ProjectStatus, project_status};
 
     let context = crate::pi::context::Context::discover(&std::env::current_dir()?)?;
@@ -162,8 +153,7 @@ fn project_intro(unconfigured: &mut bool) -> io::Result<Option<Option<PathBuf>>>
             terminal_text(&config.path.to_string_lossy())
         );
     }
-    let git_disk = context.repository;
-    Ok(configured.then(|| git_disk.then(|| root.clone())))
+    Ok(configured)
 }
 
 /// The project disk as the intro, a running box and `pinfold config` state it.
@@ -190,9 +180,6 @@ Project
   stop            Shut down the project box, or another project's by NAME
   events          Show or follow egress events for this project's box
   stat            Show memory, PIDs and OOM kills for this project's running box
-
-Isolated disk: the box has its own files, separate from your folder; work crosses through Git
-  git push|fetch  Move branches and tags with remote box; first: git remote add box pinfold::ROOT
 
 Maintenance
   doctor          Check the runtime, project setup and disk use

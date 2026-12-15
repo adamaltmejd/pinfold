@@ -20,7 +20,6 @@ configuration included. See [Mounts](docs/ARCHITECTURE.md#mounts),
 ## Requirements
 
 - macOS 26+, Apple silicon; the state root must be on APFS.
-- The Git remote helper expects host Git 2.29 or later.
 
 ## Install
 
@@ -30,12 +29,7 @@ Download the macOS (Apple silicon) binary and `SHA256SUMS` from the release page
 shasum -a 256 -c --ignore-missing SHA256SUMS
 mkdir -p ~/.local/bin
 install -m 0755 pinfold-*-aarch64-apple-darwin ~/.local/bin/pinfold
-ln -sf pinfold ~/.local/bin/git-remote-pinfold
 ```
-
-`git-remote-pinfold` is the Git remote helper (below); Git finds it
-on PATH. `pinfold update` and first-run setup also create
-it when missing.
 
 Upgrade with `pinfold update` (close active boxes first;
 `PINFOLD_NO_UPDATE_CHECK=1` disables daily update and bundled-profile notices;
@@ -55,7 +49,6 @@ rustup target add aarch64-unknown-linux-musl
 cargo build --release
 scripts/sign.sh target/release/pinfold
 install -m 0755 target/release/pinfold ~/.local/bin/pinfold
-ln -sf pinfold ~/.local/bin/git-remote-pinfold
 ```
 
 ## First run
@@ -138,22 +131,15 @@ shows installed versions.
 
 The project disk mounts at `/work` (`/work/<name>`, `$PINFOLD_PROJECT`); moving
 or renaming a project creates new disks
-([Project mount](docs/ARCHITECTURE.md#pi-layer)). Transfer files or directories
-live with `pinfold cp` (`pinfold cp :path .`, `pinfold cp local :path`, or
-`pinfold cp NAME:path .` from anywhere on the host), or cross committed Git
-branches after the first start has created the disk:
+([pi layer](docs/ARCHITECTURE.md#pi-layer)). Transfer files or directories
+live with `pinfold cp`:
 
 ```sh
-git remote add box pinfold::"$(pwd -P)"   # once, at the project root
-git push box main                         # a host branch into the box as host/main
-git fetch box                             # guest branches as box/*, to merge, and new tags
+pinfold cp :path/in/box .                   # copy a file or directory out
+pinfold cp :path/in/box - | git apply --stat # stream a single file to stdout
+pinfold cp ./local-file :path/in/box        # copy a file or directory in
+pinfold cp NAME:path/in/box .               # copy from a named running project box anywhere on the host
 ```
-
-After the first push into a new disk, run `git switch -c main host/main` in the
-box ([Git](docs/ARCHITECTURE.md#git)).
-
-Do not use `git pull box`, a refspec such as `git fetch box main:other` or
-`--prune`: they let the box's branches reach or delete your refs.
 
 Save a stopped disk with `pinfold disk export NAME DEST [--image IMAGE]` (build
 the default image with `pinfold build --profile base`; exported files are
@@ -193,10 +179,10 @@ A coding agent on the host can delegate to pi in a box:
 ```sh
 pinfold -- pi -p "TASK" </dev/null              # answer on stdout, pi's exit code
 pinfold -- pi -p --continue "FOLLOW-UP" </dev/null
-git fetch box                                 # disk-project branches as box/*
+pinfold cp :path/to/output .                    # copy deliverables back to the host
 ```
 
-Treat the box's output and branches as untrusted. The
+Treat the box's output and files as untrusted. The
 [pinfold-delegate](skills/pinfold-delegate/SKILL.md) skill teaches an
 agent this; copy its directory into the agent's skills directory.
 
@@ -219,9 +205,8 @@ nothing. Read the threat model's Rex entry before use.
 
 All commands reuse the project home and project disk. To start fresh:
 
-1. Finish every command. Copy out any files you want to keep with `pinfold cp`,
-   or commit guest work and run `git fetch box`, inspect the commits, then merge
-   or give them a host branch to retain them. Stop a kept box with `pinfold stop`.
+1. Finish every command. Copy out any files you want to keep with `pinfold cp`
+   (or push commits to your remote from inside the box). Stop a kept box with `pinfold stop`.
    Use `disk export` for other files in `/work` once stopped.
 2. Run `pinfold config --json`. Read the exact names from `project.disks.home`
    and `project.disks.project`.

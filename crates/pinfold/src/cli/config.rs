@@ -1,6 +1,5 @@
 //! `pinfold config` and `pinfold doctor` handlers.
 
-use std::fs;
 use std::io;
 use std::path::Path;
 
@@ -91,23 +90,6 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
                 configuration = Some(config_report(root, config, &reference, &resolved)?);
             }
             image = Some(reference);
-            if let Ok(exe) = crate::update::installed() {
-                let finding = match crate::update::helper_on_path() {
-                    None => Some(format!(
-                        "Git remote: no git-remote-pinfold on PATH; {}",
-                        crate::update::link_remedy(&exe)
-                    )),
-                    Some(helper) if fs::canonicalize(&helper).ok().as_ref() != Some(&exe) => {
-                        Some(format!(
-                            "Git remote: {} is not this pinfold ({})",
-                            helper.to_string_lossy(),
-                            exe.to_string_lossy()
-                        ))
-                    }
-                    Some(_) => None,
-                };
-                findings.extend(finding);
-            }
         }
         Err(error) => findings.push(error.to_string()),
     }

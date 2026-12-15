@@ -441,13 +441,6 @@ fn client(args: Option<&[String]>) -> io::Result<i32> {
                 return Err(io::Error::other("project configuration appeared during setup; run the command again"));
             }
             set_up = true;
-            if let Ok(exe) = crate::update::installed() {
-                let _ = crate::update::link_helper(&exe);
-                if crate::update::helper_on_path().is_none() {
-                    let line = format!("Git needs git-remote-pinfold on PATH for this project: {}", crate::update::link_remedy(&exe));
-                    forward_diagnostics(&line, &mut signals).await?;
-                }
-            }
             admitted = admit(&root, &Ok(current), intent, &mut signals, &executable).await;
         }
         // `start` offers a build only right after its own setup (Configuration).
@@ -656,37 +649,6 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
     })
 }
 
-/// A disk crossing lease, or launch ownership for a transient disk box.
-pub(crate) struct CrossingLease {
-    _maintenance: File,
-    launch: Option<File>,
-    lease: Option<Lease>,
-}
-
-impl CrossingLease {
-    pub(crate) fn name(&self) -> Option<&str> {
-        self.lease.as_ref().map(|lease| lease.name.as_str())
-    }
-
-    pub(crate) async fn ended(&mut self) -> io::Result<()> {
-        match self.lease.as_mut() {
-            Some(lease) => lease.ended().await,
-            None => std::future::pending().await,
-        }
-    }
-
-    pub(crate) async fn leave(self, signals: &mut Signals) -> io::Result<()> {
-        if let Some(lease) = self.lease {
-            lease.leave(signals).await?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn release_launch(&mut self) {
-        self.launch.take();
-    }
-}
-
 /// The home step's ownership: the shared maintenance lock and launch
 /// ownership, or `None` when a project box runs.
 pub(crate) async fn home_ownership(
@@ -697,37 +659,4 @@ pub(crate) async fn home_ownership(
     let maintenance = maintenance(root, signals).await?;
     let (launch, _, discovered) = locked_discovery(root, signals, &mut false).await?;
     Ok(discovered.is_none().then_some((maintenance, launch)))
-}
-
-pub(crate) async fn borrow(root: &Path, signals: &mut Signals) -> io::Result<CrossingLease> {
-    crate::pi::config::check_roots_outside(root)?;
-    let maintenance = maintenance(root, signals).await?;
-    let mut noticed = false;
-    loop {
-        let (launch, deadline, discovered) = locked_discovery(root, signals, &mut noticed).await?;
-        let lease = if let Some(locator) = discovered {
-            let generation = locator.generation.clone().ok_or_else(unavailable)?;
-            let request = Request::Borrow {
-                root: root.into(),
-                generation,
-                roots: Roots::resolve()?,
-            };
-            let Some((stream, reply)) =
-                admission(&locator, request, signals, deadline, None).await?
-            else {
-                continue;
-            };
-            match reply {
-                Reply::Admitted { name, generation } => Some(Lease::new(stream, name, generation)),
-                other => return Err(reply_error(other)),
-            }
-        } else {
-            None
-        };
-        return Ok(CrossingLease {
-            _maintenance: maintenance,
-            launch: Some(launch),
-            lease,
-        });
-    }
 }
