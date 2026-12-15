@@ -570,7 +570,7 @@ struct Catalog {
     images: BTreeMap<String, Image>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Image {
     labels: BTreeMap<String, String>,
@@ -841,19 +841,7 @@ pub fn reuse_managed(
             return Ok(None);
         };
         let guard = startup_lock(&id)?;
-        (
-            id,
-            reference,
-            Image {
-                labels: image.labels.clone(),
-                env: image.env.clone(),
-                recipe: image.recipe.clone(),
-                root_sha: image.root_sha.clone(),
-                root_bytes: image.root_bytes,
-                sources: image.sources.clone(),
-            },
-            guard,
-        )
+        (id, reference, image.clone(), guard)
     };
     let (id, reference, image, _guard) = candidate;
     let layout = image_dir(&id)?.join("oci");
