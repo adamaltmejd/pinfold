@@ -6,9 +6,10 @@ that starts empty, and explicit extra host folders can be mounted read-only or
 writable (`share`).
 Network egress goes through an allowlisting proxy.
 
-- **Interactive:** `pinfold -- pi`, `pinfold -- claude`, `pinfold -- codex`, `pinfold -- agy` or `pinfold -- sh`.
-- **Copy files:** `pinfold cp :path .` / `pinfold cp local :path` / `pinfold cp NAME:path .`.
-- **From another agent:** `pinfold -- pi -p` (see below).
+- **Interactive:** `pinfold -p NAME -- pi`, `pinfold -p NAME -- claude`, `pinfold -p NAME -- codex`, `pinfold -p NAME -- agy` or `pinfold -p NAME -- sh` (or set `PINFOLD_PROJECT=NAME`).
+- **List projects:** `pinfold list` (or bare `pinfold`).
+- **Copy files:** `pinfold cp NAME:path .` / `pinfold cp local NAME:path` (or `:path` when `PINFOLD_PROJECT` is set).
+- **From another agent:** `pinfold -p NAME -- pi -p` (see below).
 - Spec: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
 With an opt-in `share` folder mount, the box can delete or corrupt shared files
@@ -53,24 +54,24 @@ install -m 0755 target/release/pinfold ~/.local/bin/pinfold
 
 ## First run
 
-Start Pi from your project folder.
+Start Pi in a named project (or set `PINFOLD_PROJECT=myproj`, e.g. with `direnv`).
 
 ```sh
-pinfold -- pi
+pinfold -p myproj -- pi
 ```
 
-On the first interactive `pinfold -- CMD` or `pinfold start`, choose a
+On the first interactive `pinfold -p NAME -- CMD` or `pinfold start NAME`, choose a
 profile (unless `PINFOLD_PROFILE` is set),
 then confirm. If the managed image is missing, pinfold offers to run
-`pinfold build` (needs network), then continues; an explicit `image`
-must exist locally. Rebuild with `pinfold build` on `image-outdated`.
+`pinfold build NAME` (needs network), then continues; an explicit `image`
+must exist locally. Rebuild with `pinfold build NAME` on `image-outdated`.
 
-Inspect state and commands with `pinfold`, `pinfold config`, `pinfold events`,
-`pinfold stat`, `pinfold doctor`, and `pinfold --help`.
+Inspect state and commands with `pinfold`, `pinfold list`, `pinfold config NAME`, `pinfold events NAME`,
+`pinfold stat NAME`, `pinfold doctor`, and `pinfold --help`.
 
-For scripts, prepare the project first with `pinfold config edit` and
-`pinfold build`. `config edit` opens
-`~/.config/pinfold/projects/<id>/pinfold.toml`, created with
+For scripts, prepare the project first with `pinfold config edit NAME` and
+`pinfold build NAME`. `config edit` opens
+`~/.config/pinfold/projects/NAME/pinfold.toml`, created with
 commented examples when missing. A project recipe is a
 `Containerfile` beside it.
 
@@ -129,17 +130,18 @@ while reusing unchanged lower stages (`--no-cache` rebuilds all stages;
 [Profiles](docs/ARCHITECTURE.md#profiles)). `cat /opt/pinfold/agents/install.txt`
 shows installed versions.
 
-The project disk mounts at `/work` (`/work/<name>`, `$PINFOLD_PROJECT`); moving
-or renaming a project creates new disks
+The project disk mounts at `/work` (`/work/<name>`, `$PINFOLD_PROJECT` inside
+the box). Projects are identified by name, independent of any host directory
 ([pi layer](docs/ARCHITECTURE.md#pi-layer)). Transfer files or directories
 live with `pinfold cp`:
 
 ```sh
-pinfold cp :path/in/box .                   # copy a file or directory out
-pinfold cp :path/in/box - | git apply --stat # stream a single file to stdout
-pinfold cp ./local-file :path/in/box        # copy a file or directory in
-pinfold cp NAME:path/in/box .               # copy from a named running project box anywhere on the host
+pinfold cp myproj:path/in/box .                   # copy a file or directory out
+pinfold cp myproj:path/in/box - | git apply --stat # stream a single file to stdout
+pinfold cp ./local-file myproj:path/in/box        # copy a file or directory in
 ```
+
+(When `PINFOLD_PROJECT=myproj` is set on the host, `:path/in/box` targets `myproj`.)
 
 Save a stopped disk with `pinfold disk export NAME DEST [--image IMAGE]` (build
 the default image with `pinfold build --profile base`; exported files are
@@ -245,7 +247,7 @@ mounts = [{ host = "~/notes/dataset", guest = "/notes" }]
 ```
 
 `kind` defaults to `"readonly"`. A folder with `kind = "share"` is writable by
-the box (must neither lie inside nor contain the project root).
+the box.
 
 For disposable Rust build outputs:
 

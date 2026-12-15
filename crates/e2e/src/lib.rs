@@ -248,22 +248,9 @@ pub struct TestEnv {
 impl TestEnv {
     pub fn new(test: &str) -> TestEnv {
         // One shared cache root for the suite run so the pinned guest kernel and
-        // default image are fetched and built once outside any Git work tree.
+        // default image are fetched and built once.
         static CACHE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
         let suite_cache = once(&CACHE, || {
-            let mut git = Command::new("git");
-            remove_vars(&mut git, "GIT_");
-            let inside = run(
-                git.current_dir(temp())
-                    .args(["rev-parse", "--show-toplevel"]),
-                COMMAND,
-            );
-            assert_ne!(
-                inside.code,
-                0,
-                "the temp dir {} is inside a Git work tree; set TMPDIR outside it",
-                temp().display()
-            );
             let cache = temp().join("pinfold-e2e-cache");
             fs::create_dir_all(&cache).unwrap();
             cache
@@ -321,7 +308,6 @@ impl TestEnv {
     /// `pinfold` with this test's roots and no inherited `PINFOLD_*`.
     pub fn command(&self) -> Command {
         let mut command = self.roots.command();
-        // Outside any project, so no command discovers this checkout.
         command.current_dir(&self.root);
         command
     }
@@ -421,82 +407,39 @@ impl Drop for TestEnv {
     }
 }
 
-/// A throwaway project folder holding a Git repository, run as a user runs
-/// it: `pinfold` in its root with a non-terminal stdin, and host `git` with
-/// `git-remote-pinfold` on PATH and none of the user's Git configuration.
-/// Dropping it runs `pinfold stop` there; declare it after its [`TestEnv`],
-/// whose drop then removes the project's disks.
+/// A named project run as a user runs it: `pinfold` with `PINFOLD_PROJECT` set
+/// and a non-terminal stdin. Dropping it runs `pinfold stop`; declare it after
+/// its [`TestEnv`], whose drop then removes the project's disks.
 pub struct Project<'a> {
     env: &'a TestEnv,
-    root: PathBuf,
-    config_dir: Option<PathBuf>,
+    name: String,
+    config_dir: PathBuf,
 }
 
 impl<'a> Project<'a> {
-    /// A new project, configured with `config edit` as on a first run: a share.
+    /// A new project, configured with `config edit`.
     pub fn new(env: &'a TestEnv, name: &str) -> Project<'a> {
-        let mut project = Project::unconfigured(env, name);
-        let projects = env.config_home().join("pinfold/projects");
-        let before = if projects.is_dir() {
-            dir_names(&projects)
-        } else {
-            Vec::new()
+        let project = Project {
+            env,
+            name: name.to_string(),
+            config_dir: env.config_home().join("pinfold/projects").join(name),
         };
         project.pinfold(&["config", "edit"]).ok("config edit");
-        let new: Vec<String> = dir_names(&projects)
-            .into_iter()
-            .filter(|name| !before.contains(name))
-            .collect();
-        assert_eq!(
-            new.len(),
-            1,
-            "config edit's new project directories: {new:?}"
+        assert!(
+            project.config_dir.join("pinfold.toml").is_file(),
+            "config edit did not create {}",
+            project.config_dir.display()
         );
-        project.config_dir = Some(projects.join(&new[0]));
         project
     }
 
-    /// `git init` a new folder `name` in the test's directory, with no
-    /// template and so no hooks directory. It has no configuration.
-    pub fn unconfigured(env: &'a TestEnv, name: &str) -> Project<'a> {
-        let root = env.root().join(name);
-        fs::create_dir(&root).unwrap_or_else(|error| panic!("create {}: {error}", root.display()));
-        let bin = env.root().join("bin");
-        if !bin.exists() {
-            fs::create_dir(&bin).unwrap();
-            fs::write(
-                env.root().join("gitconfig"),
-                "[user]\n\tname = e2e\n\temail = e2e@example.invalid\n\
-                 [init]\n\tdefaultBranch = main\n\
-                 [commit]\n\tgpgSign = false\n[tag]\n\tgpgSign = false\n\
-                 [gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n",
-            )
-            .unwrap();
-        }
-        run(
-            git_command(env, &root).args(["init", "-q", "--template="]),
-            COMMAND,
-        )
-        .ok("git init");
-        Project {
-            env,
-            root,
-            config_dir: None,
-        }
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    /// The project's configuration directory, the one `config edit` made
-    /// under the config root.
+    /// The project's configuration directory under the config root.
     pub fn config_dir(&self) -> &Path {
-        self.config_dir.as_deref().expect("a configured project")
+        &self.config_dir
     }
 
-    /// `pinfold ARGS` in the project's root, with `VISUAL=true` so `config
-    /// edit` exits at once.
+    /// `pinfold ARGS` for this project, with `VISUAL=true` so `config edit`
+    /// exits at once.
     pub fn pinfold(&self, args: &[&str]) -> Exec {
         run(&mut self.command(args), COMMAND)
     }
@@ -507,27 +450,14 @@ impl<'a> Project<'a> {
         serde_json::from_str(&out).expect("config JSON")
     }
 
-    /// `pinfold ARGS` in the project's root, to spawn, with `VISUAL=true` so
-    /// `config edit` exits at once.
+    /// `pinfold ARGS` for this project, to spawn, with `PINFOLD_PROJECT` set
+    /// and `VISUAL=true` so `config edit` exits at once.
     pub fn command(&self, args: &[&str]) -> Command {
         let mut command = self.env.command();
-        host_git_env(self.env, &mut command);
         command
-            .current_dir(&self.root)
+            .env("PINFOLD_PROJECT", &self.name)
             .env("VISUAL", "true")
             .args(args);
-        command
-    }
-
-    /// Host `git ARGS` in the project's root.
-    pub fn git(&self, args: &[&str]) -> Exec {
-        run(&mut self.git_command(args), COMMAND)
-    }
-
-    /// Host `git ARGS` in the project's root, to adjust or spawn.
-    pub fn git_command(&self, args: &[&str]) -> Command {
-        let mut command = git_command(self.env, &self.root);
-        command.args(args);
         command
     }
 }
@@ -535,36 +465,17 @@ impl<'a> Project<'a> {
 impl Drop for Project<'_> {
     fn drop(&mut self) {
         let mut stop = self.command(&["stop"]);
-        let mut toplevel = git_command(self.env, &self.root);
-        toplevel.args(["rev-parse", "--show-toplevel"]);
-        let root = self.root.clone();
-        if let Err(error) = in_drop(move || {
-            // `stop` acts on the project it discovers from here: were this
-            // repository gone, that could be an enclosing one's.
-            let found = run(&mut toplevel, COMMAND);
-            if !root.join(".git").is_dir()
-                || found.code != 0
-                || Path::new(found.stdout.trim()) != root
-            {
-                return Err(format!(
-                    "not stopped: no longer its own repository: {found:?}"
-                ));
-            }
-            match run(&mut stop, COMMAND) {
-                out if out.code == 0 => Ok(()),
-                out => Err(format!("{out:?}")),
-            }
+        if let Err(error) = in_drop(move || match run(&mut stop, COMMAND) {
+            out if out.code == 0 => Ok(()),
+            out => Err(format!("{out:?}")),
         }) {
             eprintln!(
-                "e2e: PINFOLD STOP FAILED in {}: {error}; its roots are kept",
-                self.root.display()
+                "e2e: PINFOLD STOP FAILED for {}: {error}; its roots are kept",
+                self.name
             );
             self.env.roots.keep.store(true, Ordering::SeqCst);
             if !thread::panicking() {
-                panic!(
-                    "pinfold stop in {} failed (see stderr)",
-                    self.root.display()
-                );
+                panic!("pinfold stop for {} failed (see stderr)", self.name);
             }
         }
     }
@@ -661,24 +572,6 @@ fn forward_lines(stdout: impl Read + Send + 'static) -> Receiver<String> {
     lines
 }
 
-fn git_command(env: &TestEnv, root: &Path) -> Command {
-    let mut command = Command::new("git");
-    host_git_env(env, &mut command);
-    env.roots.apply(&mut command);
-    command.current_dir(root);
-    command
-}
-
-/// Host Git with the test's configuration only, and the test's helper link
-/// first on PATH.
-fn host_git_env(env: &TestEnv, command: &mut Command) {
-    remove_vars(command, "GIT_");
-    first_on_path(command, &env.root().join("bin"));
-    command
-        .env("GIT_CONFIG_GLOBAL", env.root().join("gitconfig"))
-        .env("GIT_CONFIG_SYSTEM", "/dev/null");
-}
-
 /// A stand-in for the 1Password CLI: `op` in a new directory `name` in the
 /// test's directory, outside its XDG roots and projects. For `op read
 /// --no-newline REFERENCE` it prints the value `values` gives REFERENCE,
@@ -751,20 +644,6 @@ pub fn tree(dir: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
     found.sort();
     found
 }
-
-/// The names in `dir`, sorted.
-pub fn dir_names(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(dir)
-        .unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    names
-}
-
-/// The box's PATH: a home directory the box writes first, then the image's.
-pub const BOX_PATH: &str =
-    "/home/pinfold/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /// Each line of `text` as JSON.
 pub fn json_lines(text: &str) -> Vec<Value> {

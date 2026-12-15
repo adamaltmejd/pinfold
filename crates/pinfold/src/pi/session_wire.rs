@@ -2,7 +2,6 @@
 
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -26,50 +25,57 @@ pub(crate) enum Intent {
 #[serde(tag = "verb", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum Request {
     Bootstrap {
-        root: PathBuf,
+        project: String,
         intent: Intent,
         snapshot: Snapshot,
         op_values: OpValues,
     },
     Probe {
-        root: PathBuf,
+        project: String,
         generation: String,
         roots: Roots,
     },
     Join {
-        root: PathBuf,
+        project: String,
         generation: String,
         snapshot: Snapshot,
     },
     Keep {
-        root: PathBuf,
+        project: String,
         generation: String,
         snapshot: Snapshot,
         rex: bool,
     },
     Stop {
-        root: PathBuf,
+        project: String,
         generation: String,
     },
     Leave {},
 }
 
 impl Request {
-    /// Whether a client request addresses this project root and owner generation.
-    pub(crate) fn addresses(&self, target_root: &Path, target_generation: &str) -> bool {
+    /// Whether a client request addresses this project and owner generation.
+    pub(crate) fn addresses(&self, target_project: &str, target_generation: &str) -> bool {
         match self {
             Self::Probe {
-                root, generation, ..
+                project,
+                generation,
+                ..
             }
             | Self::Join {
-                root, generation, ..
+                project,
+                generation,
+                ..
             }
             | Self::Keep {
-                root, generation, ..
+                project,
+                generation,
+                ..
             }
-            | Self::Stop { root, generation } => {
-                root == target_root && generation == target_generation
-            }
+            | Self::Stop {
+                project,
+                generation,
+            } => project == target_project && generation == target_generation,
             _ => false,
         }
     }

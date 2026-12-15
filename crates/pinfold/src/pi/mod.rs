@@ -2,7 +2,6 @@
 //! launch.
 
 pub mod config;
-pub mod context;
 pub(crate) mod home;
 pub mod launch;
 pub(crate) mod rex;

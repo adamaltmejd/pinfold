@@ -13,7 +13,7 @@ use crate::core::login::MAX_OP_VALUE;
 use crate::core::plan::{self, Env, MountKind, Plan, Source, Values, memory_mib};
 use crate::dirs;
 use crate::pi::config::Config;
-use crate::pi::{context::Context, launch, state};
+use crate::pi::launch;
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
 struct Bytes(String);
@@ -139,7 +139,6 @@ enum EnvSource {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Snapshot {
     pub(crate) roots: Roots,
-    repository: bool,
     profile: ProfileSelection,
     image: Image,
     resources: Resources,
@@ -313,26 +312,19 @@ impl Snapshot {
     /// folders on the host: a joining client compares them as
     /// configured.
     pub(crate) fn resolve(
-        root: &Path,
+        project: &str,
         received: Option<Values>,
         start: bool,
     ) -> io::Result<Resolved> {
         let roots = Roots::resolve()?;
-        let context = Context::discover(root)?;
-        if context.root != root {
-            return Err(io::Error::other("git-discovery: project root changed"));
-        }
-        let config = Config::load(root)?;
-        config.check_host_paths(root)?;
-        context.verify()?;
-        let id = state::project_id(root);
-        let image = launch::resolve_image(&config, &id);
+        let config = Config::load(project)?;
+        let image = launch::resolve_image(&config, project);
         // A joining client is compared first: a changed folder list is
         // `config-changed`, never this refusal.
         if start {
             launch::check_folder_guests(&config)?;
         }
-        let plan = launch::build_plan(&config, &id, root, &image)?;
+        let plan = launch::build_plan(&config, project, &image)?;
         // The owner compares snapshots before anything checks its table: a
         // source edited since its client resolved is `config-changed`, and an
         // equal snapshot names only sources its client checked.
@@ -344,7 +336,7 @@ impl Snapshot {
         let mut checked = plan.clone();
         if start {
             for folder in &config.folders {
-                crate::pi::config::admit_folder(root, folder, &config.profile)?;
+                crate::pi::config::admit_folder(project, folder, &config.profile)?;
             }
         } else {
             checked.mounts.clear();
@@ -396,7 +388,6 @@ impl Snapshot {
         }
         let snapshot = Self {
             roots,
-            repository: context.repository,
             profile: ProfileSelection {
                 name: config.profile.name.clone(),
                 built_in: config.profile.built_in,
@@ -433,7 +424,6 @@ impl Snapshot {
         let mut fields = self.roots.differences(&candidate.roots);
         fields.extend(
             [
-                (self.repository != candidate.repository, "repository"),
                 (self.profile != candidate.profile, "profile"),
                 (self.image.source != candidate.image.source, "image.source"),
                 (

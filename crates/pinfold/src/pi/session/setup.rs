@@ -4,7 +4,6 @@ use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -67,14 +66,14 @@ pub(super) async fn confirm_setup(message: String, signals: &mut Signals) -> io:
 /// discovery's marker check; setup runs no host Git. `None` when the user
 /// declines or closes the terminal.
 pub(super) async fn confirm_first_run(
-    root: &Path,
+    project: &str,
     command: Option<&str>,
     signals: &mut Signals,
 ) -> io::Result<Option<String>> {
     let Some(profile) = setup_profile(signals).await? else {
         return Ok(None);
     };
-    let (path, lines) = crate::pi::config::setup_summary(root, &profile)?;
+    let (path, lines) = crate::pi::config::setup_summary(project, &profile)?;
     forward_diagnostics(
         &format!(
             "These settings will be saved to {}:",
@@ -122,14 +121,13 @@ pub(super) fn missing_image(
     result.as_ref().err()?.get_ref()?.downcast_ref()
 }
 
-pub(super) async fn run_setup_build(cwd: &Path, signals: &mut Signals) -> io::Result<()> {
+pub(super) async fn run_setup_build(project: &str, signals: &mut Signals) -> io::Result<()> {
     use crate::core::process::AsyncCommandGuard;
     use nix::sys::signal::{Signal, killpg};
     use nix::unistd::Pid;
     let mut command = tokio::process::Command::new(std::env::current_exe()?);
     command
-        .arg("build")
-        .current_dir(cwd)
+        .args(["build", project])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());

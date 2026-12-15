@@ -108,7 +108,7 @@ fn losing_the_owner_fails_closed() {
 fn project_client_exits_125(env: &TestEnv) {
     let project = Project::new(env, "project");
     let config = project.config();
-    let id = config["project"]["id"].as_str().expect("project id");
+    let id = config["project"]["name"].as_str().expect("project name");
 
     let client =
         Client::spawn(project.command(&["--", "sh", "-c", "echo started; exec sleep 600"]));

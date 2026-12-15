@@ -19,11 +19,8 @@ fn cleanup_removes_only_pinfolds_garbage() {
     // keeps the project.
     // The idle project's state and disks going is the positive control.
     // Sabotage (run): in cli/clean.rs, make `CleanPlan::idle` ignore the
-    // `Scope::Project` filter. `clean --idle 0s` from the live project's
-    // folder then removes the idle project's state and disks.
-    // Sabotage (run): in cli/clean.rs, make `current_scope` return
-    // `Scope::NoProject`. `clean --idle 0s` from the idle project's own
-    // folder then keeps its state and disks.
+    // `Scope::Project` filter. `clean --idle 0s` for the live project
+    // then removes the idle project's state and disks.
     // Sabotage (run): in main.rs, drop the `clean` exemption
     // from the automatic pass. A dry run from a state root whose daily
     // pass is due then removes the unpinned artifact version; `clean`
@@ -90,15 +87,13 @@ fn cleanup_removes_only_pinfolds_garbage() {
         &box_mark,
     ])
     .ok("write");
-    // An idle project: one session, ended, and a host file in its
-    // checkout. Its owner holds the project's lock through teardown and
-    // releases it before `stop` can see the box gone.
+    // An idle project: one session, ended. Its owner holds the project's
+    // lock through teardown and releases it before `stop` can see the box gone.
     let client =
         Client::spawn(idle.command(&["--", "sh", "-c", "echo started; read line; exit 0"]));
     assert_eq!(client.line(), "started");
     client.finish();
     idle.pinfold(&["stop"]).ok("stop");
-    fs::write(idle.root().join("host-file"), "host\n").unwrap();
 
     let (live, idle) = (Facts::of(&env, &live), Facts::of(&env, &idle));
     // The agent image's repository (Images).
@@ -117,7 +112,6 @@ fn cleanup_removes_only_pinfolds_garbage() {
     .ok("box list");
     let line: serde_json::Value = serde_json::from_str(listed.lines().next().unwrap()).unwrap();
     let boxed_id = line["image"]["id"].as_str().expect("image id").to_string();
-    let idle_tree = tree(&idle.root);
     let idle_config = fs::read(&idle.config).unwrap();
     for facts in [&live, &idle] {
         for path in facts.state() {
@@ -172,9 +166,8 @@ fn cleanup_removes_only_pinfolds_garbage() {
     for path in idle.state() {
         assert!(!path.exists(), "{} after clean", path.display());
     }
-    // Its agent image went with its state.
+    // Its agent image went with its state; its configuration file stays.
     assert!(!has_image(&env, &idle_agent), "clean kept {idle_agent}");
-    assert_eq!(tree(&idle.root), idle_tree);
     assert_eq!(fs::read(&idle.config).unwrap(), idle_config);
 
     let everything = run(
@@ -248,11 +241,10 @@ fn contents(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
         .collect()
 }
 
-/// One project's checkout, configuration file, state directory and disks.
+/// One project's configuration file, state directory and disks.
 struct Facts<'a> {
     project: &'a Project<'a>,
     id: String,
-    root: PathBuf,
     config: PathBuf,
     state_dir: PathBuf,
     disks: Vec<PathBuf>,
@@ -261,9 +253,8 @@ struct Facts<'a> {
 impl<'a> Facts<'a> {
     fn of(env: &TestEnv, project: &'a Project<'a>) -> Facts<'a> {
         let config = project.config();
-        let id = config["project"]["id"].as_str().expect("project id");
-        // Disks: a disk is `<state>/pinfold/disks/<name>.ext4`. On macOS
-        // the project folder is a share, so only the home disk exists.
+        let id = config["project"]["name"].as_str().expect("project name");
+        // Disks: a disk is `<state>/pinfold/disks/<name>.ext4`.
         let disks = ["home", "project"]
             .into_iter()
             .filter_map(|kind| config["project"]["disks"][kind].as_str())
@@ -272,7 +263,6 @@ impl<'a> Facts<'a> {
         Facts {
             project,
             id: id.to_string(),
-            root: project.root().to_path_buf(),
             config: project.config_dir().join("pinfold.toml"),
             state_dir: env.state_home().join("pinfold/projects").join(id),
             disks,

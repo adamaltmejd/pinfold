@@ -5,7 +5,6 @@ use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -62,13 +61,13 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?.block_on(async move {
         let mut signals = Signals::with_hangup()?;
         let mut stream = UnixStream::from_std(socket)?;
-        let Request::Bootstrap { root, intent, snapshot, op_values } = wire::read::<Request>(&mut stream, false).await? else { return Err(protocol()) };
-        if state::canonical(&root)? != root { return Err(protocol()); }
+        let Request::Bootstrap { project, intent, snapshot, op_values } = wire::read::<Request>(&mut stream, false).await? else { return Err(protocol()) };
+        if state::validate_name(&project).is_err() { return Err(protocol()); }
         let own_executable = crate::update::working()?;
-        let own_maintenance = ownership::project_lock(&state::project_id(&root))?;
+        let own_maintenance = ownership::project_lock(&project)?;
         same_file(&executable, &own_executable)?;
         same_file(&maintenance, &own_maintenance)?;
-        same_file(&launch, &ownership::open_lock(&launch_key(&root))?)?;
+        same_file(&launch, &ownership::open_lock(&launch_key(&project))?)?;
         if unsafe { libc::flock(launch.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 { return Err(protocol()); }
         drop((executable, maintenance));
         let (events, mut received) = mpsc::channel(64);
@@ -80,10 +79,10 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         let result = async {
         let setup_cancel = Arc::new(AtomicBool::new(false));
         let setup_flag = setup_cancel.clone();
-        let setup_root = root.clone();
+        let setup_project = project.clone();
         let values = snapshot.values(op_values).map_err(|_| protocol())?;
         let mut resolving = tokio::task::spawn_blocking(move || {
-            crate::core::process::with_cancellation(setup_flag, || Snapshot::resolve(&setup_root, Some(values), true))
+            crate::core::process::with_cancellation(setup_flag, || Snapshot::resolve(&setup_project, Some(values), true))
         });
         let setup = loop { tokio::select! {
             biased;
@@ -99,7 +98,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
             return Ok(125);
         }
         let plan = resolved.plan;
-        let mut locator = Locator { version: 1, root: root.clone(), name: plan.name.clone(), generation: None };
+        let mut locator = Locator { version: 1, project: project.clone(), name: plan.name.clone(), generation: None };
         owned_name = Some(locator.name.clone());
         locator.publish()?;
         let (cancel, cancelled) = watch::channel(false);
@@ -128,7 +127,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 Event::Depart { .. } => {}
                 Event::Request { stream, request } => {
                     let (generation, _) = control.as_ref().expect("control socket bound before requests");
-                    if handle_startup_request(stream, *request, &root, generation, stop_requested, &mut stop_waiters).await {
+                    if handle_startup_request(stream, *request, &project, generation, stop_requested, &mut stop_waiters).await {
                         stop_requested = true;
                         let _ = cancel.send(true);
                     }
@@ -165,8 +164,8 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 // Keep project state if startup already created a project disk so
                 // `disk list` and `clean --idle` retain its origin; early owner
                 // refusals create neither disks nor `state.json`.
-                if project_disks_exist(&root).unwrap_or(true) {
-                    let _ = state::record_run(&root);
+                if project_disks_exist(&project).unwrap_or(true) {
+                    let _ = state::record_run(&project);
                 }
                 drop(own_maintenance);
                 // The locator is bootstrap evidence only; failed core cleanup
@@ -180,7 +179,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 startup_tasks.abort_all();
                 while startup_tasks.join_next().await.is_some() {}
                 if let Some((generation, _)) = control.as_ref() {
-                    notify_stopped(&mut stop_waiters, &mut received, &root, generation, teardown_ok).await;
+                    notify_stopped(&mut stop_waiters, &mut received, &project, generation, teardown_ok).await;
                 }
                 cleanup?;
                 use crate::core::r#box::UpError;
@@ -210,7 +209,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         };
         let box_ = owned_box.insert(box_);
         let run_id = box_.run_id.clone();
-        let recorded = state::record_run(&root).and_then(|()| {
+        let recorded = state::record_run(&project).and_then(|()| {
             locator.generation = Some(run_id.clone());
             locator.publish()
         });
@@ -226,7 +225,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 &mut signals,
                 &mut heartbeat,
                 &mut writer,
-                &root,
+                &project,
                 &run_id,
                 &mut stop_waiters,
             )
@@ -236,7 +235,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 Err(reason) => Some(reason),
             }
         };
-        let relay = rex::Rex::new(&plan.name, &state::project_id(&root));
+        let relay = rex::Rex::new(&plan.name, &project);
         // A first start's Rex setup yields to stop, box exit, a signal or the client leaving.
         let (stopped, status) = if stopped.is_none() && matches!(intent, Intent::KeepRex) {
             match wait_phase(
@@ -246,7 +245,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 &mut signals,
                 &mut heartbeat,
                 &mut writer,
-                &root,
+                &project,
                 &run_id,
                 &mut stop_waiters,
             )
@@ -261,7 +260,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         if let Some(reason) = stopped {
             let box_ = owned_box.take().expect("owned box");
             let (drain_done, drain) =
-                spawn_drain(control, stop_waiters, root.clone(), run_id.clone());
+                spawn_drain(control, stop_waiters, project.clone(), run_id.clone());
             let _ = wire::write::<Reply>(
                 &mut writer,
                 Reply::Draining {
@@ -315,14 +314,14 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         };
         drop(launch);
         if !keep && acknowledged.is_err() { leases.remove(&0); }
-        serve(box_, &locator, &root, resolved.snapshot, control, leases, keep, relay, &mut signals).await
+        serve(box_, &locator, &project, resolved.snapshot, control, leases, keep, relay, &mut signals).await
         }.await;
         initial.abort(); let _ = initial.await;
         if result.is_err() {
             let down = match owned_box.as_mut() { Some(box_) => box_.down(None).await, None => Ok(()) };
             if down.is_ok() && let Some(name) = owned_name.as_ref()
                 && ownership::record(name)?.is_none()
-                && let Some(locator) = read_locator(&root)?
+                && let Some(locator) = read_locator(&project)?
                 && locator.name == *name { let _ = locator.remove(); }
             if let Err(error) = down { eprintln!("pinfold: owner cleanup: {}", terminal_text(&error.to_string())); }
         }
@@ -331,9 +330,8 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
     })
 }
 
-fn project_disks_exist(root: &Path) -> io::Result<bool> {
-    let id = state::project_id(root);
-    for name in state::disk_names(&id) {
+fn project_disks_exist(project: &str) -> io::Result<bool> {
+    for name in state::disk_names(project) {
         match fs::symlink_metadata(runtime::disk_path(&name)?) {
             Ok(_) => return Ok(true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -375,7 +373,7 @@ struct ControlPlane {
 async fn serve(
     mut box_: Box,
     locator: &Locator,
-    root: &Path,
+    project: &str,
     snapshot: Snapshot,
     mut control: ControlPlane,
     mut leases: BTreeMap<u64, OwnedWriteHalf>,
@@ -410,7 +408,7 @@ async fn serve(
                 }
                 Event::Request { mut stream, request } => {
                     let request = *request;
-                    if !request.addresses(root, &generation) {
+                    if !request.addresses(project, &generation) {
                         let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await; continue;
                     }
                     if matches!(request, Request::Stop { .. }) {
@@ -470,7 +468,7 @@ async fn serve(
     let (drain_done, drain) = spawn_drain(
         control,
         stop_waiters,
-        root.to_path_buf(),
+        project.to_string(),
         generation.clone(),
     );
     let finish = async {
@@ -532,7 +530,7 @@ async fn wait_phase<T>(
     signals: &mut Signals,
     heartbeat: &mut tokio::time::Interval,
     writer: &mut OwnedWriteHalf,
-    root: &Path,
+    project: &str,
     generation: &str,
     stop_waiters: &mut Vec<UnixStream>,
 ) -> Result<T, io::Result<Shutdown>> {
@@ -552,7 +550,7 @@ async fn wait_phase<T>(
             Some(event) = control.received.recv() => match event {
                 Event::Depart { .. } => break Err(Ok(Shutdown::Signal)),
                 Event::Request { stream, request } => {
-                    if handle_startup_request(stream, *request, root, generation, false, stop_waiters).await {
+                    if handle_startup_request(stream, *request, project, generation, false, stop_waiters).await {
                         break Err(Ok(Shutdown::Signal));
                     }
                 }
@@ -638,12 +636,12 @@ async fn accept_stop(mut stream: UnixStream, generation: &str, stop_waiters: &mu
 async fn handle_startup_request(
     mut stream: UnixStream,
     request: Request,
-    root: &Path,
+    project: &str,
     generation: &str,
     draining: bool,
     stop_waiters: &mut Vec<UnixStream>,
 ) -> bool {
-    if !request.addresses(root, generation) {
+    if !request.addresses(project, generation) {
         let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await;
         return false;
     }
@@ -667,7 +665,7 @@ async fn handle_startup_request(
 fn spawn_drain(
     mut control: ControlPlane,
     mut stop_waiters: Vec<UnixStream>,
-    root: PathBuf,
+    project: String,
     generation: String,
 ) -> (watch::Sender<Option<bool>>, tokio::task::JoinHandle<()>) {
     let (drain_done, mut draining) = watch::channel(None::<bool>);
@@ -678,7 +676,7 @@ fn spawn_drain(
                 _ = draining.changed() => break,
                 Some(event) = control.received.recv() => {
                     if let Event::Request { stream, request } = event {
-                        handle_startup_request(stream, *request, &root, &generation, true, &mut stop_waiters).await;
+                        handle_startup_request(stream, *request, &project, &generation, true, &mut stop_waiters).await;
                     }
                 },
                 Some(_) = control.tasks.join_next(), if !control.tasks.is_empty() => {},
@@ -699,7 +697,7 @@ fn spawn_drain(
         notify_stopped(
             &mut stop_waiters,
             &mut control.received,
-            &root,
+            &project,
             &generation,
             teardown_ok,
         )
@@ -754,13 +752,13 @@ async fn watch_departure(
 async fn notify_stopped(
     stop_waiters: &mut Vec<UnixStream>,
     received: &mut mpsc::Receiver<Event>,
-    root: &Path,
+    project: &str,
     generation: &str,
     teardown_ok: bool,
 ) {
     while let Ok(event) = received.try_recv() {
         if let Event::Request { stream, request } = event {
-            handle_startup_request(stream, *request, root, generation, true, stop_waiters).await;
+            handle_startup_request(stream, *request, project, generation, true, stop_waiters).await;
         }
     }
     for mut waiter in stop_waiters.drain(..) {
