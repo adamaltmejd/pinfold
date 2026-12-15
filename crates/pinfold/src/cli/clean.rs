@@ -70,10 +70,18 @@ pub fn clean(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
             age,
             scope: Scope::All,
         }),
-        (Some(age), false) => Some(Idle {
-            age,
-            scope: Scope::Project(crate::pi::state::select_project(explicit, project_flag)?),
-        }),
+        (Some(age), false) => {
+            let Some(name) = crate::pi::state::explicit_project(explicit, project_flag)? else {
+                return Err(usage(
+                    "clean",
+                    "--idle AGE requires a project NAME (or --all-projects); PINFOLD_PROJECT is not used for cleanup",
+                ));
+            };
+            Some(Idle {
+                age,
+                scope: Scope::Project(name),
+            })
+        }
     };
     let plan = CleanPlan::measure(idle.as_ref())?;
     let total = human_size(plan.total());

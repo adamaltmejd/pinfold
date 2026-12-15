@@ -33,7 +33,7 @@ pub(super) const BOX_ENV_PREFIX: &str = "PINFOLD_BOX_ENV_";
 impl ExecMetadata {
     pub(super) fn decode(value: &str) -> io::Result<Self> {
         let invalid = || io::Error::other("invalid execution metadata");
-        let fields: [&str; 6] = value
+        let fields: [&str; 5] = value
             .split(':')
             .collect::<Vec<_>>()
             .try_into()
@@ -54,14 +54,8 @@ impl ExecMetadata {
                 decode_hex(value.as_bytes()).map(Some)
             }
         };
-        let project_directory = match (optional(fields[4])?, optional(fields[5])?) {
-            (None, None) => None,
-            (Some(root), Some(relative)) => Some((
-                PathBuf::from(OsString::from_vec(root)),
-                PathBuf::from(OsString::from_vec(relative)),
-            )),
-            _ => return Err(invalid()),
-        };
+        let project_directory =
+            optional(fields[4])?.map(|root| PathBuf::from(OsString::from_vec(root)));
         if window.is_some_and(|(rows, cols)| rows == 0 || cols == 0) {
             return Err(invalid());
         }
@@ -143,21 +137,12 @@ fn exec(args: &[String]) -> ! {
         eprintln!("pinfold init exec: oom_score_adj: {error}");
         process::exit(setup_code);
     }
-    if let Some((root, relative)) = &metadata.project_directory
-        && let Err(error) = open_project_directory(root, relative)
+    if let Some(root) = &metadata.project_directory
+        && let Err(error) = open_project_directory(root)
             .and_then(|directory| nix::unistd::fchdir(&directory).map_err(io::Error::from))
     {
-        // A new project disk starts empty (#372).
-        let remedy = if error.kind() == io::ErrorKind::NotFound {
-            ". If this is a disk project, run from the project root, or push \
-             the branch into the box through a pinfold Git remote (`pinfold \
-             --help`, Isolated disk) and check it out there"
-        } else {
-            ""
-        };
         eprintln!(
-            "pinfold init exec: working-directory: {} below {}: {error}{remedy}",
-            formatting::terminal_text(&relative.to_string_lossy()),
+            "pinfold init exec: working-directory: {}: {error}",
             formatting::terminal_text(&root.to_string_lossy())
         );
         process::exit(125);
@@ -285,7 +270,7 @@ pub(super) fn open_directory(path: &Path) -> io::Result<OwnedFd> {
 /// missing `/work/<name>` is created first, as the box user: a project disk
 /// starts without it. Nothing else is created, so a share whose mount point
 /// the box moved away fails instead of running on a local directory.
-fn open_project_directory(root: &Path, relative: &Path) -> io::Result<OwnedFd> {
+fn open_project_directory(root: &Path) -> io::Result<OwnedFd> {
     use nix::fcntl::OFlag;
     use nix::sys::stat::Mode;
     let flags = OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
@@ -294,11 +279,9 @@ fn open_project_directory(root: &Path, relative: &Path) -> io::Result<OwnedFd> {
         .map_err(|_| io::Error::other("project root is not absolute"))?;
     let create = root.parent() == Some(Path::new("work"));
     let mut directory = nix::fcntl::open(Path::new("/"), flags, Mode::empty())?;
-    for (index, part) in root.components().chain(relative.components()).enumerate() {
+    for (index, part) in root.components().enumerate() {
         let Component::Normal(name) = part else {
-            return Err(io::Error::other(
-                "project working directory is not plain and relative",
-            ));
+            return Err(io::Error::other("project root is not a plain path"));
         };
         directory = match nix::fcntl::openat(&directory, name, flags, Mode::empty()) {
             // mkdirat never follows a link at `name`; a racing exec's

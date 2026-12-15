@@ -29,9 +29,7 @@ pub fn exec(
     connection.set_nonblocking(true)?;
     let mut metadata = crate::init::ExecMetadata {
         agent: context.agent.map(str::to_string),
-        project_directory: context
-            .project_directory
-            .map(|(root, relative)| (root.to_path_buf(), relative.to_path_buf())),
+        project_directory: context.project_directory.map(|root| root.to_path_buf()),
         ..Default::default()
     };
     if tty {

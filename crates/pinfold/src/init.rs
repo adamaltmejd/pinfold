@@ -142,7 +142,7 @@ pub const RESIZE: u8 = b'Z';
 #[derive(Default)]
 pub struct ExecMetadata {
     pub agent: Option<String>,
-    pub project_directory: Option<(PathBuf, PathBuf)>,
+    pub project_directory: Option<PathBuf>,
     pub window: Option<(u16, u16)>,
     pub term: Option<Vec<u8>>,
     pub colorterm: Option<Vec<u8>>,
@@ -154,18 +154,16 @@ impl ExecMetadata {
         let window = self
             .window
             .map_or_else(|| "-".to_string(), |(rows, cols)| format!("{rows},{cols}"));
-        let (root, relative) = self
+        let root = self
             .project_directory
             .as_ref()
-            .map(|(root, relative)| (root.as_os_str().as_bytes(), relative.as_os_str().as_bytes()))
-            .unzip();
+            .map(|root| root.as_os_str().as_bytes());
         format!(
-            "{window}:{}:{}:{}:{}:{}",
+            "{window}:{}:{}:{}:{}",
             optional(self.agent.as_deref().map(str::as_bytes)),
             optional(self.term.as_deref()),
             optional(self.colorterm.as_deref()),
             optional(root),
-            optional(relative)
         )
     }
 }

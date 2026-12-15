@@ -22,7 +22,6 @@ use stop::{remove_orphan_box, stop_target};
 
 use std::fs::File;
 use std::io::{self, IsTerminal};
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -433,7 +432,7 @@ fn client(project: &str, args: Option<&[String]>) -> io::Result<i32> {
         let worker_cancel = cancel.clone();
         let mut exec = tokio::task::spawn_blocking(move || {
             runtime::exec(&name, &ExecContext {
-                project_directory: Some((&guest, Path::new(""))), tty, agent: Some(&argv[0]), cancel: Some(&worker_cancel),
+                project_directory: Some(&guest), tty, agent: Some(&argv[0]), cancel: Some(&worker_cancel),
                 stdio: None,
             }, &argv)
         });

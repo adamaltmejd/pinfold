@@ -339,7 +339,7 @@ pinfold image rm NAME [--json]
 pinfold profile
 pinfold profile list
 pinfold profile new NAME [--from PROFILE]
-pinfold clean [--dry-run] [--idle AGE [NAME|--all-projects]]   AGE is a whole number and s, m, h or d, like 30d
+pinfold clean [--dry-run] [--idle AGE (NAME|--all-projects)]   AGE is a whole number and s, m, h or d, like 30d
 pinfold doctor [NAME] [--artifacts] [--json]
 pinfold update [--check]
 pinfold config [NAME] [--json]
