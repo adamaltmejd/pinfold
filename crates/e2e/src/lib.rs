@@ -163,8 +163,7 @@ pub fn spawn(command: &mut Command) -> Child {
     for (name, _) in std::env::vars_os() {
         if name.to_str().is_some_and(|name| {
             let name = name.to_ascii_uppercase();
-            !name.starts_with("GIT_")
-                && (MARKS.iter().any(|mark| name.contains(mark)) || name == "CODEX_HOME")
+            MARKS.iter().any(|mark| name.contains(mark)) || name == "CODEX_HOME"
         }) {
             command.env_remove(name);
         }
@@ -203,18 +202,12 @@ struct Roots {
 impl Roots {
     fn command(&self) -> Command {
         let mut command = Command::new(pinfold());
-        self.apply(&mut command);
-        command
-    }
-
-    /// These roots and no inherited `PINFOLD_*`, for pinfold itself or a
-    /// command that runs it, as host `git` runs the remote helper.
-    fn apply(&self, command: &mut Command) {
-        remove_vars(command, "PINFOLD_");
+        remove_vars(&mut command, "PINFOLD_");
         command
             .env("XDG_CONFIG_HOME", &self.config)
             .env("XDG_STATE_HOME", &self.state)
             .env("XDG_CACHE_HOME", &self.cache);
+        command
     }
 }
 
