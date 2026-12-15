@@ -22,9 +22,9 @@ use super::runtime;
 use crate::init::{ABORT, STREAM_DIR, STREAM_END, STREAM_EXECUTABLE, STREAM_FILE, STREAM_SYMLINK};
 
 /// Limits of a disk export stream. The box's side is untrusted.
-pub(crate) const ENTRIES: u64 = 65_536;
-pub(crate) const PATH_BYTES: usize = 4096;
-pub(crate) const METADATA_BYTES: u64 = 16 << 20;
+const ENTRIES: u64 = 65_536;
+const PATH_BYTES: usize = 4096;
+const METADATA_BYTES: u64 = 16 << 20;
 pub(crate) const CONTENT_BYTES: u64 = 64 << 30;
 
 /// The caller chooses files to cross; this operation never reads Pi policy.

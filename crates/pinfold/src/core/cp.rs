@@ -1,20 +1,22 @@
 //! Copy files, symlinks or directories between the host and a running box.
 //! Box-to-host copies validate the untrusted guest stream under `disk_export`'s
-//! rules and stage writes privately so failures never corrupt host paths.
+//! rules and stage writes privately through pinned directory descriptors so
+//! box-planted symlinks are never followed and failures never corrupt host paths.
 
-use std::ffi::CString;
+use std::ffi::{CStr, CString, OsStr};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
-use std::time::Duration;
 
+use nix::dir::Dir;
 use nix::errno::Errno;
-use nix::fcntl::{AtFlags, OFlag, openat, renameat};
+use nix::fcntl::{AtFlags, OFlag, open, openat, readlinkat, renameat};
 use nix::sys::stat::{Mode, fchmod, fstatat, mkdirat};
-use nix::unistd::symlinkat;
+use nix::unistd::{UnlinkatFlags, symlinkat, unlinkat};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::r#box::Signals;
@@ -26,8 +28,6 @@ use crate::init::{
     ABORT, STREAM_CHUNKED_FILE, STREAM_DIR, STREAM_END, STREAM_EXECUTABLE, STREAM_FILE,
     STREAM_SYMLINK,
 };
-
-const TRANSFER_DEADLINE: Duration = Duration::from_secs(300);
 
 pub struct CopyOptions<'a> {
     pub box_name: &'a str,
@@ -67,6 +67,33 @@ pub fn run(options: &CopyOptions<'_>, direction: Direction<'_>) -> io::Result<i3
     result
 }
 
+struct SpawnedHelper {
+    child: tokio::process::Child,
+    stderr_task: tokio::task::JoinHandle<String>,
+}
+
+fn spawn_helper(
+    box_name: &str,
+    args: &[String],
+    stdin: Stdio,
+    stdout: Stdio,
+) -> io::Result<SpawnedHelper> {
+    let mut command = runtime::exec_command(box_name, args)?;
+    command.stdin(stdin).stdout(stdout).stderr(Stdio::piped());
+    let mut child = tokio::process::Command::from(command)
+        .kill_on_drop(true)
+        .spawn_guarded()?;
+    let mut stderr = child.stderr.take().expect("piped cp helper stderr");
+    let stderr_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let _ = tokio::io::AsyncReadExt::take(&mut stderr, 4096)
+            .read_to_end(&mut buf)
+            .await;
+        String::from_utf8_lossy(&buf).trim().to_string()
+    });
+    Ok(SpawnedHelper { child, stderr_task })
+}
+
 async fn from_box_stdout(
     options: &CopyOptions<'_>,
     guest: &str,
@@ -79,23 +106,8 @@ async fn from_box_stdout(
         options.base.to_string(),
         guest.to_string(),
     ];
-    let mut command = runtime::exec_command(options.box_name, &args)?;
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = tokio::process::Command::from(command)
-        .kill_on_drop(true)
-        .spawn_guarded()?;
-    let mut output = child.stdout.take().expect("piped cp-send stdout");
-    let mut stderr = child.stderr.take().expect("piped cp-send stderr");
-    let stderr_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        let _ = tokio::io::AsyncReadExt::take(&mut stderr, 4096)
-            .read_to_end(&mut buf)
-            .await;
-        String::from_utf8_lossy(&buf).trim().to_string()
-    });
+    let mut helper = spawn_helper(options.box_name, &args, Stdio::null(), Stdio::piped())?;
+    let mut output = helper.child.stdout.take().expect("piped cp-send stdout");
     let transfer = async {
         let tag = output.read_u8().await?;
         if tag == ABORT {
@@ -121,22 +133,21 @@ async fn from_box_stdout(
         }
         stdout.flush().await?;
         expect_end_async(&mut output).await?;
-        if !child.wait().await?.success() {
+        if !helper.child.wait().await?.success() {
             return Err(io::Error::other("failed: copy helper failed"));
         }
         Ok(())
     };
     let result = tokio::select! {
-        result = tokio::time::timeout(TRANSFER_DEADLINE, transfer) =>
-            result.unwrap_or_else(|_| Err(io::Error::other("limit: copy transfer deadline"))),
+        result = transfer => result,
         _ = signals.recv() => Err(io::Error::new(io::ErrorKind::Interrupted, "copy interrupted")),
     };
     if result.is_err() {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
+        let _ = helper.child.kill().await;
+        let _ = helper.child.wait().await;
     }
-    let detail = stderr_task.await.unwrap_or_default();
-    finish_result(result, &detail, signals)
+    let detail = helper.stderr_task.await.unwrap_or_default();
+    finish_result(result, &detail, false, signals)
 }
 
 async fn from_box_path(
@@ -145,8 +156,7 @@ async fn from_box_path(
     dest: &Path,
     signals: &mut Signals,
 ) -> io::Result<i32> {
-    let (parent_path, target_name) = resolve_host_dest(dest, guest)?;
-    let parent = File::open(&parent_path)?;
+    let (parent, target_name) = resolve_host_dest(dest, guest)?;
     match fstatat(
         &parent,
         target_name.as_c_str(),
@@ -168,31 +178,14 @@ async fn from_box_path(
         options.base.to_string(),
         guest.to_string(),
     ];
-    let mut command = runtime::exec_command(options.box_name, &args)?;
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = tokio::process::Command::from(command)
-        .kill_on_drop(true)
-        .spawn_guarded()?;
-    let mut output = child.stdout.take().expect("piped cp-send stdout");
-    let mut stderr = child.stderr.take().expect("piped cp-send stderr");
-    let stderr_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        let _ = tokio::io::AsyncReadExt::take(&mut stderr, 4096)
-            .read_to_end(&mut buf)
-            .await;
-        String::from_utf8_lossy(&buf).trim().to_string()
-    });
+    let mut helper = spawn_helper(options.box_name, &args, Stdio::null(), Stdio::piped())?;
+    let mut output = helper.child.stdout.take().expect("piped cp-send stdout");
 
-    let staging_name_str = format!(".pinfold-cp-{}", super::random_hex()?);
-    let staging_name = cstring(staging_name_str.as_bytes())?;
+    let staging_name = cstring(format!(".pinfold-cp-{}", super::random_hex()?).as_bytes())?;
     let mut staging = HostStaging {
         parent,
-        parent_path: parent_path.clone(),
         name: staging_name,
-        path: parent_path.join(&staging_name_str),
+        is_dir: false,
         published: false,
     };
     let mut active_file: Option<tokio::fs::File> = None;
@@ -210,6 +203,7 @@ async fn from_box_path(
         match tag {
             STREAM_DIR => {
                 mkdirat(&staging.parent, staging.name.as_c_str(), Mode::S_IRWXU)?;
+                staging.is_dir = true;
                 let root = open_dir(&staging.parent, &staging.name)?;
                 disk_export::receive(&root, &mut output, &mut active_file).await?;
                 fchmod(&root, Mode::from_bits_truncate(0o755))?;
@@ -261,26 +255,25 @@ async fn from_box_path(
             }
             _ => return Err(io::Error::other("spec: invalid copy entry type")),
         }
-        if !child.wait().await?.success() {
+        if !helper.child.wait().await?.success() {
             return Err(io::Error::other("failed: copy helper failed"));
         }
         Ok(())
     };
 
     let result = tokio::select! {
-        result = tokio::time::timeout(TRANSFER_DEADLINE, transfer) =>
-            result.unwrap_or_else(|_| Err(io::Error::other("limit: copy transfer deadline"))),
+        result = transfer => result,
         _ = signals.recv() => Err(io::Error::new(io::ErrorKind::Interrupted, "copy interrupted")),
     };
     if let Some(file) = active_file.take() {
         drop(file.into_std().await);
     }
     if result.is_err() {
-        let _ = child.kill().await;
-        let _ = child.wait().await;
+        let _ = helper.child.kill().await;
+        let _ = helper.child.wait().await;
     }
-    let detail = stderr_task.await.unwrap_or_default();
-    let code = finish_result(result, &detail, signals)?;
+    let detail = helper.stderr_task.await.unwrap_or_default();
+    let code = finish_result(result, &detail, false, signals)?;
     if code == 0 {
         staging.publish(&target_name, options.force)?;
     }
@@ -317,23 +310,8 @@ async fn to_box(
         source_name,
         if options.force { "1" } else { "0" }.to_string(),
     ];
-    let mut command = runtime::exec_command(options.box_name, &args)?;
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    let mut child = tokio::process::Command::from(command)
-        .kill_on_drop(true)
-        .spawn_guarded()?;
-    let mut stdin = child.stdin.take().expect("piped cp-recv stdin");
-    let mut stderr = child.stderr.take().expect("piped cp-recv stderr");
-    let stderr_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        let _ = tokio::io::AsyncReadExt::take(&mut stderr, 4096)
-            .read_to_end(&mut buf)
-            .await;
-        String::from_utf8_lossy(&buf).trim().to_string()
-    });
+    let mut helper = spawn_helper(options.box_name, &args, Stdio::piped(), Stdio::null())?;
+    let mut stdin = helper.child.stdin.take().expect("piped cp-recv stdin");
 
     let src_owned = host.map(Path::to_path_buf);
     let transfer = async move {
@@ -348,31 +326,39 @@ async fn to_box(
                 let _ = writer.0.blocking_send(Err(error));
             }
         });
+        let mut early_eof = false;
         while let Some(chunk) = rx.recv().await {
             let bytes = chunk?;
             if let Err(error) = stdin.write_all(&bytes).await {
                 if error.kind() == io::ErrorKind::BrokenPipe {
+                    early_eof = true;
                     break;
                 }
+                drop(rx);
+                drop(stdin);
                 return Err(error);
             }
         }
+        // Drop rx before awaiting anything so a blocked producer wakes up
+        // immediately instead of deadlocking when the guest exits early.
+        drop(rx);
         let _ = stdin.shutdown().await;
         drop(stdin);
-        let _ = producer.await;
-        if !child.wait().await?.success() {
+        if !early_eof {
+            let _ = producer.await;
+        }
+        if !helper.child.wait().await?.success() {
             return Err(io::Error::other("failed: copy helper failed"));
         }
         Ok(())
     };
 
     let result = tokio::select! {
-        result = tokio::time::timeout(TRANSFER_DEADLINE, transfer) =>
-            result.unwrap_or_else(|_| Err(io::Error::other("limit: copy transfer deadline"))),
+        result = transfer => result,
         _ = signals.recv() => Err(io::Error::new(io::ErrorKind::Interrupted, "copy interrupted")),
     };
-    let detail = stderr_task.await.unwrap_or_default();
-    finish_result(result, &detail, signals)
+    let detail = helper.stderr_task.await.unwrap_or_default();
+    finish_result(result, &detail, true, signals)
 }
 
 struct ChannelWriter(tokio::sync::mpsc::Sender<io::Result<Vec<u8>>>);
@@ -414,8 +400,10 @@ fn send_host_path(src: &Path, out: &mut impl Write) -> io::Result<()> {
     let meta = fs::symlink_metadata(src)?;
     let kind = meta.file_type();
     if kind.is_dir() {
+        let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        let dir = File::from(open(src, flags, Mode::empty())?);
         write_header(out, STREAM_DIR, b".")?;
-        send_host_dir(src, Path::new(""), out)?;
+        send_host_dir_fd(&dir, Path::new(""), out)?;
     } else if kind.is_symlink() {
         write_header(out, STREAM_SYMLINK, b".")?;
         let target = fs::read_link(src)?;
@@ -423,13 +411,21 @@ fn send_host_path(src: &Path, out: &mut impl Write) -> io::Result<()> {
         out.write_all(&(bytes.len() as u32).to_be_bytes())?;
         out.write_all(bytes)?;
     } else if kind.is_file() {
-        let tag = if meta.permissions().mode() & 0o111 == 0 {
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+            .open(src)?;
+        let fmeta = file.metadata()?;
+        if !fmeta.is_file() {
+            return Err(io::Error::other("spec: copy source changed type"));
+        }
+        let tag = if fmeta.permissions().mode() & 0o111 == 0 {
             STREAM_FILE
         } else {
             STREAM_EXECUTABLE
         };
         write_header(out, tag, b".")?;
-        send_host_file(src, out)?;
+        send_open_file(&mut file, fmeta.len(), out)?;
     } else {
         return Err(io::Error::other("spec: source is a special file"));
     }
@@ -437,50 +433,64 @@ fn send_host_path(src: &Path, out: &mut impl Write) -> io::Result<()> {
     out.flush()
 }
 
-fn send_host_dir(root: &Path, relative: &Path, out: &mut impl Write) -> io::Result<()> {
-    for entry in fs::read_dir(root.join(relative))? {
+/// Walk a host directory strictly through pinned directory descriptors and
+/// `O_NOFOLLOW`, so a concurrent rename inside a share can never redirect a
+/// read outside the directory tree.
+fn send_host_dir_fd(dir: &File, relative: &Path, out: &mut impl Write) -> io::Result<()> {
+    let mut iter = Dir::from_fd(dir.try_clone()?.into())?;
+    for entry in iter.iter() {
         let entry = entry?;
-        let path = relative.join(entry.file_name());
-        let bytes = path.as_os_str().as_bytes();
-        let full = root.join(&path);
-        let meta = fs::symlink_metadata(&full)?;
-        let kind = meta.file_type();
-        if kind.is_dir() {
-            write_header(out, STREAM_DIR, bytes)?;
-            send_host_dir(root, &path, out)?;
-        } else if kind.is_symlink() {
-            write_header(out, STREAM_SYMLINK, bytes)?;
-            let target = fs::read_link(&full)?;
-            let target = target.as_os_str().as_bytes();
-            out.write_all(&(target.len() as u32).to_be_bytes())?;
-            out.write_all(target)?;
-        } else if kind.is_file() {
-            let tag = if meta.permissions().mode() & 0o111 == 0 {
-                STREAM_FILE
-            } else {
-                STREAM_EXECUTABLE
-            };
-            write_header(out, tag, bytes)?;
-            send_host_file(&full, out)?;
-        } else {
-            return Err(io::Error::other("spec: source contains a special file"));
+        let raw_name = entry.file_name();
+        let name_bytes = raw_name.to_bytes();
+        if name_bytes == b"." || name_bytes == b".." {
+            continue;
+        }
+        let rel = relative.join(OsStr::from_bytes(name_bytes));
+        let rel_bytes = rel.as_os_str().as_bytes();
+        let stat = fstatat(dir, raw_name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+        match stat.st_mode & nix::libc::S_IFMT {
+            nix::libc::S_IFDIR => {
+                let child = open_dir_cstr(dir, raw_name)?;
+                write_header(out, STREAM_DIR, rel_bytes)?;
+                send_host_dir_fd(&child, &rel, out)?;
+            }
+            nix::libc::S_IFLNK => {
+                let target = readlinkat(dir, raw_name)?;
+                let target = target.as_bytes();
+                write_header(out, STREAM_SYMLINK, rel_bytes)?;
+                out.write_all(&(target.len() as u32).to_be_bytes())?;
+                out.write_all(target)?;
+            }
+            nix::libc::S_IFREG => {
+                let flags =
+                    OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+                let mut file = File::from(openat(dir, raw_name, flags, Mode::empty())?);
+                let fmeta = file.metadata()?;
+                if !fmeta.is_file() {
+                    return Err(io::Error::other("spec: copy source changed type"));
+                }
+                let tag = if fmeta.permissions().mode() & 0o111 == 0 {
+                    STREAM_FILE
+                } else {
+                    STREAM_EXECUTABLE
+                };
+                write_header(out, tag, rel_bytes)?;
+                send_open_file(&mut file, fmeta.len(), out)?;
+            }
+            _ => return Err(io::Error::other("spec: source contains a special file")),
         }
     }
     Ok(())
 }
 
-fn send_host_file(path: &Path, out: &mut impl Write) -> io::Result<()> {
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        return Err(io::Error::other("spec: copy source changed type"));
-    }
-    let size = meta.len();
+fn open_dir_cstr(parent: &File, name: &CStr) -> io::Result<File> {
+    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    Ok(openat(parent, name, flags, Mode::empty())?.into())
+}
+
+fn send_open_file(file: &mut File, size: u64, out: &mut impl Write) -> io::Result<()> {
     out.write_all(&size.to_be_bytes())?;
-    if io::copy(&mut Read::by_ref(&mut file).take(size), out)? != size {
+    if io::copy(&mut Read::by_ref(file).take(size), out)? != size {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
     Ok(())
@@ -492,9 +502,13 @@ fn write_header(out: &mut impl Write, tag: u8, bytes: &[u8]) -> io::Result<()> {
     out.write_all(bytes)
 }
 
-fn resolve_host_dest(dest: &Path, guest: &str) -> io::Result<(PathBuf, CString)> {
-    if fs::metadata(dest).is_ok_and(|meta| meta.is_dir()) {
-        let parent = fs::canonicalize(dest)?;
+/// Resolve a host destination without following a symlink at `dest`.
+/// Only a real directory at `dest` is entered; a symlink at `dest` is treated
+/// as an existing non-directory target inside `dest`'s parent.
+fn resolve_host_dest(dest: &Path, guest: &str) -> io::Result<(File, CString)> {
+    if fs::symlink_metadata(dest).is_ok_and(|meta| meta.file_type().is_dir()) {
+        let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+        let parent = File::from(open(dest, flags, Mode::empty())?);
         let trimmed = guest.trim_end_matches('/');
         let base = Path::new(trimmed)
             .file_name()
@@ -510,19 +524,46 @@ fn resolve_host_dest(dest: &Path, guest: &str) -> io::Result<(PathBuf, CString)>
         .file_name()
         .filter(|name| !name.is_empty())
         .ok_or_else(|| io::Error::other("spec: invalid destination path"))?;
-    let parent = fs::canonicalize(
+    let parent_path = fs::canonicalize(
         dest.parent()
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or(Path::new(".")),
     )?;
+    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+    let parent = File::from(open(&parent_path, flags, Mode::empty())?);
     Ok((parent, cstring(filename.as_bytes())?))
+}
+
+/// Recursively remove directory `name` under pinned `parent` without following
+/// any symlink or re-resolving any ancestor by path.
+fn remove_tree_at(parent: &File, name: &CStr) -> io::Result<()> {
+    let child = open_dir_cstr(parent, name)?;
+    {
+        let mut iter = Dir::from_fd(child.try_clone()?.into())?;
+        for entry in iter.iter() {
+            let entry = entry?;
+            let entry_name = entry.file_name();
+            let bytes = entry_name.to_bytes();
+            if bytes == b"." || bytes == b".." {
+                continue;
+            }
+            let stat = fstatat(&child, entry_name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+            if (stat.st_mode & nix::libc::S_IFMT) == nix::libc::S_IFDIR {
+                remove_tree_at(&child, entry_name)?;
+            } else {
+                unlinkat(&child, entry_name, UnlinkatFlags::NoRemoveDir)?;
+            }
+        }
+    }
+    drop(child);
+    unlinkat(parent.as_fd(), name, UnlinkatFlags::RemoveDir)?;
+    Ok(())
 }
 
 struct HostStaging {
     parent: File,
-    parent_path: PathBuf,
     name: CString,
-    path: PathBuf,
+    is_dir: bool,
     published: bool,
 }
 
@@ -537,16 +578,19 @@ impl HostStaging {
                 }
             })?;
         } else {
-            // Never follow a symlink at `target`: remove an existing real
-            // directory first, then atomically rename into place.
+            // Never follow a symlink at `target` and never re-resolve `parent`
+            // by path: remove an existing real directory (or non-directory when
+            // replacing with a directory) through the pinned `parent` fd.
             if let Ok(stat) = fstatat(
                 &self.parent,
                 target.as_c_str(),
                 AtFlags::AT_SYMLINK_NOFOLLOW,
-            ) && (stat.st_mode & nix::libc::S_IFMT) == nix::libc::S_IFDIR
-            {
-                let target_os = std::ffi::OsStr::from_bytes(target.as_bytes());
-                fs::remove_dir_all(self.parent_path.join(target_os))?;
+            ) {
+                if (stat.st_mode & nix::libc::S_IFMT) == nix::libc::S_IFDIR {
+                    remove_tree_at(&self.parent, target.as_c_str())?;
+                } else if self.is_dir {
+                    unlinkat(&self.parent, target.as_c_str(), UnlinkatFlags::NoRemoveDir)?;
+                }
             }
             renameat(
                 &self.parent,
@@ -563,14 +607,14 @@ impl HostStaging {
 impl Drop for HostStaging {
     fn drop(&mut self) {
         if !self.published {
-            match fs::symlink_metadata(&self.path) {
-                Ok(meta) if meta.file_type().is_dir() => {
-                    let _ = fs::remove_dir_all(&self.path);
-                }
-                Ok(_) => {
-                    let _ = fs::remove_file(&self.path);
-                }
-                Err(_) => {}
+            if self.is_dir {
+                let _ = remove_tree_at(&self.parent, self.name.as_c_str());
+            } else {
+                let _ = unlinkat(
+                    &self.parent,
+                    self.name.as_c_str(),
+                    UnlinkatFlags::NoRemoveDir,
+                );
             }
         }
     }
@@ -601,7 +645,12 @@ async fn expect_end_async(input: &mut (impl tokio::io::AsyncRead + Unpin)) -> io
     Err(io::Error::other("spec: trailing copy stream"))
 }
 
-fn finish_result(result: io::Result<()>, detail: &str, signals: &Signals) -> io::Result<i32> {
+fn finish_result(
+    result: io::Result<()>,
+    detail: &str,
+    allow_guest_exists: bool,
+    signals: &Signals,
+) -> io::Result<i32> {
     match result {
         Ok(()) => Ok(0),
         Err(error) if error.kind() == io::ErrorKind::Interrupted => {
@@ -616,7 +665,12 @@ fn finish_result(result: io::Result<()>, detail: &str, signals: &Signals) -> io:
                 && (error.kind() == io::ErrorKind::UnexpectedEof
                     || error.to_string().starts_with("failed:"))
             {
-                return Err(io::Error::other(terminal_text(trimmed)));
+                if allow_guest_exists && trimmed.starts_with("destination-exists:") {
+                    return Err(io::Error::other(terminal_text(trimmed)));
+                }
+                // Prefix untrusted guest diagnostics so box stderr cannot forge
+                // host-side refusal tokens.
+                return Err(io::Error::other(format!("box: {}", terminal_text(trimmed))));
             }
             if error.kind() == io::ErrorKind::UnexpectedEof {
                 return Err(io::Error::other("failed: truncated copy stream"));

@@ -357,7 +357,7 @@ pub(crate) fn build_plan(config: &Config, id: &str, root: &Path, image: &str) ->
         }],
     };
     mounts.extend(config.folders.iter().cloned());
-    let project_status = Some(crate::core::plan::ProjectStatus {
+    let project_status = Some(crate::core::plan::BoxProjectStatus {
         name: state::project_name(root),
         path: guest_utf8,
         mount: match config.mount {

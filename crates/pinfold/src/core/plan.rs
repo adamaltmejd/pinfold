@@ -47,12 +47,12 @@ pub struct Plan {
     /// Guest-facing project metadata for `/etc/pinfold/status.json`: set by
     /// the pi layer, never read from a box spec.
     #[serde(skip)]
-    pub project_status: Option<ProjectStatus>,
+    pub project_status: Option<BoxProjectStatus>,
 }
 
 /// Guest-facing project metadata written into `/etc/pinfold/status.json`.
 #[derive(Debug, Clone, Serialize)]
-pub struct ProjectStatus {
+pub struct BoxProjectStatus {
     pub name: String,
     pub path: String,
     pub mount: String,
