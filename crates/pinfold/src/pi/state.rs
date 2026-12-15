@@ -70,35 +70,28 @@ pub fn explicit_project(explicit: Option<&str>, flag: Option<&str>) -> io::Resul
 /// Resolve a project name from an explicit CLI argument, `-p`/`--project`, or
 /// the host `PINFOLD_PROJECT` environment variable.
 pub fn select_project(explicit: Option<&str>, flag: Option<&str>) -> io::Result<String> {
-    if let Some(name) = explicit_project(explicit, flag)? {
-        return Ok(name);
-    }
-    let Some(name) = std::env::var("PINFOLD_PROJECT")
-        .ok()
-        .filter(|v| !v.is_empty())
-    else {
-        return Err(io::Error::new(
+    optional_project(explicit, flag)?.ok_or_else(|| {
+        io::Error::new(
             io::ErrorKind::InvalidInput,
             "no project specified; pass a project name (e.g. `pinfold -p NAME -- CMD` or `pinfold start NAME`) or set PINFOLD_PROJECT",
-        ));
-    };
-    validate_name(&name)?;
-    Ok(name)
+        )
+    })
 }
 
 /// Like [`select_project`], returning `Ok(None)` when no project was named or
 /// set in `PINFOLD_PROJECT`.
 pub fn optional_project(explicit: Option<&str>, flag: Option<&str>) -> io::Result<Option<String>> {
-    if explicit.is_none()
-        && flag.is_none()
-        && std::env::var("PINFOLD_PROJECT")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .is_none()
-    {
-        return Ok(None);
+    if let Some(name) = explicit_project(explicit, flag)? {
+        return Ok(Some(name));
     }
-    select_project(explicit, flag).map(Some)
+    let Some(name) = std::env::var("PINFOLD_PROJECT")
+        .ok()
+        .filter(|v| !v.is_empty())
+    else {
+        return Ok(None);
+    };
+    validate_name(&name)?;
+    Ok(Some(name))
 }
 
 /// Where the project's files appear in the box: `/work/<name>`.

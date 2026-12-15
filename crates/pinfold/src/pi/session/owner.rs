@@ -306,14 +306,11 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         // Commit before acknowledgement, including when that acknowledgement is lost.
         let reply = if keep { Reply::Kept { name: plan.name.clone(), generation: run_id.clone(), rex: status } }
             else { Reply::Admitted { name: plan.name.clone(), generation: run_id.clone() } };
-        let acknowledged = if keep {
-            wire::write::<Reply>(&mut writer, reply).await
-        } else {
-            leases.insert(0, writer);
-            wire::write::<Reply>(leases.get_mut(&0).expect("initial lease"), reply).await
-        };
+        let acknowledged = wire::write::<Reply>(&mut writer, reply).await;
         drop(launch);
-        if !keep && acknowledged.is_err() { leases.remove(&0); }
+        if !keep && acknowledged.is_ok() {
+            leases.insert(0, writer);
+        }
         serve(box_, &locator, &project, resolved.snapshot, control, leases, keep, relay, &mut signals).await
         }.await;
         initial.abort(); let _ = initial.await;
@@ -439,10 +436,10 @@ async fn serve(
                         },
                         Request::Join { .. } => {
                             let id = next; next += 1;
-                            let (reader, writer) = stream.into_split();
+                            let (reader, mut writer) = stream.into_split();
+                            let reply = wire::write::<Reply>(&mut writer, Reply::Admitted { name: locator.name.clone(), generation: generation.clone() }).await;
+                            if reply.is_err() { continue; }
                             leases.insert(id, writer);
-                            let reply = wire::write::<Reply>(leases.get_mut(&id).expect("registered lease"), Reply::Admitted { name: locator.name.clone(), generation: generation.clone() }).await;
-                            if reply.is_err() { leases.remove(&id); continue; }
                             control.tasks.spawn(watch_departure(reader, id, control.events.clone()));
                         }
                         _ => unreachable!(),

@@ -325,10 +325,17 @@ pub(crate) enum ProjectStatus {
 
 /// Observe the existing owner without admitting a client or recovering stale state.
 pub(crate) fn project_status(project: &str) -> io::Result<ProjectStatus> {
-    let locator = match read_locator(project)? {
-        Some(locator) if locator.generation.is_some() => locator,
-        _ if ownership::lock_alive(&launch_key(project))? => return Ok(ProjectStatus::Starting),
-        Some(_) => return Ok(ProjectStatus::Unavailable),
+    let (locator, generation) = match read_locator(project)? {
+        Some(locator) => match locator.generation.clone() {
+            Some(generation) => (locator, generation),
+            None if ownership::lock_alive(&launch_key(project))? => {
+                return Ok(ProjectStatus::Starting);
+            }
+            None => return Ok(ProjectStatus::Unavailable),
+        },
+        None if ownership::lock_alive(&launch_key(project))? => {
+            return Ok(ProjectStatus::Starting);
+        }
         None => return Ok(ProjectStatus::Stopped),
     };
     let deadline = std::time::Instant::now() + Duration::from_secs(1);
@@ -339,15 +346,14 @@ pub(crate) fn project_status(project: &str) -> io::Result<ProjectStatus> {
             .ok_or_else(timed_out)
     };
     let result = (|| -> io::Result<Reply> {
-        let generation = locator.generation.as_deref().ok_or_else(unavailable)?;
-        let mut stream = sockets::Sockets::open(generation)?.connect_control_until(deadline)?;
+        let mut stream = sockets::Sockets::open(&generation)?.connect_control_until(deadline)?;
         wire::peer(&stream)?;
         stream.set_write_timeout(Some(remaining()?))?;
         wire::write_blocking(
             &mut stream,
             Request::Probe {
                 project: project.to_string(),
-                generation: generation.to_string(),
+                generation: generation.clone(),
                 roots: Roots::resolve()?,
             },
         )?;
@@ -364,9 +370,9 @@ pub(crate) fn project_status(project: &str) -> io::Result<ProjectStatus> {
             })
         }
         Ok(Reply::Starting {}) => Ok(ProjectStatus::Starting),
-        Ok(Reply::Draining { generation }) if Some(&generation) == locator.generation.as_ref() => {
-            Ok(ProjectStatus::Stopping)
-        }
+        Ok(Reply::Draining {
+            generation: draining,
+        }) if draining == generation => Ok(ProjectStatus::Stopping),
         // The owner publishes its generation before it admits its first client.
         Err(error)
             if !matches!(

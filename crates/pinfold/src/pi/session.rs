@@ -363,13 +363,26 @@ pub(crate) fn run(project_flag: Option<&str>, args: &[String]) -> io::Result<i32
     client(&project, Some(args))
 }
 
-pub(crate) fn start(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
+fn select_optional_arg(
+    verb: &str,
+    project_flag: Option<&str>,
+    args: &[String],
+) -> io::Result<String> {
     let explicit = match args {
         [] => None,
         [name] if !name.is_empty() && !name.starts_with('-') => Some(name.as_str()),
-        _ => return Err(cli::usage("start", "start takes at most a project name")),
+        _ => {
+            return Err(cli::usage(
+                verb,
+                &format!("{verb} takes at most a project name"),
+            ));
+        }
     };
-    let project = state::select_project(explicit, project_flag)?;
+    state::select_project(explicit, project_flag)
+}
+
+pub(crate) fn start(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
+    let project = select_optional_arg("start", project_flag, args)?;
     client(&project, None)
 }
 
@@ -500,12 +513,7 @@ async fn finish_client(
 }
 
 pub(crate) fn stop(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
-    let explicit = match args {
-        [] => None,
-        [name] if !name.is_empty() && !name.starts_with('-') => Some(name.as_str()),
-        _ => return Err(cli::usage("stop", "stop takes at most a project name")),
-    };
-    let project = state::select_project(explicit, project_flag)?;
+    let project = select_optional_arg("stop", project_flag, args)?;
     let executor = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
