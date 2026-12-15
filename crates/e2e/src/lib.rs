@@ -308,7 +308,6 @@ impl TestEnv {
     /// `pinfold` with this test's roots and no inherited `PINFOLD_*`.
     pub fn command(&self) -> Command {
         let mut command = self.roots.command();
-        // Outside any project, so no command discovers this checkout.
         command.current_dir(&self.root);
         command
     }

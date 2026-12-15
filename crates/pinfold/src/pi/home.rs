@@ -120,7 +120,9 @@ pub(crate) fn run(
             // Held through the record's publication: `clean --idle` cannot remove
             // the state before the box claims its disk, and no start joins.
             let Some(_ownership) = session::home_ownership(project_name, &mut signals).await? else {
-                let line = "home-skipped: the project box is running; run `pinfold stop`, then `pinfold build` again";
+                let line = format!(
+                    "home-skipped: the project box is running; run `pinfold stop {project_name}`, then `pinfold build {project_name}` again"
+                );
                 if forced {
                     return Err(io::Error::other(line));
                 }

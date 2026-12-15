@@ -43,7 +43,7 @@ impl std::fmt::Display for MissingManagedImage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "image {} is missing; run `pinfold build`",
+            "image {} is missing; run `pinfold build NAME`",
             self.reference
         )
     }
@@ -141,7 +141,7 @@ pub(crate) fn outdated_images(
         };
         if let Some(reason) = reason {
             warnings.push(format!(
-                "pinfold: image-outdated: image {} {reason}; run `pinfold build`",
+                "pinfold: image-outdated: image {} {reason}; run `pinfold build {project}`",
                 info.reference
             ));
         }

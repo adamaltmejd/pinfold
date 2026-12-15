@@ -26,15 +26,18 @@ pub const WORK: &str = "/work";
 /// Maximum byte length of a project name.
 const MAX_NAME_LEN: usize = 32;
 
-/// Validate a project name: `[A-Za-z0-9][A-Za-z0-9._-]*`, up to 32 bytes.
+/// Validate a project name: `[a-z0-9][a-z0-9._-]*`, up to 32 bytes.
+/// Lowercase-only avoids case-insensitive filesystem collisions on macOS
+/// (where sha256-keyed locks would otherwise differ while disks/dirs collide)
+/// and satisfies OCI image repository naming.
 pub fn validate_name(name: &str) -> io::Result<()> {
-    if name.len() <= MAX_NAME_LEN && crate::core::plan::valid_name(name) {
+    if name.len() <= MAX_NAME_LEN && crate::core::profile::check_name("project", name).is_ok() {
         Ok(())
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "spec: invalid project name {:?} (use 1–{MAX_NAME_LEN} ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit)",
+                "spec: invalid project name {:?} (use 1–{MAX_NAME_LEN} lowercase ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit)",
                 terminal_text(name)
             ),
         ))

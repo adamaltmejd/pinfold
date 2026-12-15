@@ -99,7 +99,10 @@ pub(super) fn join_changed(
     }
     changed(
         fields,
-        "This command requests different settings from the running box. Restore the original settings to join it, or finish active sessions and run `pinfold stop` before retrying with the new settings.",
+        &format!(
+            "This command requests different settings from the running box. Restore the original settings to join it, or finish active sessions and run `pinfold stop {}` before retrying with the new settings.",
+            locator.project
+        ),
     )
 }
 

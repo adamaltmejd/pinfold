@@ -230,9 +230,9 @@ pub(super) async fn locked_discovery(
 /// an orphan box.
 pub(super) fn discover(project: &str, resolve: bool) -> io::Result<(Option<Locator>, bool)> {
     let unclean = || {
-        io::Error::other(
-            "owner-unavailable: the project's last box ended uncleanly; `pinfold stop` or `pinfold clean` resolves it",
-        )
+        io::Error::other(format!(
+            "owner-unavailable: the project's last box ended uncleanly; `pinfold stop {project}` or `pinfold clean` resolves it"
+        ))
     };
     let locator = read_locator(project)?;
     let claims = matching_claims(project)?;
