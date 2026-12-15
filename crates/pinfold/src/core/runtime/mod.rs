@@ -107,9 +107,8 @@ pub struct DiskInfo {
 /// Metadata for one command, independent of the box's environment.
 #[derive(Default)]
 pub struct ExecContext<'a> {
-    /// A project command's guest project root and its working directory
-    /// relative to it.
-    pub project_directory: Option<(&'a Path, &'a Path)>,
+    /// A project command's guest project root (`/work/<name>`).
+    pub project_directory: Option<&'a Path>,
     pub tty: bool,
     pub agent: Option<&'a str>,
     pub cancel: Option<&'a AtomicBool>,

@@ -70,10 +70,31 @@ pub fn clean(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
             age,
             scope: Scope::All,
         }),
-        (Some(age), false) => Some(Idle {
-            age,
-            scope: Scope::Project(crate::pi::state::select_project(explicit, project_flag)?),
-        }),
+        (Some(age), false) => {
+            if let (Some(pos), Some(flag)) = (explicit, project_flag)
+                && pos != flag
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "conflicting project names {:?} and {:?}",
+                        terminal_text(flag),
+                        terminal_text(pos)
+                    ),
+                ));
+            }
+            let Some(name) = explicit.or(project_flag) else {
+                return Err(usage(
+                    "clean",
+                    "--idle AGE requires a project NAME (or --all-projects); PINFOLD_PROJECT is not used for cleanup",
+                ));
+            };
+            crate::pi::state::validate_name(name)?;
+            Some(Idle {
+                age,
+                scope: Scope::Project(name.to_string()),
+            })
+        }
     };
     let plan = CleanPlan::measure(idle.as_ref())?;
     let total = human_size(plan.total());

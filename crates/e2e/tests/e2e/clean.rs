@@ -141,9 +141,26 @@ fn cleanup_removes_only_pinfolds_garbage() {
         "clean --dry-run removed {}",
         unpinned.display()
     );
-    // From another project's folder, `--idle` keeps the idle project.
+    // `--idle` without an explicit NAME or --all-projects is refused even when
+    // PINFOLD_PROJECT is set, and keeps the idle project.
+    let implicit = run(
+        &mut idle.project.command(&["clean", "--idle", "0s"]),
+        COMMAND,
+    );
+    assert_ne!(
+        implicit.code, 0,
+        "clean --idle without explicit NAME: {implicit:?}"
+    );
+    for path in idle.state() {
+        assert!(
+            path.exists(),
+            "{} after refused implicit clean",
+            path.display()
+        );
+    }
+    // Naming the live project keeps the idle project.
     let scoped = run(
-        &mut live.project.command(&["clean", "--idle", "0s"]),
+        env.command().args(["clean", "--idle", "0s", &live.id]),
         COMMAND,
     );
     assert_eq!(scoped.code, 0, "{scoped:?}");
@@ -156,9 +173,9 @@ fn cleanup_removes_only_pinfolds_garbage() {
     assert!(!has_image(&env, &retired), "clean kept {retired}");
     assert!(has_image(&env, &idle_agent), "clean removed {idle_agent}");
     assert!(has_image(&env, &boxed_id), "clean removed {boxed_id}");
-    // From its own folder, it removes it.
+    // Naming the idle project removes it.
     let cleaned = run(
-        &mut idle.project.command(&["clean", "--idle", "0s"]),
+        env.command().args(["clean", "--idle", "0s", &idle.id]),
         COMMAND,
     );
     assert_eq!(cleaned.code, 0, "{cleaned:?}");
