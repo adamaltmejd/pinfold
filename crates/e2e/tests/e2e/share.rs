@@ -200,6 +200,9 @@ fn share_reaches_only_its_folder(env: &TestEnv, project: &Project) {
     symlink(&secret, shared.join("out")).unwrap();
     fs::write(shared.join("inside"), "inside\n").unwrap();
 
+    // Sabotage (not run): in pi/config.rs's `admit_folder`, drop the
+    // `source_beneath(&project, host)` check for `MountKind::Share`. This
+    // start then either succeeds or fails without the `spec` token.
     // A share folder containing the project root is refused as `spec`.
     let project_parent = fs::canonicalize(project.root().parent().unwrap()).unwrap();
     fs::write(
