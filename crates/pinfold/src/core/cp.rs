@@ -529,7 +529,7 @@ fn resolve_host_dest(dest: &Path, guest: &str) -> io::Result<(File, CString)> {
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or(Path::new(".")),
     )?;
-    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC;
+    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
     let parent = File::from(open(&parent_path, flags, Mode::empty())?);
     Ok((parent, cstring(filename.as_bytes())?))
 }
@@ -538,21 +538,24 @@ fn resolve_host_dest(dest: &Path, guest: &str) -> io::Result<(File, CString)> {
 /// any symlink or re-resolving any ancestor by path.
 fn remove_tree_at(parent: &File, name: &CStr) -> io::Result<()> {
     let child = open_dir_cstr(parent, name)?;
+    let mut entries = Vec::new();
     {
         let mut iter = Dir::from_fd(child.try_clone()?.into())?;
         for entry in iter.iter() {
             let entry = entry?;
-            let entry_name = entry.file_name();
-            let bytes = entry_name.to_bytes();
+            let bytes = entry.file_name().to_bytes();
             if bytes == b"." || bytes == b".." {
                 continue;
             }
-            let stat = fstatat(&child, entry_name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
-            if (stat.st_mode & nix::libc::S_IFMT) == nix::libc::S_IFDIR {
-                remove_tree_at(&child, entry_name)?;
-            } else {
-                unlinkat(&child, entry_name, UnlinkatFlags::NoRemoveDir)?;
-            }
+            entries.push(entry.file_name().to_owned());
+        }
+    }
+    for entry_name in entries {
+        let stat = fstatat(&child, entry_name.as_c_str(), AtFlags::AT_SYMLINK_NOFOLLOW)?;
+        if (stat.st_mode & nix::libc::S_IFMT) == nix::libc::S_IFDIR {
+            remove_tree_at(&child, entry_name.as_c_str())?;
+        } else {
+            unlinkat(&child, entry_name.as_c_str(), UnlinkatFlags::NoRemoveDir)?;
         }
     }
     drop(child);

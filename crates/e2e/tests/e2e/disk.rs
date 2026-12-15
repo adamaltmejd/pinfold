@@ -246,10 +246,9 @@ fn disk_export_writes_only_a_new_destination() {
     // becomes 0644.
     // Sabotage: in core/cp.rs's `resolve_host_dest`, replace
     // `fs::symlink_metadata` with `fs::metadata`. `box cp` to `link_dest`
-    // (a symlink to `outside_dir`) then follows the symlink and writes
-    // `outside_dir/payload` instead of refusing `destination-exists`, and
-    // `box cp --force` writes into `outside_dir` instead of replacing
-    // `link_dest` itself.
+    // (a symlink to `outside_dir`) then takes the directory branch and fails
+    // the `O_NOFOLLOW` open with ELOOP instead of refusing `destination-exists`
+    // (or replacing `link_dest` under `--force`).
     // Export into a new destination and `box cp` into a real host directory
     // are the positive controls.
     base_image();
