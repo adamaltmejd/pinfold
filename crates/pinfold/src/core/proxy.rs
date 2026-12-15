@@ -558,36 +558,33 @@ fn route(
     if request.expect == Some(false) {
         return deny(client, 417, "expectation unsupported");
     }
-    let mut scope_removals = Vec::new();
+    let mut remove = Vec::new();
     if let Some(scope) = upstream.scope() {
         if let Err((status, reason)) = check_scope(scope, request) {
             return deny(client, status, reason);
         }
         if !scope.methods.is_empty() {
-            scope_removals.extend([
+            remove.extend([
                 "X-HTTP-Method-Override",
                 "X-HTTP-Method",
                 "X-Method-Override",
             ]);
         }
         if !scope.paths.is_empty() {
-            scope_removals.extend(["X-Original-URL", "X-Rewrite-URL"]);
+            remove.extend(["X-Original-URL", "X-Rewrite-URL"]);
         }
     }
-    let mut remove = if matches!(
+    if matches!(
         upstream,
         Upstream::Inject { login: true, .. } | Upstream::Codex { .. }
     ) {
         match login_removals(request) {
-            Ok(remove) => remove,
+            Ok(login) => remove.extend(login),
             Err((status, reason)) => {
                 return deny(client, status, reason);
             }
         }
-    } else {
-        Vec::new()
-    };
-    remove.extend(scope_removals);
+    }
     let (target, host, base_path, headers) = match upstream {
         Upstream::Address(target) => (target, &request.authority, "", Cow::Borrowed(&[][..])),
         Upstream::Inject {
