@@ -7,16 +7,14 @@ writable (`share`).
 Network egress goes through an allowlisting proxy.
 
 - **Interactive:** `pinfold -p NAME -- pi`, `pinfold -p NAME -- claude`, `pinfold -p NAME -- codex`, `pinfold -p NAME -- agy` or `pinfold -p NAME -- sh` (or set `PINFOLD_PROJECT=NAME`).
-- **List projects:** `pinfold list` (or bare `pinfold`).
+- **List projects:** `pinfold list` (or bare `pinfold` when `PINFOLD_PROJECT` is unset).
 - **Copy files:** `pinfold cp NAME:path .` / `pinfold cp local NAME:path` (or `:path` when `PINFOLD_PROJECT` is set).
 - **From another agent:** `pinfold -p NAME -- pi -p` (see below).
 - Spec: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
-With an opt-in `share` folder mount, the box can delete or corrupt shared files
-and Git history, and host tools can run box-written content, Git hooks and
-configuration included. See [Mounts](docs/ARCHITECTURE.md#mounts),
-[Terms](docs/ARCHITECTURE.md#terms) and the
-[threat model](docs/ARCHITECTURE.md#threat-model).
+Opt-in `share` mounts let the box modify shared files and Git history, and host
+tools can run box-written content; see [Mounts](docs/ARCHITECTURE.md#mounts) and
+the [threat model](docs/ARCHITECTURE.md#threat-model).
 
 ## Requirements
 
@@ -32,17 +30,13 @@ mkdir -p ~/.local/bin
 install -m 0755 pinfold-*-aarch64-apple-darwin ~/.local/bin/pinfold
 ```
 
-Upgrade with `pinfold update` (close active boxes first;
-`PINFOLD_NO_UPDATE_CHECK=1` disables daily update and bundled-profile notices;
-[Updates](docs/ARCHITECTURE.md#updates)). `--check` only reports the latest
-release.
+Upgrade with `pinfold update` (`--check` checks only; close active boxes and
+commands first; [Updates](docs/ARCHITECTURE.md#updates)).
 
 The binary is not notarized. Clear a browser download's quarantine
 with `xattr -d com.apple.quarantine pinfold-*`.
 
-Or build from a checkout (`rust-toolchain.toml` pins the toolchain; needs
-`zig` and `cargo-zigbuild` via `cargo install cargo-zigbuild` to cross-build
-the embedded Linux guest init):
+Or build from a checkout (requires `zig` and `cargo install cargo-zigbuild`):
 
 ```sh
 mkdir -p ~/.local/bin
@@ -60,11 +54,10 @@ Start Pi in a named project (or set `PINFOLD_PROJECT=myproj`, e.g. with `direnv`
 pinfold -p myproj -- pi
 ```
 
-On the first interactive `pinfold -p NAME -- CMD` or `pinfold start NAME`, choose a
-profile (unless `PINFOLD_PROFILE` is set),
-then confirm. If the managed image is missing, pinfold offers to run
-`pinfold build NAME` (needs network), then continues; an explicit `image`
-must exist locally. Rebuild with `pinfold build NAME` on `image-outdated`.
+The first interactive `pinfold -p NAME -- CMD` or `pinfold start NAME` prompts
+for a profile and offers to build a missing managed image (needs network); an
+explicit `image` must exist locally. Rebuild with `pinfold build NAME` on
+`image-outdated`.
 
 Inspect state and commands with `pinfold`, `pinfold list`, `pinfold config NAME`, `pinfold events NAME`,
 `pinfold stat NAME`, `pinfold doctor`, and `pinfold --help`.
@@ -75,9 +68,9 @@ For scripts, prepare the project first with `pinfold config edit NAME` and
 commented examples when missing. A project recipe is a
 `Containerfile` beside it.
 
-Persistent disks (`/home/pinfold` and `/work`) default to `64G`;
-configure sizes before creation ([Configuration](docs/ARCHITECTURE.md#configuration))
-or manage them with `pinfold disk` ([Disks](docs/ARCHITECTURE.md#disks)).
+Persistent disks (`/home/pinfold` and `/work`) default to `64G`; see
+[Configuration](docs/ARCHITECTURE.md#configuration) and
+[Disks](docs/ARCHITECTURE.md#disks).
 
 **Where an agent's login lives.**
 
@@ -122,18 +115,15 @@ Sessions share one running project box; config changes apply after
 `pinfold stop` ([pi layer](docs/ARCHITECTURE.md#pi-layer)).
 
 Arguments after `--` pass literally; command exit codes pass through (pinfold
-failures exit 125 on stderr).
+failures print to stderr and exit 125).
 
 The `default` profile installs `pi`, `claude`, `codex`, `codex-code-mode-host`,
-and `agy` on `PATH` from `agents/Containerfile`; `pinfold build` updates them
-while reusing unchanged lower stages (`--no-cache` rebuilds all stages;
-[Profiles](docs/ARCHITECTURE.md#profiles)). `cat /opt/pinfold/agents/install.txt`
-shows installed versions.
+and `agy` on `PATH` (`cat /opt/pinfold/agents/install.txt` shows versions);
+`pinfold build NAME [--no-cache]` updates them ([Images](docs/ARCHITECTURE.md#images)).
 
-The project disk mounts at `/work` (`/work/<name>`, `$PINFOLD_PROJECT` inside
-the box). Projects are identified by name, independent of any host directory
-([pi layer](docs/ARCHITECTURE.md#pi-layer)). Transfer files or directories
-live with `pinfold cp`:
+A project's working directory is `/work/<name>` (`$PINFOLD_PROJECT` in the box;
+[pi layer](docs/ARCHITECTURE.md#pi-layer)). Transfer files live with
+`pinfold cp`:
 
 ```sh
 pinfold cp myproj:path/in/box .                   # copy a file or directory out
@@ -143,9 +133,9 @@ pinfold cp ./local-file myproj:path/in/box        # copy a file or directory in
 
 (When `PINFOLD_PROJECT=myproj` is set on the host, `:path/in/box` targets `myproj`.)
 
-Save a stopped disk with `pinfold disk export NAME DEST [--image IMAGE]` (build
-the default image with `pinfold build --profile base`; exported files are
-untrusted; [Disks](docs/ARCHITECTURE.md#disks)).
+Export a stopped disk with `pinfold disk export NAME DEST [--image IMAGE]`
+(default image needs `pinfold build --profile base`;
+[Disks](docs/ARCHITECTURE.md#disks)).
 
 To use another local image with a profile's settings:
 
@@ -157,17 +147,15 @@ image = "localhost/pinfold/image-research-tools:latest"
 ### Your own profile
 
 Profiles live in `~/.config/pinfold/profiles/NAME/` (`pinfold profile` lists
-them) and do not inherit `base`'s settings or files. Copy `default` with
-`pinfold profile new mine` and append to its `Containerfile`:
+them). Copy `default` with `pinfold profile new mine` and append to its
+`Containerfile`:
 
 ```dockerfile
 # ~/.config/pinfold/profiles/mine/Containerfile
 RUN apt-get update && apt-get install -y --no-install-recommends tree && rm -rf /var/lib/apt/lists/*
 ```
 
-Run `pinfold build --profile mine` to build `base`, `mine`, and
-`mine/agents/Containerfile`; `share/` is built into `/opt/pinfold/profile`
-([Profiles](docs/ARCHITECTURE.md#profiles)).
+Run `pinfold build --profile mine` to build it ([Profiles](docs/ARCHITECTURE.md#profiles)).
 
 Keep Pi settings, extensions, and skills under `home/` and `share/`.
 
@@ -179,9 +167,9 @@ during `pinfold build` (`--home` forces a rerun; [Home step](docs/ARCHITECTURE.m
 A coding agent on the host can delegate to pi in a box:
 
 ```sh
-pinfold -- pi -p "TASK" </dev/null              # answer on stdout, pi's exit code
-pinfold -- pi -p --continue "FOLLOW-UP" </dev/null
-pinfold cp :path/to/output .                    # copy deliverables back to the host
+pinfold -p NAME -- pi -p "TASK" </dev/null          # answer on stdout, pi's exit code
+pinfold -p NAME -- pi -p --continue "FOLLOW-UP" </dev/null
+pinfold cp NAME:path/to/output .                    # copy deliverables back to the host
 ```
 
 Treat the box's output and files as untrusted. The
@@ -215,7 +203,7 @@ All commands reuse the project home and project disk. To start fresh:
 3. Run `pinfold disk rm NAME` sequentially for each disk; never delete state or
    disk files directly.
 
-Run `pinfold clean [--dry-run]` to reclaim space, or `--idle AGE [--all-projects]`
+Run `pinfold clean [--dry-run]` to reclaim space, or `--idle AGE (NAME|--all-projects)`
 for idle projects ([Maintenance](docs/ARCHITECTURE.md#maintenance)).
 
 ## Configuration
@@ -255,8 +243,8 @@ For disposable Rust build outputs:
 PINFOLD_ENV_CARGO_TARGET_DIR=/tmp/pinfold-target pinfold -- pi
 ```
 
-`/tmp` is an ephemeral 64 GiB scratch disk; save deliverables in the project
-folder and commit them to cross.
+`/tmp` is an ephemeral 64 GiB scratch disk; save deliverables under
+`/work/<name>` and copy them out with `pinfold cp`.
 
 ### GitHub access
 

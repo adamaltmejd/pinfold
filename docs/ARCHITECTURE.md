@@ -16,9 +16,9 @@ _Avoid_: sandbox, container, run
 
 **Box spec**: the JSON a caller gives `box up`.
 
-**Project**: a named, host-free workspace identified by its project name
+**Project**: a named, host-free unit identified by its project name
 (valid `[a-z0-9][a-z0-9._-]*`, up to 32 bytes). Selected on the CLI
-(`NAME` or `-p NAME`) or via `PINFOLD_PROJECT`; pinfold never discovers a
+(`NAME`, `-p NAME` / `--project NAME`) or via `PINFOLD_PROJECT`; pinfold never discovers a
 project from the host working directory.
 _Avoid_: repo, workspace
 
@@ -74,8 +74,7 @@ Not protected:
   contents to the box, which can send them to any allowed host. A folder
   whose path lies inside a directory another box can write, or under a
   home directory reached through such a directory, is chosen by that box.
-  A bind mount of part of a project or a protected path is not recognized
-  as inside it. A share folder is also a share.
+  A bind mount of a protected path is not recognized as inside it.
 - An agent with a model API can put the project's contents, or any
   share's, in a prompt to an allowed model endpoint.
 - A share exposes all its readable contents, including ignored and untracked
@@ -96,17 +95,9 @@ Not protected:
   filters already configured on the host. The box writes Git hooks and
   configuration that run on the host at the user's next Git command.
   Matching ownership is no defense because box work uses the host uid.
-- Host and box Git in one share. A host Git command that rewrites the index
-  (`git status`, `git diff`, `git add`, `git commit`) while the box uses Git
-  can make a box commit record other files as deleted and exit 0.
-  `GIT_OPTIONAL_LOCKS=0` stops host `git status`, not `git diff`, from
-  rewriting the index. Host commits while the box commits still drop
-  commits from the branch and record files as deleted, and a box commit
-  within about a second of a host commit can drop the host commit.
-  Lost commits survive only in the reflog or as dangling objects, if at all.
-- There is no cross-box coordination. A box-created nested `.git` in a shared
-  host directory can change the project selected by discovery and cause a
-  missing-configuration refusal.
+- Host and box Git in one share: concurrent index or commit writes can drop
+  commits or mark files deleted.
+- There is no cross-box coordination.
 - Symlinks resolve in the guest namespace and do not grant access to an
   otherwise unmounted host path; they can reach other paths already
   available in the box. Host tools following box-written symlinks can reach
@@ -584,7 +575,7 @@ cleanup removes the run's directory:
 
 The record never holds an env value, a header name,
 value or prefix, a login token, argv or command output. `env` lists the
-names of the variables the box got, never their values: the declared ones,
+names of the variables the box got: the declared ones,
 pinfold's own default `PINFOLD_ALLOW`, a github login route's variables,
 the three trust variables for a box with a routed host (Egress proxy)
 and, for a project box, `PINFOLD_PROJECT` (pi layer).
@@ -747,7 +738,7 @@ unmount. No guest process uses the network for time.
   changed, not after process-killing signals. Diagnostics are never written
   to a file. The detached owner uses `/` as its working directory and retains only
   configuration roots/selectors, referenced static sources and PATH needed
-  by runtime and Git helpers.
+  by runtime and host helpers.
   Framed streams bound queued data with
   consumption credits. Command input cannot block window changes or status.
   Non-TTY execution preserves separate
@@ -1405,8 +1396,7 @@ VZ's Linux boot loader. Its root disk is its first block device.
   and shell setup, with no agents, agent seeds or allowlist. `default`
   builds on it and adds the agents' home seeds, its `share/`,
   `agents/Containerfile` and the agents' hosts as its `allow`
-  (`profile/default/pinfold.toml`). A project that names no profile gets
-  `default`. A user profile with the same name replaces the whole
+  (`profile/default/pinfold.toml`). A user profile with the same name replaces the whole
   built-in; a user `base` is also what every other profile builds on.
 - A profile is complete: its `pinfold.toml`, `home/`, `share/`,
   `agents/` and `home.sh` are its own, and nothing of `base`'s or another profile's
@@ -1987,7 +1977,7 @@ pinfold build [NAME|--profile NAME] [--no-cache] [--home]   build a project's im
 pinfold profile [list]           list profiles: editable directory or built in
 pinfold profile new NAME [--from PROFILE]   copy a profile to edit as files
 pinfold disk list|rm|resize|export … [--json]   list, remove, resize or export managed disks (Disks)
-pinfold clean [--dry-run] [--idle AGE (NAME|--all-projects)]   reclaim unused disk space; --idle AGE also removes an explicitly named project's state and disks if not run for AGE (a whole number and `s`, `m`, `h` or `d`), --all-projects every such project's
+pinfold clean [--dry-run] [--idle AGE (NAME|--all-projects)]   reclaim unused disk space (Maintenance)
 pinfold doctor [NAME] [--artifacts] [--json]   diagnose this host and optional project, or list artifact pins
 pinfold update [--check]         check for a release, or download and install it
 pinfold config [NAME] [--json]   selected project settings and image
