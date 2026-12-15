@@ -17,11 +17,9 @@ connection also retains the project box.
 
 **Box spec**: the JSON a caller gives `box up`.
 
-**Project**: a main Git checkout’s canonical root, including its linked
-worktrees beneath that root, else the canonical invoking folder. A linked
-worktree is admitted only when its common Git directory is that main root’s
-`.git`. External linked worktrees and separate Git directories are
-refused. A moved or renamed project has a new identity and no configuration.
+**Project**: a main Git checkout’s canonical root, else the canonical invoking
+folder. Linked worktrees and separate Git directories are refused as
+`worktree`. A moved or renamed project has a new identity and no configuration.
 _Avoid_: repo, workspace
 
 **Project name**: the project root's folder name, each character outside
@@ -115,9 +113,9 @@ Not protected:
   commits from the branch and record files as deleted, and a box commit
   within about a second of a host commit can drop the host commit.
   Lost commits survive only in the reflog or as dangling objects, if at all.
-- There is no cross-box coordination. A box-created nested `.git` can change
-  the project selected by discovery, including a linked worktree’s selected
-  main root, and cause a missing-configuration refusal.
+- There is no cross-box coordination. A box-created nested `.git` in a shared
+  host directory can change the project selected by discovery and cause a
+  missing-configuration refusal.
 - Symlinks resolve in the guest namespace and do not grant access to an
   otherwise unmounted host path; they can reach other paths already
   available in the box. Host tools following box-written symlinks can reach
@@ -1735,9 +1733,9 @@ Automatic, never prompting:
   admission refusal runs no pass. Project commands defer it until their
   session lease has ended.
   `start` runs it after keep is committed, without a client lease.
-  The Git remote helper defers it until the running owner’s mount decision
-  and the configuration's loading and protected-path check. A refusal
-  before then, a share refusal included, runs no pass. Signal handlers are installed before this deferred maintenance.
+  The Git remote helper defers it until the configuration's loading and
+  protected-path check. A refusal before then runs no pass. Signal handlers are
+  installed before this deferred maintenance.
 
 A run is inactive when its generation owns no lifetime lock. An inactive
 run's directory goes when its newest file is older than 14 days; then,
@@ -1770,7 +1768,7 @@ of NAME, whatever its age, and no other name's.
   `disk list` gives it as origin. Neither removes a project with a live
   box (one whose owner holds its generation's lifetime lock) or with a
   dead box clean failed to remove. Where project commands would refuse
-  the folder (outside a project, a linked worktree of a disk project), or
+  the folder (outside a project, a linked worktree), or
   for a folder with no project state, `--idle` removes no project and
   says so in one line. The listing names each project it removes by its
   recorded checkout. A project's disks go before its state; a disk a box
@@ -1831,7 +1829,7 @@ ownership until it exits.
   and `build` exits 0, or 1 under `--home`. Otherwise it records the
   project in its state as a start does and removes the hash record. A
   transient box then starts on the agent image's unique tag: the project
-  box less its project mount, folders, routes, configured `env` and
+  box less its project disk, folders, routes, configured `env` and
   `PINFOLD_ENV_*`, so its egress is the project's allowlist alone. It
   copies missing seeds as a start does. pinfold then copies each of the
   profile's `home/` files to `/tmp/pinfold-profile-home/` at its path
@@ -1978,7 +1976,7 @@ with `git remote add box pinfold::ROOT`, ROOT being the canonical project
 root; pinfold never writes host Git configuration. Git runs it
 through `git-remote-pinfold`, a link to the pinfold executable on PATH;
 invoked by that name, pinfold is the helper. `pinfold update` after an
-install, and first-run setup that saves a disk, create that link beside
+install, and first-run setup, create that link beside
 the resolved executable, relative, only where no file or link exists;
 setup prints the `ln -s` command, or names the taken path, when none is
 then on PATH, and `doctor` reports a disk project's missing or foreign
@@ -2094,6 +2092,8 @@ which is its startup configuration; a share folder also passes share
 admission. At each box start, before its
 contents are read, the host must be its own real path, with no link in
 it (`spec`, naming the real path), UTF-8 (`path-not-utf8`),
+for a share folder neither lying inside nor containing the project root by
+device and inode (`spec`),
 and must not overlap a protected path (below); the box layer then checks it as a
 mount host. A link swapped into a folder's path after a start is refused
 at the next start; a joining client does not touch folders on the host.
@@ -2285,8 +2285,7 @@ one.
 
 Project discovery (Terms) reads metadata only. No configuration is parsed before a live
 owner compares host roots; changed roots refuse as `config-changed` before
-configuration or worktree errors. For a share, topology is established by the
-Git-metadata control above. Inside a Git directory, the command refuses as
+configuration or worktree errors. Inside a Git directory, the command refuses as
 `project-in-git`.
 
 ## Guarantees

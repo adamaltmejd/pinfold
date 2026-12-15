@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::core::plan::{DEFAULT_DISK_SIZE, Env, Mount, Route, disk_gibibytes, guest_path};
+use crate::core::plan::{
+    DEFAULT_DISK_SIZE, Env, Mount, MountKind, Route, disk_gibibytes, guest_path,
+};
 use crate::core::profile::Profile;
 use crate::dirs;
 use crate::formatting::terminal_text;
@@ -362,6 +364,9 @@ impl Config {
 /// must be its own real path, with no link a box could have planted to
 /// choose another folder. That path must be UTF-8 and clear every protected
 /// path, since the box could read pinfold's own state, the egress log included.
+/// A share folder must neither lie inside nor contain the project root:
+/// through it the box could write the host checkout and `.git/hooks`,
+/// bypassing Git crossing.
 pub(crate) fn admit_folder(root: &Path, folder: &Mount, profile: &Profile) -> io::Result<()> {
     let host = folder.host.as_path();
     let refused = |detail: &str| {
@@ -382,6 +387,15 @@ pub(crate) fn admit_folder(root: &Path, folder: &Mount, profile: &Profile) -> io
     }
     // The box layer checks the rest of the path's form, and the directory.
     crate::pi::launch::utf8(host, "folder")?;
+    if folder.kind == MountKind::Share {
+        let project = fs::canonicalize(root)?;
+        if crate::core::mounts::source_beneath(host, &project)? {
+            return Err(refused("is a share that lies inside the project"));
+        }
+        if crate::core::mounts::source_beneath(&project, host)? {
+            return Err(refused("is a share that contains the project"));
+        }
+    }
     check_paths_outside(root, host, Some(profile), true)
 }
 

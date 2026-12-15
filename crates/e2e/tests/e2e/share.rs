@@ -199,10 +199,33 @@ fn share_reaches_only_its_folder(env: &TestEnv, project: &Project) {
     let shared = fs::canonicalize(&shared).unwrap();
     symlink(&secret, shared.join("out")).unwrap();
     fs::write(shared.join("inside"), "inside\n").unwrap();
+
+    // A share folder containing the project root is refused as `spec`.
+    let project_parent = fs::canonicalize(project.root().parent().unwrap()).unwrap();
     fs::write(
         project.config_dir().join("pinfold.toml"),
         format!(
-            "profile = \"e2e-profile\"\nmounts = [{{ host = {:?}, guest = \"/shared\", kind = \"share\" }}]\n",
+            "profile = \"e2e-profile\"\nmounts = [{{ host = {:?}, guest = \"/parent\", kind = \"share\" }}]\n",
+            project_parent.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let refused = project.pinfold(&["--", "true"]);
+    assert_eq!(refused.code, 125, "{refused:?}");
+    assert!(
+        tokens(&refused.stderr).any(|token| token == "spec"),
+        "{}",
+        refused.stderr
+    );
+
+    // Control: a sibling share mounted at its host path (so the outward
+    // link's target is also the path a `..` walk would take) runs and
+    // reaches only its folder.
+    fs::write(
+        project.config_dir().join("pinfold.toml"),
+        format!(
+            "profile = \"e2e-profile\"\nmounts = [{{ host = {:?}, guest = {:?}, kind = \"share\" }}]\n",
+            shared.to_str().unwrap(),
             shared.to_str().unwrap()
         ),
     )
@@ -213,9 +236,11 @@ fn share_reaches_only_its_folder(env: &TestEnv, project: &Project) {
         "--",
         "sh",
         "-c",
-        "cd /shared && readlink out
+        "cd \"$1\" && readlink out
          perl -e 'for (@ARGV) { if (open(my $f, \"<\", $_)) { print \"0 \", <$f> } else { print 0 + $!, \"\\n\" } }' \
            out inside",
+        "sh",
+        shared.to_str().unwrap(),
     ]);
     assert_eq!(out.code, 0, "{out:?}");
     // ENOENT for the way out; the share's own file reads.
