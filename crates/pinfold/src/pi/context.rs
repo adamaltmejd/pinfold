@@ -5,7 +5,6 @@ use crate::core::process::CommandGuard;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::core::crossing;
 use crate::pi::state::canonical;
 
 pub struct Context {
@@ -93,7 +92,9 @@ impl Context {
         if !self.repository {
             return Ok(());
         }
-        let output = crossing::git_command(&self.root)
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.root)
             .args(["rev-parse", "--show-toplevel"])
             .stdin(std::process::Stdio::null())
             .output_guarded()?;

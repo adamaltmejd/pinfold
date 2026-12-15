@@ -3,13 +3,12 @@
 //! with different configuration is refused.
 
 use std::fs;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use e2e::{
-    BOX_PATH, COMMAND, Client, Project, READER, TestEnv, base_image, first_on_path, json_lines,
-    op_calls, run, spawn, stand_in_op,
+    COMMAND, Client, Project, READER, TestEnv, base_image, first_on_path, json_lines, op_calls,
+    run, stand_in_op,
 };
 use serde_json::Value;
 
@@ -25,12 +24,6 @@ fn a_projects_sessions_share_one_box() {
     // Sabotage (run): in pi/session_snapshot.rs's `differences`, drop the
     // `env.values` comparison. The client holding another value then joins
     // and its `cat` exits 0, not 125.
-    // Sabotage (run): in core/crossing.rs's `BoxChild::spawn`, set
-    // `project_directory` to None; or in init/session.rs's `status`, drop
-    // the SIGKILL sent once the departure deadline passes; or in
-    // core/box.rs's `Signals::recv`, drop the `closed` branch. The box's hung
-    // `git` then outlives the killed Git and `tail --pid` times out with
-    // 124.
     // The same value joining is the positive control.
     base_image();
     let env = TestEnv::new("sessions");
@@ -238,52 +231,6 @@ fn a_projects_sessions_share_one_box() {
     );
 
     b.finish();
-
-    // A crossing's box command ends when Git does, even one that ignores
-    // TERM. In the disk project's box, kept by session C, the box's `git`
-    // reports its pid through a FIFO and hangs in the fetch's first git
-    // call. It is alive before SIGKILL reaches `git fetch box` alone, not
-    // the remote helper, and gone after: the helper sees Git's pipe close.
-    let disk = Project::new(&env, "sessions-disk");
-    fs::write(
-        disk.config_dir().join("pinfold.toml"),
-        format!("env = {{ PATH = \"{BOX_PATH}\" }}\n"),
-    )
-    .unwrap();
-    let added = disk.git(&[
-        "remote",
-        "add",
-        "box",
-        &format!("pinfold::{}", disk.root().display()),
-    ]);
-    assert_eq!(added.code, 0, "{added:?}");
-    let mut c = Client::spawn(disk.command(&["--", "sh", "-c", READER]));
-    assert_eq!(c.line(), "started");
-    c.ask(
-        "mkdir -p /home/pinfold/bin && mkfifo /tmp/e2e-git && \
-         printf '#!/bin/sh\\ntrap \"\" TERM\\necho $$ > /tmp/e2e-git\\nexec sleep 600\\n' \
-         > /home/pinfold/bin/git && chmod 755 /home/pinfold/bin/git",
-    );
-    let mut fetch = disk.git_command(&["fetch", "box"]);
-    let mut fetch = spawn(
-        fetch
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null()),
-    );
-    let hung = c.ask("timeout 60 cat /tmp/e2e-git");
-    let [hung] = <[String; 1]>::try_from(hung).expect("the box's git pid");
-    assert_eq!(c.ask(&format!("kill -0 {hung}; echo $?")), ["0"]);
-    fetch.kill().expect("SIGKILL git fetch");
-    fetch.wait().expect("reap git fetch");
-    assert_eq!(
-        c.ask(&format!(
-            "timeout 60 tail --pid={hung} -f /dev/null; echo $?"
-        )),
-        ["0"]
-    );
-    c.finish();
 }
 
 /// The words of `text`, a word being letters, digits, `-`, `.` and `_`,

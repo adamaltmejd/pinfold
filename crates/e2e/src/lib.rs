@@ -464,7 +464,6 @@ impl<'a> Project<'a> {
         let bin = env.root().join("bin");
         if !bin.exists() {
             fs::create_dir(&bin).unwrap();
-            std::os::unix::fs::symlink(pinfold(), bin.join("git-remote-pinfold")).unwrap();
             fs::write(
                 env.root().join("gitconfig"),
                 "[user]\n\tname = e2e\n\temail = e2e@example.invalid\n\

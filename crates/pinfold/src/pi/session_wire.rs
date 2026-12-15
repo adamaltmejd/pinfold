@@ -47,11 +47,6 @@ pub(crate) enum Request {
         snapshot: Snapshot,
         rex: bool,
     },
-    Borrow {
-        root: PathBuf,
-        generation: String,
-        roots: Roots,
-    },
     Stop {
         root: PathBuf,
         generation: String,
@@ -70,9 +65,6 @@ impl Request {
                 root, generation, ..
             }
             | Self::Keep {
-                root, generation, ..
-            }
-            | Self::Borrow {
                 root, generation, ..
             }
             | Self::Stop { root, generation } => {

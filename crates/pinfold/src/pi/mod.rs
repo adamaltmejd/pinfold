@@ -1,11 +1,10 @@
-//! The pi layer: project configuration, per-project state and disks, the box
-//! launch, and the Git remote of a disk project.
+//! The pi layer: project configuration, per-project state and disks, and box
+//! launch.
 
 pub mod config;
 pub mod context;
 pub(crate) mod home;
 pub mod launch;
-pub mod remote;
 pub(crate) mod rex;
 pub mod state;
 

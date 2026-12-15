@@ -419,7 +419,7 @@ async fn serve(
                     }
                     let fields = match &request {
                         Request::Join { snapshot: candidate, .. } | Request::Keep { snapshot: candidate, .. } => snapshot.differences(candidate),
-                        Request::Probe { roots, .. } | Request::Borrow { roots, .. } => snapshot.roots.differences(roots),
+                        Request::Probe { roots, .. } => snapshot.roots.differences(roots),
                         _ => unreachable!(),
                     };
                     if !fields.is_empty() { let _ = wire::write::<Reply>(&mut stream, Reply::Error { reason: "config-changed".into(), fields }).await; continue; }
@@ -439,7 +439,7 @@ async fn serve(
                                 let _ = wire::write::<Reply>(&mut stream, reply).await;
                             });
                         },
-                        Request::Join { .. } | Request::Borrow { .. } => {
+                        Request::Join { .. } => {
                             let id = next; next += 1;
                             let (reader, writer) = stream.into_split();
                             leases.insert(id, writer);

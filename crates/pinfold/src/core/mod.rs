@@ -5,7 +5,6 @@ pub mod r#box;
 pub(crate) mod ca;
 pub mod clean;
 pub mod cp;
-pub mod crossing;
 pub mod disk;
 pub mod disk_export;
 pub mod download;

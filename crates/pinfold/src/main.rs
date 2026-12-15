@@ -13,15 +13,10 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use crate::cli::println;
-use crate::pi::{remote, session};
+use crate::pi::session;
 
 fn main() -> ExitCode {
-    let mut args = std::env::args_os();
-    // Git runs the remote helper by this name, a link to pinfold (Git).
-    let helper = args.next().is_some_and(|zero| {
-        std::path::Path::new(&zero).file_name() == Some(update::HELPER.as_ref())
-    });
-    let args: Vec<_> = args.collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let project_command = args
         .first()
         .and_then(|arg| arg.to_str())
@@ -33,15 +28,11 @@ fn main() -> ExitCode {
             return ExitCode::from(if project_command { 125 } else { 1 });
         }
     };
-    if rest.is_empty() && !helper {
+    if rest.is_empty() {
         cli::print_intro();
         return ExitCode::SUCCESS;
     }
-    let (verb, args) = if helper {
-        ("remote", &rest[..])
-    } else {
-        (rest[0].as_str(), &rest[1..])
-    };
+    let (verb, args) = (rest[0].as_str(), &rest[1..]);
     let run: fn(&[String]) -> io::Result<i32> = match verb {
         "--version" | "-V" => {
             println!("pinfold {}", env!("CARGO_PKG_VERSION"));
@@ -66,14 +57,13 @@ fn main() -> ExitCode {
         "start" => session::start,
         "stop" => session::stop,
         "__project-owner" => session::owner,
-        "remote" if helper => remote::run,
         "update" => update::run,
         _ => {
             eprintln!("pinfold: unknown command {verb:?}. Run `pinfold --help` for commands.");
             return ExitCode::from(1);
         }
     };
-    if !helper && cli::help(verb, args) {
+    if cli::help(verb, args) {
         return ExitCode::SUCCESS;
     }
     if matches!(
@@ -95,7 +85,7 @@ fn main() -> ExitCode {
     // Project admission and box up install their signal handlers first.
     match (verb, args.first().map(String::as_str)) {
         _ if project => {}
-        ("update" | "doctor" | "config" | "cp" | "events" | "stat" | "remote", _)
+        ("update" | "doctor" | "config" | "cp" | "events" | "stat", _)
         // A profile listing only reads.
         | ("profile", None | Some("list"))
         // `box prune` reports each box it removes; the pass would remove them silently.

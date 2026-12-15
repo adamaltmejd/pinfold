@@ -7,7 +7,6 @@
 mod build;
 mod clean;
 mod credentials;
-mod crossing;
 mod disk;
 mod network;
 mod owner;
