@@ -2,13 +2,10 @@
 
 use crate::core::process::CommandGuard;
 
-use std::fs;
-use std::io::{self, Read};
-use std::os::unix::ffi::OsStrExt;
+use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::core::{crossing, plan::guest_path};
-use crate::pi::config::ProjectMount;
+use crate::core::crossing;
 use crate::pi::state::canonical;
 
 pub struct Context {
@@ -73,55 +70,27 @@ impl Context {
         })
     }
 
-    /// Discovery reads metadata only. Disk selection is checked after loading
-    /// configuration; it cannot influence which root a pointer selects.
+    /// Discovery reads metadata only; linked worktrees are refused.
     pub fn discover(cwd: &Path) -> io::Result<Self> {
         let context = Self::candidate(cwd)?;
-        context.check_worktree(ProjectMount::Share)?;
+        context.check_worktree()?;
         Ok(context)
     }
 
-    pub(crate) fn check_worktree(&self, mount: ProjectMount) -> io::Result<()> {
-        let Some(worktree) = self.worktree.as_deref() else {
-            return Ok(());
-        };
-        let root = &self.root;
-        let relative_worktree = worktree.strip_prefix(root).map_err(|_| worktree_error())?;
-        let marker = read_pointer(root, &relative_worktree.join(".git"))?;
-        let directory = marker
-            .strip_prefix(b"gitdir: ")
-            .ok_or_else(worktree_error)?;
-        let directory = pointer_path(worktree, directory);
-        let git = root.join(".git");
-        let relative = directory.strip_prefix(&git).map_err(|_| worktree_error())?;
-        let mut components = relative.components();
-        if components.next() != Some(std::path::Component::Normal("worktrees".as_ref()))
-            || !matches!(components.next(), Some(std::path::Component::Normal(_)))
-            || components.next().is_some()
-        {
-            return Err(worktree_error());
-        }
-        let common = read_pointer(root, &Path::new(".git").join(relative).join("commondir"))?;
-        if pointer_path(&directory, &common) != git {
-            return Err(worktree_error());
-        }
-        let backlink = read_pointer(root, &Path::new(".git").join(relative).join("gitdir"))?;
-        if pointer_path(&directory, &backlink) != worktree.join(".git") {
-            return Err(worktree_error());
-        }
-        if mount != ProjectMount::Share {
+    pub(crate) fn check_worktree(&self) -> io::Result<()> {
+        if self.worktree.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "worktree: a disk project's box has no copy of this worktree; run pinfold from the main checkout",
+                "worktree: a project box has no copy of this worktree; run pinfold from the main checkout",
             ));
         }
         Ok(())
     }
 
     /// Launches must verify a discovered repository before creating state.
-    pub fn verify(&self, mount: ProjectMount) -> io::Result<()> {
-        self.check_metadata(mount)?;
-        if mount == ProjectMount::Share || !self.repository {
+    pub fn verify(&self) -> io::Result<()> {
+        self.check_worktree()?;
+        if !self.repository {
             return Ok(());
         }
         let output = crossing::git_command(&self.root)
@@ -140,51 +109,6 @@ impl Context {
             "git-discovery: Git could not verify the project root",
         ))
     }
-
-    /// `verify` without host Git: the worktree, and a share's Git metadata.
-    pub(crate) fn check_metadata(&self, mount: ProjectMount) -> io::Result<()> {
-        self.check_worktree(mount)?;
-        if mount != ProjectMount::Share {
-            return Ok(());
-        }
-        if share_repository(&self.root)? != self.repository {
-            return Err(worktree_error());
-        }
-        if !self.repository {
-            return Ok(());
-        }
-        let git = self.root.join(".git");
-        // A plain .git directory can redirect its common storage too. Never
-        // let Git interpret it; open every target beneath the admitted root.
-        // A cycle repeats until the bound refuses it.
-        let mut relative = PathBuf::from(".git");
-        for _ in 0..16 {
-            open_directory(&self.root, &relative)?;
-            let Some(common) = read_optional_pointer(&self.root, &relative.join("commondir"))?
-            else {
-                return Ok(());
-            };
-            let target = pointer_path(&self.root.join(&relative), &common);
-            if !target.starts_with(&git) {
-                return Err(worktree_error());
-            }
-            relative = target
-                .strip_prefix(&self.root)
-                .map_err(|_| worktree_error())?
-                .to_path_buf();
-        }
-        Err(worktree_error())
-    }
-}
-
-/// A share's root Git marker is a plain directory, or absent.
-pub(crate) fn share_repository(root: &Path) -> io::Result<bool> {
-    let directory = open_directory(root, Path::new(""))?;
-    match marker(&directory, ".git")? {
-        Some(nix::libc::S_IFDIR) => Ok(true),
-        None => Ok(false),
-        _ => Err(worktree_error()),
-    }
 }
 
 fn marker(directory: &std::os::fd::OwnedFd, name: &str) -> io::Result<Option<nix::libc::mode_t>> {
@@ -202,10 +126,6 @@ fn worktree_error() -> io::Error {
     )
 }
 
-fn pointer_path(base: &Path, bytes: &[u8]) -> PathBuf {
-    guest_path(&base.join(Path::new(std::ffi::OsStr::from_bytes(bytes))))
-}
-
 fn open_directory(root: &Path, relative: &Path) -> io::Result<std::os::fd::OwnedFd> {
     use nix::fcntl::{OFlag, open, openat};
     use nix::sys::stat::Mode;
@@ -218,44 +138,4 @@ fn open_directory(root: &Path, relative: &Path) -> io::Result<std::os::fd::Owned
         directory = openat(&directory, name, flags, Mode::empty()).map_err(|_| worktree_error())?;
     }
     Ok(directory)
-}
-
-fn read_pointer(root: &Path, relative: &Path) -> io::Result<Vec<u8>> {
-    read_optional_pointer(root, relative)?.ok_or_else(worktree_error)
-}
-
-/// Refuse special files and bound data before interpreting paths. Only absence
-/// is optional: symlinks, malformed pointers and inaccessible files all refuse.
-fn read_optional_pointer(root: &Path, relative: &Path) -> io::Result<Option<Vec<u8>>> {
-    use nix::fcntl::{OFlag, openat};
-    use nix::sys::stat::Mode;
-    let parent = relative.parent().ok_or_else(worktree_error)?;
-    let name = relative.file_name().ok_or_else(worktree_error)?;
-    let directory = open_directory(root, parent)?;
-    let fd = match openat(
-        &directory,
-        name,
-        OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(fd) => fd,
-        Err(nix::errno::Errno::ENOENT) => return Ok(None),
-        Err(_) => return Err(worktree_error()),
-    };
-    let file = fs::File::from(fd);
-    if !file.metadata()?.is_file() {
-        return Err(worktree_error());
-    }
-    let mut data = Vec::new();
-    file.take(4097).read_to_end(&mut data)?;
-    if data.len() > 4096 {
-        return Err(worktree_error());
-    }
-    if data.last() == Some(&b'\n') {
-        data.pop();
-    }
-    if data.is_empty() || data.contains(&0) || data.contains(&b'\n') {
-        return Err(worktree_error());
-    }
-    Ok(Some(data))
 }

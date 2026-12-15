@@ -1,25 +1,26 @@
 # pinfold
 
 Run a coding agent in a disposable micro-VM on macOS (Apple
-Virtualization.framework). By default a project shares your folder with
-the box, `.git` included, so the agent commits with ordinary Git; you can
-also choose a private disk that starts empty.
+Virtualization.framework). Each project gets its own isolated disk at `/work`
+that starts empty, and explicit extra host folders can be mounted read-only or
+writable (`share`).
 Network egress goes through an allowlisting proxy.
 
 - **Interactive:** `pinfold -- pi`, `pinfold -- claude`, `pinfold -- codex`, `pinfold -- agy` or `pinfold -- sh`.
+- **Copy files:** `pinfold cp :path .` / `pinfold cp local :path` / `pinfold cp NAME:path .`.
 - **From another agent:** `pinfold -- pi -p` (see below).
 - Spec: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
-With a share, the box can delete or corrupt shared files and Git history,
-and host tools can run box-written content, Git hooks and configuration
-included. See [Mounts](docs/ARCHITECTURE.md#mounts),
+With an opt-in `share` folder mount, the box can delete or corrupt shared files
+and Git history, and host tools can run box-written content, Git hooks and
+configuration included. See [Mounts](docs/ARCHITECTURE.md#mounts),
 [Terms](docs/ARCHITECTURE.md#terms) and the
 [threat model](docs/ARCHITECTURE.md#threat-model).
 
 ## Requirements
 
 - macOS 26+, Apple silicon; the state root must be on APFS.
-- A disk project's Git remote expects host Git 2.29 or later.
+- The Git remote helper expects host Git 2.29 or later.
 
 ## Install
 
@@ -32,8 +33,8 @@ install -m 0755 pinfold-*-aarch64-apple-darwin ~/.local/bin/pinfold
 ln -sf pinfold ~/.local/bin/git-remote-pinfold
 ```
 
-`git-remote-pinfold` is a disk project's Git remote (below); Git finds it
-on PATH. `pinfold update` and a disk project's first-run setup also create
+`git-remote-pinfold` is the Git remote helper (below); Git finds it
+on PATH. `pinfold update` and first-run setup also create
 it when missing.
 
 Upgrade with `pinfold update` (close active boxes first;
@@ -66,7 +67,7 @@ pinfold -- pi
 ```
 
 On the first interactive `pinfold -- CMD` or `pinfold start`, choose a
-profile (unless `PINFOLD_PROFILE` is set) and mount (`share` or `disk`),
+profile (unless `PINFOLD_PROFILE` is set),
 then confirm. If the managed image is missing, pinfold offers to run
 `pinfold build` (needs network), then continues; an explicit `image`
 must exist locally. Rebuild with `pinfold build` on `image-outdated`.
@@ -76,11 +77,11 @@ Inspect state and commands with `pinfold`, `pinfold config`, `pinfold events`,
 
 For scripts, prepare the project first with `pinfold config edit` and
 `pinfold build`. `config edit` opens
-`~/.config/pinfold/projects/<id>/pinfold.toml`, created with the default
-mount and commented examples when missing. A project recipe is a
+`~/.config/pinfold/projects/<id>/pinfold.toml`, created with
+commented examples when missing. A project recipe is a
 `Containerfile` beside it.
 
-Persistent disks (`/home/pinfold`, and `/work` for disk projects) default to `64G`;
+Persistent disks (`/home/pinfold` and `/work`) default to `64G`;
 configure sizes before creation ([Configuration](docs/ARCHITECTURE.md#configuration))
 or manage them with `pinfold disk` ([Disks](docs/ARCHITECTURE.md#disks)).
 
@@ -135,19 +136,12 @@ while reusing unchanged lower stages (`--no-cache` rebuilds all stages;
 [Profiles](docs/ARCHITECTURE.md#profiles)). `cat /opt/pinfold/agents/install.txt`
 shows installed versions.
 
-With a share, export `GIT_OPTIONAL_LOCKS=0` in your shell and Git tools, and
-avoid index-touching host Git commands (`git diff`, `git add`, `git commit`)
-while the box commits ([threat model](docs/ARCHITECTURE.md#threat-model)).
-Shares do not cross; for an isolated disk, set in `pinfold.toml`:
-
-```toml
-mounts = [{ host = ".", kind = "disk" }]
-```
-
-A project disk mounts at `/work` (`/work/<name>`, `$PINFOLD_PROJECT`); only that
-folder crosses, and moving or renaming a project creates new disks
-([Project mount](docs/ARCHITECTURE.md#pi-layer)). Only committed work crosses (a
-WIP commit is enough). After the first start has created the disk:
+The project disk mounts at `/work` (`/work/<name>`, `$PINFOLD_PROJECT`); moving
+or renaming a project creates new disks
+([Project mount](docs/ARCHITECTURE.md#pi-layer)). Transfer files or directories
+live with `pinfold cp` (`pinfold cp :path .`, `pinfold cp local :path`, or
+`pinfold cp NAME:path .` from anywhere on the host), or cross committed Git
+branches after the first start has created the disk:
 
 ```sh
 git remote add box pinfold::"$(pwd -P)"   # once, at the project root
@@ -223,16 +217,14 @@ nothing. Read the threat model's Rex entry before use.
 
 ## Fresh state
 
-All commands reuse the project home. Disk projects also reuse a project
-disk; shares use host files directly. To start fresh:
+All commands reuse the project home and project disk. To start fresh:
 
-1. Finish every command. For a disk Git project, commit guest work you want
-   to keep, run `git fetch box`, inspect the commits, then merge or give them a host
-   branch to retain them. Stop a kept box with `pinfold stop`.
-   Use `disk export` for other files in `/work`, including an explicit disk
-   project outside Git. Share edits are already on the host.
+1. Finish every command. Copy out any files you want to keep with `pinfold cp`,
+   or commit guest work and run `git fetch box`, inspect the commits, then merge
+   or give them a host branch to retain them. Stop a kept box with `pinfold stop`.
+   Use `disk export` for other files in `/work` once stopped.
 2. Run `pinfold config --json`. Read the exact names from `project.disks.home`
-   and `project.disks.project` (null for a share).
+   and `project.disks.project`.
 3. Run `pinfold disk rm NAME` sequentially for each disk; never delete state or
    disk files directly.
 
@@ -260,14 +252,15 @@ Allowlisted hosts (`allow` to replace a profile's list, or `extra_allow` in a
 project's `pinfold.toml` to extend it) and `routes` pass the proxy; blocked
 requests carry `Proxy-Status: pinfold; …` (visible via `curl -v`).
 
-Add extra host folders after the project mount (`host` absolute or `~/…`, real
-path outside the project; `guest` in-box path; applied on next box start):
+Add extra host folders (`host` absolute or `~/…`, real path; `guest` in-box
+path; applied on next box start):
 
 ```toml
-mounts = [{ host = ".", kind = "share" }, { host = "~/notes/dataset", guest = "/notes" }]
+mounts = [{ host = "~/notes/dataset", guest = "/notes" }]
 ```
 
-A folder with `kind = "share"` is also writable by the box.
+`kind` defaults to `"readonly"`. A folder with `kind = "share"` is writable by
+the box (must neither lie inside nor contain the project root).
 
 For disposable Rust build outputs:
 

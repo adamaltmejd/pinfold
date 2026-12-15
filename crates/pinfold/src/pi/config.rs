@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::core::plan::{
     DEFAULT_DISK_SIZE, Env, Mount, MountKind, Route, disk_gibibytes, guest_path,
@@ -22,40 +22,27 @@ pub(crate) const DEFAULT_PROFILE: &str = "default";
 const DEFAULT_CPUS: u32 = 4;
 const DEFAULT_MEMORY: &str = "8G";
 
-/// The project mount's kind. Further `mounts` entries are folders
-/// ([`Config::folders`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProjectMount {
-    Disk,
-    Share,
-}
-
-impl ProjectMount {
-    /// A new project file: from first-run setup, the chosen profile, then
-    /// this mount, as active lines, then each other key a project file
-    /// accepts as a commented example.
-    fn template(self, profile: Option<&str>) -> String {
-        let profile_help = "# Profile to use (default, base, or a saved profile):\n";
-        // Profile::load accepts only ASCII names safe in a TOML string.
-        let (chosen, example) = match profile {
-            Some(name) => (
-                format!("{profile_help}profile = \"{name}\"\n"),
-                String::new(),
-            ),
-            None => (
-                String::new(),
-                format!("{profile_help}# profile = \"{DEFAULT_PROFILE}\"\n"),
-            ),
-        };
-        format!(
-            "{chosen}mounts = [{{ host = \".\", kind = \"{}\" }}]
-# kind: \"share\" lets the box edit this folder directly; \"disk\" gives it its own isolated disk.
-# Host folders (absolute or ~/, real paths with no links) the box can only read follow the project entry: {{ host = \"~/notes\", guest = \"/notes\" }}
-# A folder with kind = \"share\" is one the box can also write.
-
-# Optional settings: uncomment a line to set it.
-{example}# Local image to run instead of the profile's (not with a Containerfile beside this file):
+/// A new project file: from first-run setup, the chosen profile as an active
+/// line, then each other key a project file accepts as a commented example.
+fn template(profile: Option<&str>) -> String {
+    let profile_help = "# Profile to use (default, base, or a saved profile):\n";
+    // Profile::load accepts only ASCII names safe in a TOML string.
+    let (chosen, example) = match profile {
+        Some(name) => (
+            format!("{profile_help}profile = \"{name}\"\n"),
+            String::new(),
+        ),
+        None => (
+            String::new(),
+            format!("{profile_help}# profile = \"{DEFAULT_PROFILE}\"\n"),
+        ),
+    };
+    format!(
+        "{chosen}# Optional settings: uncomment a line to set it.
+{example}# Host folders (absolute or ~/, real paths with no links) mounted into the box:
+# mounts = [{{ host = \"~/notes\", guest = \"/notes\" }}]
+# kind defaults to \"readonly\"; set kind = \"share\" to let the box write that folder.
+# Local image to run instead of the profile's (not with a Containerfile beside this file):
 # image = \"localhost/pinfold/image-my-image:latest\"
 # Extra hosts the box may reach, added to the profile's allow list:
 # extra_allow = [\"crates.io\"]
@@ -66,7 +53,7 @@ impl ProjectMount {
 # CPUs and memory for the box:
 # cpus = {DEFAULT_CPUS}
 # memory = \"{DEFAULT_MEMORY}\"
-# Disk sizes, used only when the disk is created; a disk never grows. The project disk is a kind = \"disk\" project's:
+# Disk sizes, used only when the disk is created; a disk never grows:
 # home_disk_size = \"{DEFAULT_DISK_SIZE}\"
 # project_disk_size = \"{DEFAULT_DISK_SIZE}\"
 # Variables in the box: a value, {{ from = \"VAR\" }} for the host's VAR, or {{ from = \"op://VAULT/ITEM/FIELD\" }} for 1Password:
@@ -86,45 +73,30 @@ impl ProjectMount {
 # [routes.github]
 # login = \"github\"
 # from = \"op://VAULT/ITEM/FIELD\"
-",
-            match self {
-                Self::Disk => "disk",
-                Self::Share => "share",
-            }
-        )
-    }
+"
+    )
+}
 
-    /// The project mount, then each further entry as a folder mount whose
-    /// host is as written.
-    fn parse(value: Option<&toml::Value>, source: &str) -> io::Result<(Self, Vec<Mount>)> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Attachment {
-            host: String,
-            kind: ProjectMount,
-        }
-        let refused = || {
-            invalid(
-                source,
-                "spec: mounts must start with [{ host = \".\", kind = \"share\" }] or [{ host = \".\", kind = \"disk\" }], then only folders { host = \"PATH\", guest = \"/PATH\" }",
-            )
-        };
-        let Some([first, rest @ ..]) = value.and_then(toml::Value::as_array).map(Vec::as_slice)
-        else {
-            return Err(refused());
-        };
-        let Ok(mount) = first.clone().try_into::<Attachment>() else {
-            return Err(refused());
-        };
-        if mount.host != "." {
-            return Err(refused());
-        }
-        let folders = rest
-            .iter()
-            .map(|entry| entry.clone().try_into::<Mount>().map_err(|_| refused()))
-            .collect::<io::Result<Vec<_>>>()?;
-        Ok((mount.kind, folders))
-    }
+/// Parse optional extra host folder mounts. Each entry must name an absolute
+/// or `~/` host path and an absolute guest path; relative paths (including `.`)
+/// are refused.
+fn parse_mounts(value: Option<&toml::Value>, source: &str) -> io::Result<Vec<Mount>> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let refused = || {
+        invalid(
+            source,
+            "spec: mounts entries must be { host = \"PATH\", guest = \"/PATH\" } with optional kind = \"readonly\" or \"share\"",
+        )
+    };
+    let Some(entries) = value.as_array() else {
+        return Err(refused());
+    };
+    entries
+        .iter()
+        .map(|entry| entry.clone().try_into::<Mount>().map_err(|_| refused()))
+        .collect()
 }
 
 /// `~/.config/pinfold/projects/<id>/`: the project's configuration file
@@ -135,13 +107,8 @@ pub fn project_dir(root: &Path) -> io::Result<PathBuf> {
 
 /// First-run setup's summary: the file it saves and that file's active
 /// lines, filtered from the template it writes.
-pub(crate) fn setup_summary(
-    root: &Path,
-    profile: &str,
-    mount: ProjectMount,
-) -> io::Result<(PathBuf, Vec<String>)> {
-    let lines = mount
-        .template(Some(profile))
+pub(crate) fn setup_summary(root: &Path, profile: &str) -> io::Result<(PathBuf, Vec<String>)> {
+    let lines = template(Some(profile))
         .lines()
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(str::to_owned)
@@ -150,14 +117,12 @@ pub(crate) fn setup_summary(
 }
 
 /// The project's configuration file, written when it is missing: by
-/// `pinfold config edit` with a shared project mount, or by first-run
-/// setup with the chosen profile and mount. The project is checked first,
-/// with the profile a run would select, so nothing is created inside it.
-pub fn create(root: &Path, setup: Option<(&str, ProjectMount)>) -> io::Result<(PathBuf, bool)> {
-    let selected = setup.map(|(name, _)| name);
+/// `pinfold config edit`, or by first-run setup with the chosen profile.
+/// The project is checked first, with the profile a run would select, so
+/// nothing is created inside it.
+pub fn create(root: &Path, selected: Option<&str>) -> io::Result<(PathBuf, bool)> {
     let dir = project_dir(root)?;
     let path = dir.join("pinfold.toml");
-    let existing_file = fs::symlink_metadata(&path).is_ok();
     // A file that cannot be read or parsed selects no profile, and a
     // profile that cannot be loaded has no paths to check: the editor
     // must still open to fix either.
@@ -172,14 +137,7 @@ pub fn create(root: &Path, setup: Option<(&str, ProjectMount)>) -> io::Result<(P
             Profile::load(&profile_name(file)?).ok()
         }
     };
-    // An existing file opens in the editor even when its mount is `share`,
-    // so a refused mount can be edited out; only creating a new share checks
-    // bidirectionally.
-    let bidirectional = match setup {
-        Some((_, mount)) => mount == ProjectMount::Share,
-        None => !existing_file,
-    };
-    check_paths_outside(root, root, profile.as_ref(), bidirectional)?;
+    check_paths_outside(root, root, profile.as_ref(), false)?;
     if read_optional(&path)?.is_some() {
         return Ok((path, false));
     }
@@ -188,9 +146,7 @@ pub fn create(root: &Path, setup: Option<(&str, ProjectMount)>) -> io::Result<(P
     // replaces one a concurrent edit created. `create_new` refuses a
     // planted staging symlink.
     let staging = dir.join(format!(".pinfold.toml.tmp-{}", crate::core::random_hex()?));
-    let contents = setup
-        .map_or(ProjectMount::Share, |(_, mount)| mount)
-        .template(selected);
+    let contents = template(selected);
     fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -204,17 +160,6 @@ pub fn create(root: &Path, setup: Option<(&str, ProjectMount)>) -> io::Result<(P
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok((path, false)),
         Err(error) => Err(error),
     }
-}
-
-/// Discovery needs only the existing mount selection, before any state exists.
-pub(crate) fn project_mount(root: &Path) -> io::Result<Option<ProjectMount>> {
-    let path = project_dir(root)?.join("pinfold.toml");
-    let Some(bytes) = read_optional(&path)? else {
-        return Ok(None);
-    };
-    let source = terminal_text(&path.to_string_lossy());
-    let layer = Layer::parse(&bytes, &source)?;
-    ProjectMount::parse(layer.mounts.as_ref(), &source).map(|(mount, _)| Some(mount))
 }
 
 #[derive(Debug)]
@@ -234,8 +179,7 @@ impl std::error::Error for NoConfig {}
 
 /// The merged configuration for one project run.
 pub struct Config {
-    pub mount: ProjectMount,
-    /// Host folders after the project mount, each host absolute,
+    /// Additional host folders, each host absolute,
     /// `~/` expanded to the user's canonical home. A box start admits each
     /// host only as its own real path ([`admit_folder`]).
     pub folders: Vec<Mount>,
@@ -289,7 +233,7 @@ impl Config {
                 "spec: allow and extra_allow cannot be combined",
             ));
         }
-        let (mount, mut folders) = ProjectMount::parse(project.mounts.as_ref(), &source)?;
+        let mut folders = parse_mounts(project.mounts.as_ref(), &source)?;
         // A relative host would be walked through the project, where a
         // box can plant a link that chooses the next start's folder.
         for folder in &mut folders {
@@ -331,26 +275,16 @@ impl Config {
                 folder.host = dirs::resolve_host_path(&home)?.join(written);
             }
         }
-        let mut config = Self::from_project(root, dir, project, mount)?;
+        let mut config = Self::from_project(root, dir, project)?;
         config.folders = folders;
         Ok(config)
     }
 
     pub(crate) fn first_run_preview(root: &Path) -> io::Result<Self> {
-        Self::from_project(
-            root,
-            project_dir(root)?,
-            Layer::default(),
-            ProjectMount::Share,
-        )
+        Self::from_project(root, project_dir(root)?, Layer::default())
     }
 
-    fn from_project(
-        _root: &Path,
-        dir: PathBuf,
-        mut project: Layer,
-        mount: ProjectMount,
-    ) -> io::Result<Self> {
+    fn from_project(_root: &Path, dir: PathBuf, mut project: Layer) -> io::Result<Self> {
         let project_profile = project.profile.take();
         let profile_name = profile_name(project_profile.clone())?;
         let profile = Profile::load(&profile_name)?;
@@ -398,7 +332,6 @@ impl Config {
         let home_disk_size = disk_size("home_disk_size", merged.home_disk_size)?;
         let project_disk_size = disk_size("project_disk_size", merged.project_disk_size)?;
         Ok(Config {
-            mount,
             folders: Vec::new(),
             path: dir.join("pinfold.toml"),
             project_profile,
@@ -423,17 +356,17 @@ impl Config {
     /// Refuse a project that holds what configures its boxes (see
     /// [`check_paths_outside`]).
     pub fn check_host_paths(&self, root: &Path) -> io::Result<()> {
-        let share = self.mount == ProjectMount::Share;
-        check_paths_outside(root, root, Some(&self.profile), share)
+        check_paths_outside(root, root, Some(&self.profile), false)
     }
 }
 
 /// At a box start, before anything reads the folder's contents: its host
 /// must be its own real path, with no link a box could have planted to
-/// choose another folder. That path must be UTF-8, lie outside the project
-/// and clear every protected path, since the box could read pinfold's own state, the egress log included.
-/// A share folder must not contain the project either: through it a disk
-/// project's box would write the host checkout, bypassing Git.
+/// choose another folder. That path must be UTF-8 and clear every protected
+/// path, since the box could read pinfold's own state, the egress log included.
+/// A share folder must neither lie inside nor contain the project root:
+/// through it the box could write the host checkout and `.git/hooks`,
+/// bypassing Git crossing.
 pub(crate) fn admit_folder(root: &Path, folder: &Mount, profile: &Profile) -> io::Result<()> {
     let host = folder.host.as_path();
     let refused = |detail: &str| {
@@ -454,12 +387,14 @@ pub(crate) fn admit_folder(root: &Path, folder: &Mount, profile: &Profile) -> io
     }
     // The box layer checks the rest of the path's form, and the directory.
     crate::pi::launch::utf8(host, "folder")?;
-    let project = fs::canonicalize(root)?;
-    if crate::core::mounts::source_beneath(host, &project)? {
-        return Err(refused("lies inside the project"));
-    }
-    if folder.kind == MountKind::Share && crate::core::mounts::source_beneath(&project, host)? {
-        return Err(refused("is a share that contains the project"));
+    if folder.kind == MountKind::Share {
+        let project = fs::canonicalize(root)?;
+        if crate::core::mounts::source_beneath(host, &project)? {
+            return Err(refused("is a share that lies inside the project"));
+        }
+        if crate::core::mounts::source_beneath(&project, host)? {
+            return Err(refused("is a share that contains the project"));
+        }
     }
     check_paths_outside(root, host, Some(profile), true)
 }

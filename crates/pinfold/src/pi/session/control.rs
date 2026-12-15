@@ -110,9 +110,6 @@ pub(super) fn reply_error(reply: Reply) -> io::Error {
             "The project settings have changed. Check `pinfold config` and retry with the original settings.",
         ),
         Reply::Error { reason, .. } if reason == "session-protocol" => protocol(),
-        Reply::Error { reason, .. } if reason == "share-no-crossing" => io::Error::other(
-            "share-no-crossing: edits in this shared project are already visible on the host and in the box",
-        ),
         Reply::Error { reason, .. } if reason == "stopped" => {
             io::Error::other("stopped during startup")
         }

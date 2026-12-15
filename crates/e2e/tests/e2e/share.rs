@@ -143,7 +143,7 @@ fn read_only_folder(env: &TestEnv, project: &Project) {
         fs::write(
             &file,
             format!(
-                "profile = \"e2e-profile\"\nmounts = [{{ host = \".\", kind = \"share\" }}, {{ host = {:?}, guest = {guest:?} }}]\n",
+                "profile = \"e2e-profile\"\nmounts = [{{ host = {:?}, guest = {guest:?} }}]\n",
                 host.to_str().unwrap()
             ),
         )
@@ -194,22 +194,59 @@ fn share_reaches_only_its_folder(env: &TestEnv, project: &Project) {
     fs::create_dir(&outside).unwrap();
     let secret = outside.join("secret");
     fs::write(&secret, "secret\n").unwrap();
-    symlink(&secret, project.root().join("out")).unwrap();
-    fs::write(project.root().join("inside"), "inside\n").unwrap();
+    let shared = env.root().join("shared-folder");
+    fs::create_dir(&shared).unwrap();
+    let shared = fs::canonicalize(&shared).unwrap();
+    symlink(&secret, shared.join("out")).unwrap();
+    fs::write(shared.join("inside"), "inside\n").unwrap();
+
+    // Sabotage (not run): in pi/config.rs's `admit_folder`, drop the
+    // `source_beneath(&project, host)` check for `MountKind::Share`. This
+    // start then either succeeds or fails without the `spec` token.
+    // A share folder containing the project root is refused as `spec`.
+    let project_parent = fs::canonicalize(project.root().parent().unwrap()).unwrap();
+    fs::write(
+        project.config_dir().join("pinfold.toml"),
+        format!(
+            "profile = \"e2e-profile\"\nmounts = [{{ host = {:?}, guest = \"/parent\", kind = \"share\" }}]\n",
+            project_parent.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let refused = project.pinfold(&["--", "true"]);
+    assert_eq!(refused.code, 125, "{refused:?}");
+    assert!(
+        tokens(&refused.stderr).any(|token| token == "spec"),
+        "{}",
+        refused.stderr
+    );
+
+    // Control: a sibling share mounted at its host path (so the outward
+    // link's target is also the path a `..` walk would take) runs and
+    // reaches only its folder.
+    fs::write(
+        project.config_dir().join("pinfold.toml"),
+        format!(
+            "profile = \"e2e-profile\"\nmounts = [{{ host = {:?}, guest = {:?}, kind = \"share\" }}]\n",
+            shared.to_str().unwrap(),
+            shared.to_str().unwrap()
+        ),
+    )
+    .unwrap();
 
     // Each path's open errno, or 0 with the bytes it read.
     let out = project.pinfold(&[
         "--",
         "sh",
         "-c",
-        "readlink out
+        "cd \"$1\" && readlink out
          perl -e 'for (@ARGV) { if (open(my $f, \"<\", $_)) { print \"0 \", <$f> } else { print 0 + $!, \"\\n\" } }' \
            out inside",
+        "sh",
+        shared.to_str().unwrap(),
     ]);
     assert_eq!(out.code, 0, "{out:?}");
-    // ENOENT for the way out; the share's own file reads. The share sits
-    // at its host path, so the link's target is also the path a `..` walk
-    // would take.
+    // ENOENT for the way out; the share's own file reads.
     assert_eq!(out.stdout, format!("{}\n2\n0 inside\n", secret.display()));
 }
 

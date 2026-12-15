@@ -81,10 +81,9 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         let setup_cancel = Arc::new(AtomicBool::new(false));
         let setup_flag = setup_cancel.clone();
         let setup_root = root.clone();
-        let expected_mount = Some(snapshot.project_mount());
         let values = snapshot.values(op_values).map_err(|_| protocol())?;
         let mut resolving = tokio::task::spawn_blocking(move || {
-            crate::core::process::with_cancellation(setup_flag, || Snapshot::resolve(&setup_root, expected_mount, Some(values), true))
+            crate::core::process::with_cancellation(setup_flag, || Snapshot::resolve(&setup_root, Some(values), true))
         });
         let setup = loop { tokio::select! {
             biased;
@@ -100,7 +99,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
             return Ok(125);
         }
         let plan = resolved.plan;
-        let mut locator = Locator { version: 1, root: root.clone(), name: plan.name.clone(), generation: None, mount: resolved.snapshot.project_mount() };
+        let mut locator = Locator { version: 1, root: root.clone(), name: plan.name.clone(), generation: None };
         owned_name = Some(locator.name.clone());
         locator.publish()?;
         let (cancel, cancelled) = watch::channel(false);
@@ -418,27 +417,14 @@ async fn serve(
                         accept_stop(stream, &generation, &mut stop_waiters).await;
                         break Ok(Shutdown::Signal.terminal());
                     }
-                    if matches!(request, Request::Borrow { share_only: true, .. }) && !snapshot.is_share() {
-                        let _ = wire::write::<Reply>(&mut stream, Reply::Compatible { mount: snapshot.project_mount() }).await;
-                        continue;
-                    }
-                    let mut fields = match &request {
+                    let fields = match &request {
                         Request::Join { snapshot: candidate, .. } | Request::Keep { snapshot: candidate, .. } => snapshot.differences(candidate),
                         Request::Probe { roots, .. } | Request::Borrow { roots, .. } => snapshot.roots.differences(roots),
                         _ => unreachable!(),
                     };
-                    if fields.is_empty() && snapshot.is_share()
-                        && matches!(request, Request::Borrow { .. })
-                    {
-                        let _ = wire::write::<Reply>(&mut stream, Reply::error("share-no-crossing")).await;
-                        continue;
-                    }
-                    if fields.is_empty() && matches!(request, Request::Probe { .. } | Request::Join { .. } | Request::Keep { .. }) {
-                        fields = snapshot.repository_differences(root);
-                    }
                     if !fields.is_empty() { let _ = wire::write::<Reply>(&mut stream, Reply::Error { reason: "config-changed".into(), fields }).await; continue; }
                     match request {
-                        Request::Probe { .. } => { let _ = wire::write::<Reply>(&mut stream, Reply::Compatible { mount: snapshot.project_mount() }).await; },
+                        Request::Probe { .. } => { let _ = wire::write::<Reply>(&mut stream, Reply::Compatible {}).await; },
                         Request::Keep { rex: false, .. } => { keep = true; let _ = wire::write::<Reply>(&mut stream, Reply::Kept { name: locator.name.clone(), generation: generation.clone(), rex: None }).await; },
                         // Relay setup runs exec helpers; admission and box_.ended() keep running.
                         Request::Keep { rex: true, .. } => {

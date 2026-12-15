@@ -10,10 +10,9 @@ host. The box is yours: permissions are bypassed because the box itself is
 the sandbox, so run commands, builds, and tests freely.
 
 Read `/etc/pinfold/status.json` to see this box's project name, guest path,
-mount mode (`disk` or `share`), any shared or read-only host mounts, and
-allowed/routed hosts.
+any shared or read-only host mounts, and allowed/routed hosts.
 
-Files on box-local disks (`$HOME`, `/tmp`, and `/work/...` disk projects) are
+Files on box-local disks (`$HOME`, `/tmp`, and `/work/...`) are
 not on the host. When `$REX_BLOCK` is set, the user is in Rex and can click
 box paths to open them or paste/drag small files. When handing off files,
 patches, or directories for host commands or larger transfers, give the user a

@@ -240,7 +240,7 @@ pub fn project_cp(args: &[String]) -> io::Result<i32> {
             let locator = crate::pi::session::live_locator(&root)?
                 .filter(|locator| locator.generation.is_some())
                 .ok_or_else(|| io::Error::other("no box running"))?;
-            let guest_root = crate::pi::state::guest_root(locator.mount, &locator.root);
+            let guest_root = crate::pi::state::guest_root(&locator.root);
             let guest_cwd = match cwd.strip_prefix(&locator.root) {
                 Ok(rel) if !rel.as_os_str().is_empty() => guest_root.join(rel),
                 _ => guest_root,
@@ -256,7 +256,7 @@ pub fn project_cp(args: &[String]) -> io::Result<i32> {
             if locator.generation.is_none() {
                 return Err(io::Error::other("box has not completed startup"));
             }
-            let guest_root = crate::pi::state::guest_root(locator.mount, &locator.root);
+            let guest_root = crate::pi::state::guest_root(&locator.root);
             (
                 locator.name,
                 locator.generation,

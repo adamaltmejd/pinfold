@@ -91,9 +91,7 @@ pub fn doctor(args: &[String]) -> io::Result<i32> {
                 configuration = Some(config_report(root, config, &reference, &resolved)?);
             }
             image = Some(reference);
-            if config.mount == crate::pi::config::ProjectMount::Disk
-                && let Ok(exe) = crate::update::installed()
-            {
+            if let Ok(exe) = crate::update::installed() {
                 let finding = match crate::update::helper_on_path() {
                     None => Some(format!(
                         "Git remote: no git-remote-pinfold on PATH; {}",
@@ -256,7 +254,7 @@ pub fn config(args: &[String]) -> io::Result<i32> {
         return Ok(0);
     }
     println!("Project   {}", terminal_text(&root.to_string_lossy()));
-    println!("Files     {}", project_files(config.mount, &root));
+    println!("Files     {}", project_files(&root));
     for folder in &config.folders {
         println!(
             "          {}: {} -> {}",
@@ -292,17 +290,10 @@ pub fn config(args: &[String]) -> io::Result<i32> {
 /// missing, then open it in the user's editor and return its exit code.
 fn config_edit() -> io::Result<i32> {
     let project = crate::pi::context::Context::discover(&std::env::current_dir()?)?;
-    if project.worktree.is_some() {
-        let mount = crate::pi::config::project_mount(&project.root)
-            .ok()
-            .flatten()
-            .unwrap_or(crate::pi::config::ProjectMount::Share);
-        project.check_worktree(mount)?;
-    }
     let (path, created) = crate::pi::config::create(&project.root, None)?;
     let path_text = terminal_text(&path.to_string_lossy());
     if created {
-        eprintln!("Created {path_text} with the default settings (shared folder).");
+        eprintln!("Created {path_text} with the default settings.");
     } else {
         eprintln!("Opening {path_text}");
     }
@@ -365,16 +356,15 @@ fn config_report(
         "cpus": config.cpus,
         "memory": &config.memory,
         "home_disk_size": config.home_disk_size.as_deref().unwrap_or(crate::core::plan::DEFAULT_DISK_SIZE),
-        // A share has no project disk.
-        "project_disk_size": (config.mount == crate::pi::config::ProjectMount::Disk).then(|| config.project_disk_size.as_deref().unwrap_or(crate::core::plan::DEFAULT_DISK_SIZE)),
+        "project_disk_size": config.project_disk_size.as_deref().unwrap_or(crate::core::plan::DEFAULT_DISK_SIZE),
         // The project box ignores a configured HOME.
         "env": config.env.iter().filter(|(name, _)| *name != "HOME").collect::<std::collections::BTreeMap<_, _>>(),
         "project": {
             "id": project,
             "home": crate::pi::state::HOME,
-            "mount": { "kind": config.mount, "host": utf8(root, "project root")?, "guest": utf8(&crate::pi::state::guest_root(config.mount, root), "project root")? },
+            "mount": { "kind": "disk", "host": utf8(root, "project root")?, "guest": utf8(&crate::pi::state::guest_root(root), "project root")? },
             "folders": config.folders.iter().map(|folder| Ok(serde_json::json!({ "host": utf8(&folder.host, "folder")?, "guest": utf8(&folder.guest, "folder")?, "kind": folder.kind }))).collect::<io::Result<Vec<_>>>()?,
-            "disks": { "home": home_disk, "project": if config.mount == crate::pi::config::ProjectMount::Disk { Some(project_disk) } else { None } },
+            "disks": { "home": home_disk, "project": project_disk },
         },
     }))
 }

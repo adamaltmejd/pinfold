@@ -64,12 +64,6 @@ pub fn clean(args: &[String]) -> io::Result<i32> {
             age,
             scope: match (|| -> io::Result<Option<String>> {
                 let context = crate::pi::context::Context::discover(&std::env::current_dir()?)?;
-                match crate::pi::config::project_mount(&context.root)? {
-                    Some(mount) => context.check_metadata(mount)?,
-                    // Without a configuration the mount is unknown.
-                    None if context.worktree.is_some() => return Ok(None),
-                    None => {}
-                }
                 Ok(Some(crate::pi::state::project_id(&context.root)))
             })() {
                 Ok(Some(id)) => Scope::Project(id),

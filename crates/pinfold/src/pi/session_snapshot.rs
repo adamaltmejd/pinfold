@@ -12,7 +12,7 @@ use crate::core::image;
 use crate::core::login::MAX_OP_VALUE;
 use crate::core::plan::{self, Env, MountKind, Plan, Source, Values, memory_mib};
 use crate::dirs;
-use crate::pi::config::{Config, ProjectMount};
+use crate::pi::config::Config;
 use crate::pi::{context::Context, launch, state};
 
 #[derive(Clone, PartialEq, Eq, Serialize)]
@@ -140,7 +140,6 @@ enum EnvSource {
 pub(crate) struct Snapshot {
     pub(crate) roots: Roots,
     repository: bool,
-    project_mount: ProjectMount,
     profile: ProfileSelection,
     image: Image,
     resources: Resources,
@@ -315,7 +314,6 @@ impl Snapshot {
     /// configured.
     pub(crate) fn resolve(
         root: &Path,
-        expected_mount: Option<ProjectMount>,
         received: Option<Values>,
         start: bool,
     ) -> io::Result<Resolved> {
@@ -325,23 +323,16 @@ impl Snapshot {
             return Err(io::Error::other("git-discovery: project root changed"));
         }
         let config = Config::load(root)?;
-        if expected_mount.is_some_and(|mount| mount != config.mount) {
-            return Err(io::Error::other(
-                "config-changed: the project mount kind changed (project.mount). Restore the previous mount kind or finish active sessions and run `pinfold stop` before retrying.",
-            ));
-        }
         config.check_host_paths(root)?;
-        context.verify(config.mount)?;
+        context.verify()?;
         let id = state::project_id(root);
         let image = launch::resolve_image(&config, &id);
         // A joining client is compared first: a changed folder list is
         // `config-changed`, never this refusal.
         if start {
-            launch::check_folder_guests(&config, root)?;
+            launch::check_folder_guests(&config)?;
         }
         let plan = launch::build_plan(&config, &id, root, &image)?;
-        // The folders are the plan's last mounts, held as written.
-        let project_mounts = plan.mounts.len() - config.folders.len();
         // The owner compares snapshots before anything checks its table: a
         // source edited since its client resolved is `config-changed`, and an
         // equal snapshot names only sources its client checked.
@@ -356,7 +347,7 @@ impl Snapshot {
                 crate::pi::config::admit_folder(root, folder, &config.profile)?;
             }
         } else {
-            checked.mounts.truncate(project_mounts);
+            checked.mounts.clear();
         }
         crate::core::r#box::validate_project(&checked, check.then_some(&values), &config.profile)
             .map_err(io::Error::other)?;
@@ -406,7 +397,6 @@ impl Snapshot {
         let snapshot = Self {
             roots,
             repository: context.repository,
-            project_mount: config.mount,
             profile: ProfileSelection {
                 name: config.profile.name.clone(),
                 built_in: config.profile.built_in,
@@ -439,36 +429,11 @@ impl Snapshot {
         self.image.id.as_deref()
     }
 
-    pub(crate) fn project_mount(&self) -> ProjectMount {
-        self.project_mount
-    }
-
-    pub(crate) fn is_share(&self) -> bool {
-        self.project_mount == ProjectMount::Share
-    }
-
-    /// The owner rechecks a share's root Git marker without following it,
-    /// since both snapshots can predate a `.git` that appears later.
-    pub(crate) fn repository_differences(&self, root: &Path) -> Vec<String> {
-        if !self.is_share()
-            || crate::pi::context::share_repository(root)
-                .is_ok_and(|present| present == self.repository)
-        {
-            Vec::new()
-        } else {
-            vec!["repository".into()]
-        }
-    }
-
     pub(crate) fn differences(&self, candidate: &Self) -> Vec<String> {
         let mut fields = self.roots.differences(&candidate.roots);
         fields.extend(
             [
                 (self.repository != candidate.repository, "repository"),
-                (
-                    self.project_mount != candidate.project_mount,
-                    "project.mount",
-                ),
                 (self.profile != candidate.profile, "profile"),
                 (self.image.source != candidate.image.source, "image.source"),
                 (

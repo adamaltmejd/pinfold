@@ -94,9 +94,7 @@ fn disk_project_branches_and_tags_cross_only_through_the_git_remote() {
     let project = Project::new(&env, "crossing");
     fs::write(
         project.config_dir().join("pinfold.toml"),
-        format!(
-            "mounts = [{{ host = \".\", kind = \"disk\" }}]\nenv = {{ PATH = \"{BOX_PATH}\" }}\n"
-        ),
+        format!("env = {{ PATH = \"{BOX_PATH}\" }}\n"),
     )
     .unwrap();
     let git = |args: &[&str]| project.git(args).ok(format!("{args:?}"));

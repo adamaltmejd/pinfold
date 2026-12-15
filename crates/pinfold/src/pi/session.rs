@@ -8,12 +8,12 @@ mod stop;
 
 pub(crate) use control::forward_diagnostics;
 use control::{
-    OutputFailure, admission, bootstrap_diagnostics, control_work, exchange, join_changed,
-    protocol, reply_error, spawn_owner, timed_out, unavailable, wait_name, wait_tick,
+    OutputFailure, admission, bootstrap_diagnostics, control_work, join_changed, protocol,
+    reply_error, spawn_owner, timed_out, unavailable, wait_name, wait_tick,
 };
 use discovery::{
-    Locator, close_only, discover, elsewhere, launch_key, launch_lock, locked_discovery,
-    maintenance, read_locator, retired_or_removing, try_launch,
+    Locator, close_only, discover, elsewhere, launch_key, locked_discovery, maintenance,
+    read_locator, try_launch,
 };
 pub(crate) use discovery::{
     ProjectStatus, current_project_root, live_box, live_locator, named_owner, project_status,
@@ -39,7 +39,6 @@ use crate::core::r#box::Signals;
 use crate::core::runtime::{self, ExecContext};
 use crate::core::{clean, ownership, runs};
 use crate::formatting::terminal_text;
-use crate::pi::config::ProjectMount;
 use crate::pi::context::Context;
 use crate::pi::session_snapshot::{OpValues, Resolved, Roots, Snapshot};
 use crate::pi::session_wire::{self as wire, Intent, Reply, Request};
@@ -57,7 +56,6 @@ pub(crate) fn ended_line(reason: &str, generation: &str) -> String {
 struct Lease {
     name: String,
     generation: String,
-    mount: ProjectMount,
     writer: OwnedWriteHalf,
     replies: mpsc::Receiver<io::Result<Reply>>,
     reader: tokio::task::JoinHandle<()>,
@@ -67,7 +65,7 @@ struct Lease {
 }
 
 impl Lease {
-    fn new(stream: UnixStream, name: String, generation: String, mount: ProjectMount) -> Self {
+    fn new(stream: UnixStream, name: String, generation: String) -> Self {
         let (mut read, writer) = stream.into_split();
         let (send, replies) = mpsc::channel(2);
         let reader = tokio::spawn(async move {
@@ -83,7 +81,6 @@ impl Lease {
         Self {
             name,
             generation,
-            mount,
             writer,
             replies,
             reader,
@@ -200,18 +197,18 @@ async fn admit(
                 generation: locator.generation.clone().ok_or_else(unavailable)?,
                 roots: Roots::resolve()?,
             };
-            let mount = match admission(&locator, request, signals, deadline, None).await? {
-                Some((_, Reply::Compatible { mount })) => mount,
+            match admission(&locator, request, signals, deadline, None).await? {
+                Some((_, Reply::Compatible {})) => {}
                 Some((_, other)) => return Err(reply_error(other)),
                 None => continue,
-            };
+            }
             let Resolved {
                 snapshot, config, ..
-            } = resolve_spec(root, Some(mount), false, signals).await?;
+            } = resolve_spec(root, false, signals).await?;
             candidate
                 .as_ref()
                 .map_err(|error| io::Error::new(error.kind(), error.to_string()))?
-                .check_worktree(config.mount)?;
+                .check_worktree()?;
             let generation = locator.generation.clone().ok_or_else(unavailable)?;
             let request = match intent {
                 Intent::Join => Request::Join {
@@ -234,7 +231,7 @@ async fn admit(
             };
             match reply {
                 Reply::Admitted { name, generation } => {
-                    return Ok(Some(Lease::new(stream, name, generation, config.mount)));
+                    return Ok(Some(Lease::new(stream, name, generation)));
                 }
                 Reply::Kept { rex, .. } => {
                     drop(launch);
@@ -248,11 +245,11 @@ async fn admit(
                 other => return Err(reply_error(other)),
             }
         }
-        let mut resolved = resolve_spec(root, None, true, signals).await?;
+        let mut resolved = resolve_spec(root, true, signals).await?;
         candidate
             .as_ref()
             .map_err(|error| io::Error::new(error.kind(), error.to_string()))?
-            .check_worktree(resolved.config.mount)?;
+            .check_worktree()?;
         // Read the start's `op` values last, so a join or refused start never waits on 1Password.
         if resolved.plan.reads_op() {
             resolved = control_work(signals, None, move || {
@@ -265,7 +262,6 @@ async fn admit(
             })
             .await?;
         }
-        let mount = resolved.config.mount;
         let (mut stream, mut diagnostics) = spawn_owner(
             &resolved.snapshot,
             &resolved.values,
@@ -335,7 +331,7 @@ async fn admit(
         bootstrap_diagnostics(&mut diagnostics, signals).await?;
         match reply {
             Reply::Admitted { name, generation } => {
-                return Ok(Some(Lease::new(stream, name, generation, mount)));
+                return Ok(Some(Lease::new(stream, name, generation)));
             }
             Reply::Kept { rex, .. } => {
                 let _ = forward_diagnostics("pinfold start: started", signals).await;
@@ -347,15 +343,10 @@ async fn admit(
     }
 }
 
-async fn resolve_spec(
-    root: &Path,
-    expected_mount: Option<crate::pi::config::ProjectMount>,
-    startup: bool,
-    signals: &mut Signals,
-) -> io::Result<Resolved> {
+async fn resolve_spec(root: &Path, startup: bool, signals: &mut Signals) -> io::Result<Resolved> {
     let root = root.to_path_buf();
     let (resolved, warnings) = control_work(signals, None, move || {
-        let resolved = Snapshot::resolve(&root, expected_mount, None, startup)?;
+        let resolved = Snapshot::resolve(&root, None, startup)?;
         let warnings = if startup {
             let project = state::project_id(&root);
             let image = resolved.plan.image.as_deref().ok_or_else(unavailable)?;
@@ -391,8 +382,6 @@ pub(crate) fn start(args: &[String]) -> io::Result<i32> {
     }
     client(None)
 }
-
-const OPTIONAL_LOCKS_WARNING: &str = "pinfold: git-optional-locks: host `git status` can refresh the index when optional locks are enabled, which can make box commits record files as deleted; set GIT_OPTIONAL_LOCKS=0.";
 
 fn client(args: Option<&[String]>) -> io::Result<i32> {
     let executor = tokio::runtime::Builder::new_current_thread()
@@ -443,25 +432,19 @@ fn client(args: Option<&[String]>) -> io::Result<i32> {
             && admitted.as_ref().err().and_then(io::Error::get_ref)
                 .is_some_and(|cause| cause.is::<crate::pi::config::NoConfig>())
         {
-            // Admission has released its locks. Validate the invoking worktree before
-            // offering the share, then rediscover it after the user answers.
-            let repository = discover()?.repository;
             let command = args.and_then(|args| args.first()).map(String::as_str);
-            let Some((profile, mount)) = confirm_first_run(&root, repository, command, &mut signals).await? else {
+            let Some(profile) = confirm_first_run(&root, command, &mut signals).await? else {
                 return Ok(125);
             };
             let current = discover()?;
-            // No host Git here: a live owner's box may write `.git`. Admission
-            // runs the disk's Git check and compares the owner after the save.
-            current.check_metadata(mount)?;
-            if !crate::pi::config::create(&root, Some((&profile, mount)))?.1 {
+            if !crate::pi::config::create(&root, Some(&profile))?.1 {
                 return Err(io::Error::other("project configuration appeared during setup; run the command again"));
             }
             set_up = true;
-            if mount == ProjectMount::Disk && let Ok(exe) = crate::update::installed() {
+            if let Ok(exe) = crate::update::installed() {
                 let _ = crate::update::link_helper(&exe);
                 if crate::update::helper_on_path().is_none() {
-                    let line = format!("Git needs git-remote-pinfold on PATH for this disk project: {}", crate::update::link_remedy(&exe));
+                    let line = format!("Git needs git-remote-pinfold on PATH for this project: {}", crate::update::link_remedy(&exe));
                     forward_diagnostics(&line, &mut signals).await?;
                 }
             }
@@ -469,7 +452,7 @@ fn client(args: Option<&[String]>) -> io::Result<i32> {
         }
         // `start` offers a build only right after its own setup (Configuration).
         if interactive && (args.is_some() || set_up) && let Some(missing) = missing_image(&admitted) {
-            discover()?.check_worktree(missing.mount)?;
+            discover()?.check_worktree()?;
             let message = format!("The project image {} is missing. Build it now?", missing.reference);
             if !confirm_setup(message, &mut signals).await? {
                 return Ok(125);
@@ -489,15 +472,8 @@ fn client(args: Option<&[String]>) -> io::Result<i32> {
             return Ok(0);
         };
         crate::update::notice();
-        if lease.mount == ProjectMount::Share && std::env::var_os("GIT_OPTIONAL_LOCKS").is_none_or(|value| value != "0") {
-            // A failed write is not fatal, but a signal received during it is.
-            let _ = forward_diagnostics(OPTIONAL_LOCKS_WARNING, &mut signals).await;
-            if signals.last().is_some() {
-                return finish_client(lease, Ok(125), None, &mut signals).await;
-            }
-        }
         let argv = args.expect("join has a command").to_vec();
-        let guest = state::guest_root(lease.mount, &root);
+        let guest = state::guest_root(&root);
         let name = lease.name.clone();
         let tty = io::stdin().is_terminal() && io::stdout().is_terminal();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -680,61 +656,6 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
     })
 }
 
-/// The locator filters candidates; only the live owner can refuse crossing.
-pub(crate) async fn refuse_covering_share(cwd: &Path, signals: &mut Signals) -> io::Result<()> {
-    for root in cwd.ancestors() {
-        let Some(locator) = read_locator(root)? else {
-            continue;
-        };
-        if locator.mount != ProjectMount::Share
-            || (!ownership::name_alive(&locator.name)?
-                && !ownership::lock_alive(&launch_key(root))?)
-        {
-            continue;
-        }
-        crate::pi::config::check_roots_outside(root)?;
-        let mut noticed = false;
-        let _launch = launch_lock(root, signals, &mut noticed).await?;
-        let Some(locator) = read_locator(root)? else {
-            continue;
-        };
-        if locator.mount != ProjectMount::Share || !ownership::name_alive(&locator.name)? {
-            continue;
-        }
-        let generation = locator.generation.clone().ok_or_else(unavailable)?;
-        let (_, reply) = match exchange(
-            &locator,
-            Request::Borrow {
-                root: root.into(),
-                generation: generation.clone(),
-                roots: Roots::resolve()?,
-                share_only: true,
-            },
-            signals,
-            Instant::now() + CONTROL,
-            None,
-        )
-        .await
-        {
-            Ok(value) => value,
-            Err(_) if !ownership::name_alive(&locator.name)? || retired_or_removing(&locator)? => {
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        match reply {
-            Reply::Compatible {
-                mount: ProjectMount::Disk,
-            } => {}
-            Reply::Draining {
-                generation: observed,
-            } if observed == generation => {}
-            other => return Err(reply_error(other)),
-        }
-    }
-    Ok(())
-}
-
 /// A disk crossing lease, or launch ownership for a transient disk box.
 pub(crate) struct CrossingLease {
     _maintenance: File,
@@ -790,7 +711,6 @@ pub(crate) async fn borrow(root: &Path, signals: &mut Signals) -> io::Result<Cro
                 root: root.into(),
                 generation,
                 roots: Roots::resolve()?,
-                share_only: false,
             };
             let Some((stream, reply)) =
                 admission(&locator, request, signals, deadline, None).await?
@@ -798,17 +718,10 @@ pub(crate) async fn borrow(root: &Path, signals: &mut Signals) -> io::Result<Cro
                 continue;
             };
             match reply {
-                Reply::Admitted { name, generation } => {
-                    Some(Lease::new(stream, name, generation, ProjectMount::Disk))
-                }
+                Reply::Admitted { name, generation } => Some(Lease::new(stream, name, generation)),
                 other => return Err(reply_error(other)),
             }
         } else {
-            if crate::pi::config::project_mount(root)?
-                == Some(crate::pi::config::ProjectMount::Share)
-            {
-                return Err(reply_error(Reply::error("share-no-crossing")));
-            }
             None
         };
         return Ok(CrossingLease {
