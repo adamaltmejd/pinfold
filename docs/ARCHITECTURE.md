@@ -766,11 +766,7 @@ unmount. No guest process uses the network for time.
   to that command's process group, then KILL two seconds later if it remains.
   A terminal departure first closes its PTY master, hanging up the guest terminal.
   Client signals, Leave after a signal, lease EOF and control connection loss
-  are departures. A crossing's box command is a project command whose
-  client is the crossing process itself, so it ends however the crossing
-  ends: `git-remote-pinfold` treats Git closing the helper's input as
-  SIGHUP, from before it waits for the project through box startup and
-  the crossing, so a killed Git ends it. The guest helper watches connection loss independently of command
+  are departures. The guest helper watches connection loss independently of command
   I/O. Helper setup or relay failure also ends the command group and reaps its
   leader.
   The group comes from the helper's own child, never workload data.
@@ -2004,7 +2000,7 @@ runtime is unavailable.
 configured box variable to its literal or its `{"from": VAR}`, VAR the
 variable or the reference and never a value, a `PINFOLD_ENV_<NAME>`
 as `{"from": "PINFOLD_ENV_<NAME>"}`; the box's default `PINFOLD_PROJECT` is not listed. Its `project` reports its id, home path
-and `mount`, containing `kind`, canonical `host` and `guest`, the guest project root (Project mount).
+and `mount`, containing `kind`, canonical `host` and `guest`, the guest project root (Project disk).
 `project.folders` lists each folder as `{host, guest, kind}`,
 `host` as configured with `~/` expanded, `kind` `readonly` or `share`.
 `project.disks.home` names the persistent home disk and `project.disks.project`

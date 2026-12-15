@@ -135,10 +135,10 @@ or renaming a project creates new disks
 live with `pinfold cp`:
 
 ```sh
-pinfold cp :path/in/box .               # copy a file or directory out
-pinfold cp :path/in/box - | git am      # stream a single file to stdout
-pinfold cp ./local-file :path/in/box    # copy a file or directory in
-pinfold cp NAME:path/in/box .           # copy from a named running project box anywhere on the host
+pinfold cp :path/in/box .                   # copy a file or directory out
+pinfold cp :path/in/box - | git apply --stat # stream a single file to stdout
+pinfold cp ./local-file :path/in/box        # copy a file or directory in
+pinfold cp NAME:path/in/box .               # copy from a named running project box anywhere on the host
 ```
 
 Save a stopped disk with `pinfold disk export NAME DEST [--image IMAGE]` (build
@@ -182,7 +182,7 @@ pinfold -- pi -p --continue "FOLLOW-UP" </dev/null
 pinfold cp :path/to/output .                    # copy deliverables back to the host
 ```
 
-Treat the box's output and branches as untrusted. The
+Treat the box's output and files as untrusted. The
 [pinfold-delegate](skills/pinfold-delegate/SKILL.md) skill teaches an
 agent this; copy its directory into the agent's skills directory.
 
@@ -205,8 +205,8 @@ nothing. Read the threat model's Rex entry before use.
 
 All commands reuse the project home and project disk. To start fresh:
 
-1. Finish every command. Copy out any files you want to keep with `pinfold cp`,
-   or push branches from the box. Stop a kept box with `pinfold stop`.
+1. Finish every command. Copy out any files you want to keep with `pinfold cp`
+   (or push commits to your remote from inside the box). Stop a kept box with `pinfold stop`.
    Use `disk export` for other files in `/work` once stopped.
 2. Run `pinfold config --json`. Read the exact names from `project.disks.home`
    and `project.disks.project`.
