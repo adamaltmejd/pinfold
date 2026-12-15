@@ -119,14 +119,14 @@ fn project_intro(unconfigured: &mut bool) -> io::Result<Option<Option<PathBuf>>>
         Ok(ProjectStatus::Stopped) => println!("Box       stopped"),
         Ok(ProjectStatus::Starting) => println!("Box       starting"),
         Ok(ProjectStatus::Stopping) => println!("Box       stopping"),
-        Ok(ProjectStatus::Running { profile, mount }) => {
+        Ok(ProjectStatus::Running { profile }) => {
             match profile {
                 Some(profile) => {
                     println!("Box       running with profile {}", terminal_text(profile))
                 }
                 None => println!("Box       running"),
             }
-            println!("Box files {}", project_files(*mount, root));
+            println!("Box files {}", project_files(root));
             println!("\nThe next launch uses these settings.");
         }
         Ok(ProjectStatus::Unavailable) | Err(_) => println!("Box       status unavailable"),
@@ -134,14 +134,13 @@ fn project_intro(unconfigured: &mut bool) -> io::Result<Option<Option<PathBuf>>>
     let config = if configured {
         loaded?
     } else {
-        println!("\nThe first run asks you to confirm, and lets you pick a disk instead:");
+        println!("\nThe first run asks you to confirm:");
         Config::first_run_preview(root)?
     };
-    context.check_metadata(config.mount)?;
     config.check_host_paths(root)?;
     let profile = terminal_text(&config.profile.name) + &profile_override(&config);
     println!("Profile   {profile}");
-    println!("Files     {}", project_files(config.mount, root));
+    println!("Files     {}", project_files(root));
     let reference = crate::pi::launch::resolve_image(&config, &crate::pi::state::project_id(root));
     // Only a definite absence earns a line; an unknown answer stays quiet.
     if matches!(
@@ -163,21 +162,18 @@ fn project_intro(unconfigured: &mut bool) -> io::Result<Option<Option<PathBuf>>>
             terminal_text(&config.path.to_string_lossy())
         );
     }
-    let git_disk = config.mount == crate::pi::config::ProjectMount::Disk && context.repository;
+    let git_disk = context.repository;
     Ok(configured.then(|| git_disk.then(|| root.clone())))
 }
 
-/// The project mount as the intro, a running box and `pinfold config` state it.
-fn project_files(mount: crate::pi::config::ProjectMount, root: &Path) -> String {
-    let guest = crate::pi::state::guest_root(mount, root);
+/// The project disk as the intro, a running box and `pinfold config` state it.
+fn project_files(root: &Path) -> String {
+    let guest = crate::pi::state::guest_root(root);
     let root = terminal_text(&root.to_string_lossy());
-    match mount {
-        crate::pi::config::ProjectMount::Share => format!("Shared: the box edits {root}"),
-        crate::pi::config::ProjectMount::Disk => format!(
-            "Isolated disk: the box has its own files at {}, separate from {root}.",
-            terminal_text(&guest.to_string_lossy())
-        ),
-    }
+    format!(
+        "Isolated disk: the box has its own files at {}, separate from {root}.",
+        terminal_text(&guest.to_string_lossy())
+    )
 }
 
 pub fn print_help() {
@@ -408,7 +404,6 @@ fn print_table(rows: &[Vec<String>]) {
 pub(super) fn project_config(cwd: &Path) -> io::Result<(PathBuf, Config)> {
     let context = crate::pi::context::Context::discover(cwd)?;
     let config = Config::load(&context.root)?;
-    context.check_metadata(config.mount)?;
     Ok((context.root, config))
 }
 

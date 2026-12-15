@@ -13,7 +13,6 @@ use nix::libc;
 use super::{Lease, forward_diagnostics};
 use crate::core::r#box::Signals;
 use crate::formatting::terminal_text;
-use crate::pi::config::ProjectMount;
 use crate::pi::launch;
 
 async fn setup_answer(message: String, signals: &mut Signals) -> io::Result<Option<String>> {
@@ -69,17 +68,13 @@ pub(super) async fn confirm_setup(message: String, signals: &mut Signals) -> io:
 /// declines or closes the terminal.
 pub(super) async fn confirm_first_run(
     root: &Path,
-    repository: bool,
     command: Option<&str>,
     signals: &mut Signals,
-) -> io::Result<Option<(String, ProjectMount)>> {
+) -> io::Result<Option<String>> {
     let Some(profile) = setup_profile(signals).await? else {
         return Ok(None);
     };
-    let Some(mount) = setup_mount(root, repository, signals).await? else {
-        return Ok(None);
-    };
-    let (path, lines) = crate::pi::config::setup_summary(root, &profile, mount)?;
+    let (path, lines) = crate::pi::config::setup_summary(root, &profile)?;
     forward_diagnostics(
         &format!(
             "These settings will be saved to {}:",
@@ -95,9 +90,7 @@ pub(super) async fn confirm_first_run(
         Some(command) => format!("Save and run {}?", terminal_text(command)),
         None => "Save and start the box?".into(),
     };
-    Ok(confirm_setup(question, signals)
-        .await?
-        .then_some((profile, mount)))
+    Ok(confirm_setup(question, signals).await?.then_some(profile))
 }
 
 /// A set `PINFOLD_PROFILE` decides the profile; otherwise setup asks.
@@ -121,40 +114,6 @@ async fn setup_profile(signals: &mut Signals) -> io::Result<Option<String>> {
         forward_diagnostics(&format!("Profile  {name}  (from PINFOLD_PROFILE)"), signals).await?;
     }
     Ok(Some(name))
-}
-
-/// Ask for the project mount: share or isolated disk.
-async fn setup_mount(
-    root: &Path,
-    repository: bool,
-    signals: &mut Signals,
-) -> io::Result<Option<ProjectMount>> {
-    let share = if repository {
-        "  share  the box edits this folder directly, including .git"
-    } else {
-        "  share  the box edits this folder directly"
-    };
-    for line in [
-        format!(
-            "Files for the box in {}:",
-            terminal_text(&root.to_string_lossy())
-        ),
-        share.into(),
-        "  disk   the box works on an isolated disk; a new disk starts empty".into(),
-    ] {
-        forward_diagnostics(&line, signals).await?;
-    }
-    let Some(answer) = setup_answer("Choose [share/disk] (share)".into(), signals).await? else {
-        return Ok(None);
-    };
-    match answer.to_ascii_lowercase().as_str() {
-        "" | "share" => Ok(Some(ProjectMount::Share)),
-        "disk" => Ok(Some(ProjectMount::Disk)),
-        _ => Err(io::Error::other(format!(
-            "unknown files choice \"{}\"; answer share or disk",
-            terminal_text(&answer)
-        ))),
-    }
 }
 
 pub(super) fn missing_image(

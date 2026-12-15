@@ -55,7 +55,6 @@ pub struct Plan {
 pub struct BoxProjectStatus {
     pub name: String,
     pub path: String,
-    pub mount: String,
 }
 
 /// The box's egress allowlist and routes.

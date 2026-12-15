@@ -51,7 +51,6 @@ pub(crate) enum Request {
         root: PathBuf,
         generation: String,
         roots: Roots,
-        share_only: bool,
     },
     Stop {
         root: PathBuf,
@@ -88,9 +87,7 @@ impl Request {
 #[serde(tag = "verb", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum Reply {
     Starting {},
-    Compatible {
-        mount: crate::pi::config::ProjectMount,
-    },
+    Compatible {},
     Admitted {
         name: String,
         generation: String,

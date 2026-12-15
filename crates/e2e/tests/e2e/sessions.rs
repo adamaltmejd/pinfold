@@ -247,9 +247,7 @@ fn a_projects_sessions_share_one_box() {
     let disk = Project::new(&env, "sessions-disk");
     fs::write(
         disk.config_dir().join("pinfold.toml"),
-        format!(
-            "mounts = [{{ host = \".\", kind = \"disk\" }}]\nenv = {{ PATH = \"{BOX_PATH}\" }}\n"
-        ),
+        format!("env = {{ PATH = \"{BOX_PATH}\" }}\n"),
     )
     .unwrap();
     let added = disk.git(&[

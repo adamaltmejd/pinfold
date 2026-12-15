@@ -13,10 +13,10 @@ use crate::core::r#box::{Box, RefusalReason, Shutdown, Signals, UpError};
 use crate::core::clean;
 use crate::core::crossing::CrossingError;
 use crate::core::image::ImageInfo;
-use crate::core::plan::{Disk, Egress, Env, Mount, MountKind, Plan};
+use crate::core::plan::{Disk, Egress, Env, Plan};
 use crate::core::{disk, image};
 use crate::formatting::terminal_text;
-use crate::pi::config::{Config, ProjectMount};
+use crate::pi::config::Config;
 use crate::pi::context::Context;
 use crate::pi::state::{self, project_id};
 
@@ -47,7 +47,6 @@ where
             io::Error::new(io::ErrorKind::Interrupted, format!("interrupted by {signal}"))
         };
         let cwd = state::canonical(&env::current_dir()?)?;
-        crate::pi::session::refuse_covering_share(&cwd, &mut signals).await?;
         let context = Context::candidate(&cwd)?;
         let root = context.root.clone();
         check(&root)?;
@@ -57,12 +56,8 @@ where
         };
         let result = async {
             // The owner's root probe precedes reading a different configuration root.
-            let mut config = Config::load(&root)?;
-            // Shares never grant crossing leases; a live lease is a disk owner.
-            if lease.name().is_some() {
-                config.mount = ProjectMount::Disk;
-            }
-            context.check_worktree(config.mount)?;
+            let config = Config::load(&root)?;
+            context.check_worktree()?;
             config.check_host_paths(&root)?;
             // Admission precedes automatic maintenance; the lease still
             // holds shared project ownership.
@@ -70,9 +65,7 @@ where
             let id = project_id(&root);
             let [_, disk] = state::disk_names(&id);
             utf8(&root, "project root")?;
-            let guest = state::guest_root(ProjectMount::Disk, &root)
-                .to_string_lossy()
-                .into_owned();
+            let guest = state::guest_root(&root).to_string_lossy().into_owned();
             let no_disk = || {
                 io::Error::new(
                     io::ErrorKind::NotFound,
@@ -212,7 +205,6 @@ fn recipe_image(config: &Config, project: &str) -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct MissingManagedImage {
     pub(crate) reference: String,
-    pub(crate) mount: ProjectMount,
 }
 
 impl std::fmt::Display for MissingManagedImage {
@@ -252,7 +244,6 @@ pub(crate) fn outdated_images(
             io::ErrorKind::NotFound,
             MissingManagedImage {
                 reference: image.to_owned(),
-                mount: config.mount,
             },
         ));
     };
@@ -331,40 +322,23 @@ pub(crate) fn build_plan(config: &Config, id: &str, root: &Path, image: &str) ->
     // over configured and forwarded entries.
     let mut env = config.env.clone();
     env.insert("HOME".to_string(), Env::Exact(state::HOME.to_string()));
-    let guest = state::guest_root(config.mount, root);
+    let guest = state::guest_root(root);
     let guest_utf8 = utf8(&guest, "project root")?.to_string();
     env.entry("PINFOLD_PROJECT".to_string())
         .or_insert(Env::Exact(guest_utf8.clone()));
     let [home, project] = state::disk_names(id);
-    let mut disks = vec![empty_writable_disk(
-        home,
-        Path::new(state::HOME),
-        config.home_disk_size.clone(),
-    )];
-    let mut mounts = match config.mount {
-        ProjectMount::Disk => {
-            disks.push(empty_writable_disk(
-                project,
-                Path::new(state::WORK),
-                config.project_disk_size.clone(),
-            ));
-            Vec::new()
-        }
-        ProjectMount::Share => vec![Mount {
-            host: root.to_path_buf(),
-            guest: root.to_path_buf(),
-            kind: MountKind::Share,
-        }],
-    };
-    mounts.extend(config.folders.iter().cloned());
+    let disks = vec![
+        empty_writable_disk(home, Path::new(state::HOME), config.home_disk_size.clone()),
+        empty_writable_disk(
+            project,
+            Path::new(state::WORK),
+            config.project_disk_size.clone(),
+        ),
+    ];
+    let mounts = config.folders.clone();
     let project_status = Some(crate::core::plan::BoxProjectStatus {
         name: state::project_name(root),
         path: guest_utf8,
-        mount: match config.mount {
-            ProjectMount::Disk => "disk",
-            ProjectMount::Share => "share",
-        }
-        .to_string(),
     });
     Ok(Plan {
         profile: Some(config.profile.name.clone()),
@@ -405,14 +379,8 @@ pub(crate) fn home_plan(config: &Config, id: &str, image: &str) -> io::Result<Pl
 /// another's. The box layer refuses only equal destinations; a folder
 /// nested in the project or home would add a mount point there, in a
 /// shared project folder on the host. Guests are canonical (configuration).
-pub(crate) fn check_folder_guests(config: &Config, root: &Path) -> io::Result<()> {
-    let mut taken = vec![
-        match config.mount {
-            ProjectMount::Share => root.to_path_buf(),
-            ProjectMount::Disk => PathBuf::from(state::WORK),
-        },
-        PathBuf::from(state::HOME),
-    ];
+pub(crate) fn check_folder_guests(config: &Config) -> io::Result<()> {
+    let mut taken = vec![PathBuf::from(state::WORK), PathBuf::from(state::HOME)];
     for folder in &config.folders {
         if let Some(other) = taken
             .iter()

@@ -23,7 +23,7 @@ export default function operatingContext(pi) {
         if (status?.project) {
             const p = status.project;
             lines.push(
-                `Project: ${p.name} at ${p.path} (${p.mount === "disk" ? "isolated box disk, not on the host" : "shared with the host"}).`,
+                `Project: ${p.name} at ${p.path} (isolated box disk, not on the host).`,
             );
         }
         if (Array.isArray(status?.mounts) && status.mounts.length > 0) {

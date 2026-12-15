@@ -26,13 +26,9 @@ pub const HOME: &str = "/home/pinfold";
 /// The project disk's guest path.
 pub const WORK: &str = "/work";
 
-/// Where the project's files appear in the box: a share at its canonical
-/// host root, a disk project at `/work/<name>`.
-pub fn guest_root(mount: crate::pi::config::ProjectMount, root: &Path) -> PathBuf {
-    match mount {
-        crate::pi::config::ProjectMount::Share => root.to_path_buf(),
-        crate::pi::config::ProjectMount::Disk => Path::new(WORK).join(project_name(root)),
-    }
+/// Where the project's files appear in the box: `/work/<name>`.
+pub fn guest_root(root: &Path) -> PathBuf {
+    Path::new(WORK).join(project_name(root))
 }
 /// Record this run in the project's `state.json`. `root` is canonical.
 pub fn record_run(root: &Path) -> io::Result<()> {

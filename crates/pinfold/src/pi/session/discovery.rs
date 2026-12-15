@@ -20,7 +20,6 @@ use crate::core::r#box::Signals;
 use crate::core::runtime::{self, sockets};
 use crate::core::{clean, ownership, runs};
 use crate::formatting::terminal_text;
-use crate::pi::config::ProjectMount;
 use crate::pi::context::Context;
 use crate::pi::session_snapshot::Roots;
 use crate::pi::session_wire::{self as wire, Reply, Request};
@@ -48,7 +47,6 @@ pub(crate) struct Locator {
     pub root: PathBuf,
     pub name: String,
     pub generation: Option<String>,
-    pub mount: ProjectMount,
 }
 
 impl Locator {
@@ -379,10 +377,7 @@ pub(super) fn running_profile(locator: &Locator) -> Option<String> {
 pub(crate) enum ProjectStatus {
     Stopped,
     Starting,
-    Running {
-        profile: Option<String>,
-        mount: ProjectMount,
-    },
+    Running { profile: Option<String> },
     Stopping,
     Unavailable,
 }
@@ -419,15 +414,13 @@ pub(crate) fn project_status(root: &Path) -> io::Result<ProjectStatus> {
         wire::read_blocking(&mut stream)
     })();
     match result {
-        Ok(Reply::Compatible { mount }) => Ok(ProjectStatus::Running {
+        Ok(Reply::Compatible {}) => Ok(ProjectStatus::Running {
             profile: running_profile(&locator),
-            mount,
         }),
         // The probe compares this caller's settings; the box still runs its own mount.
         Ok(Reply::Error { reason, .. }) if reason == "config-changed" => {
             Ok(ProjectStatus::Running {
                 profile: running_profile(&locator),
-                mount: locator.mount,
             })
         }
         Ok(Reply::Starting {}) => Ok(ProjectStatus::Starting),
