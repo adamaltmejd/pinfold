@@ -150,17 +150,23 @@ fn refused_box(refusal: &Refusal) -> i32 {
     )
 }
 
-fn exec(args: &[String]) -> io::Result<i32> {
-    let (name, tty, argv) = parse_exec(args)?;
-    let Some(box_) = found("exec", &name)? else {
-        return Ok(3);
+fn ready_lock(verb: &str, name: &str) -> io::Result<Option<nix::fcntl::Flock<std::fs::File>>> {
+    let Some(box_) = found(verb, name)? else {
+        return Ok(None);
     };
     let lock = match box_.labels.get(crate::core::ownership::GENERATION_LABEL) {
-        Some(generation) => crate::core::ownership::exec_lock(&name, generation)?,
+        Some(generation) => crate::core::ownership::exec_lock(name, generation)?,
         None => None,
     };
-    let Some(_dispatch) = lock else {
-        eprintln!("pinfold box exec: box {name:?} has not completed startup");
+    if lock.is_none() {
+        eprintln!("pinfold box {verb}: box {name:?} has not completed startup");
+    }
+    Ok(lock)
+}
+
+fn exec(args: &[String]) -> io::Result<i32> {
+    let (name, tty, argv) = parse_exec(args)?;
+    let Some(_dispatch) = ready_lock("exec", &name)? else {
         return Ok(3);
     };
     // A TTY only makes sense when both ends are terminals; `--tty` forces it
@@ -199,15 +205,7 @@ fn box_cp(args: &[String]) -> io::Result<i32> {
             ));
         }
     };
-    let Some(box_) = found("cp", name)? else {
-        return Ok(3);
-    };
-    let lock = match box_.labels.get(crate::core::ownership::GENERATION_LABEL) {
-        Some(generation) => crate::core::ownership::exec_lock(name, generation)?,
-        None => None,
-    };
-    let Some(_dispatch) = lock else {
-        eprintln!("pinfold box cp: box {name:?} has not completed startup");
+    let Some(_dispatch) = ready_lock("cp", name)? else {
         return Ok(3);
     };
     crate::core::cp::run(
@@ -286,20 +284,11 @@ fn parse_cp_args(args: &[String], verb: &str) -> io::Result<(bool, String, Strin
     Ok((force, src, dst))
 }
 
-/// Split `:PATH` (current project) or `NAME:PATH` (named running project, no `/`
+/// Split `:PATH` (selected project) or `NAME:PATH` (named running project, no `/`
 /// before `:`). Plain host paths and `-` return `None`.
 fn parse_project_remote(arg: &str) -> Option<(Option<&str>, &str)> {
-    if arg == "-" {
-        return None;
-    }
     let (prefix, path) = arg.split_once(':')?;
-    if prefix.is_empty() {
-        return Some((None, path));
-    }
-    if prefix.contains('/') {
-        return None;
-    }
-    Some((Some(prefix), path))
+    (!prefix.contains('/')).then_some(((!prefix.is_empty()).then_some(prefix), path))
 }
 
 fn stat(args: &[String]) -> io::Result<i32> {

@@ -1,5 +1,4 @@
-//! Host release checks, replacement of the installed executable, and the
-//! Git remote helper's link beside it.
+//! Host release checks and replacement of the installed executable.
 
 use crate::core::process::CommandGuard;
 

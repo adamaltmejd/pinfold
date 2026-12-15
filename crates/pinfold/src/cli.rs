@@ -112,12 +112,17 @@ fn print_projects_summary() -> io::Result<()> {
         println!("No projects configured or running.");
         return Ok(());
     }
+    print_projects_table(&projects);
+    Ok(())
+}
+
+fn print_projects_table(entries: &[ProjectEntry]) {
     let mut rows = vec![vec![
         "NAME".to_string(),
         "STATUS".to_string(),
         "PROFILE".to_string(),
     ]];
-    for entry in projects {
+    for entry in entries {
         rows.push(vec![
             terminal_text(&entry.name),
             entry.status.to_string(),
@@ -129,7 +134,6 @@ fn print_projects_summary() -> io::Result<()> {
         ]);
     }
     print_table(&rows);
-    Ok(())
 }
 
 struct ProjectEntry {
@@ -199,23 +203,7 @@ pub fn list(args: &[String]) -> io::Result<i32> {
         );
         return Ok(0);
     }
-    let mut rows = vec![vec![
-        "NAME".to_string(),
-        "STATUS".to_string(),
-        "PROFILE".to_string(),
-    ]];
-    for entry in entries {
-        rows.push(vec![
-            terminal_text(&entry.name),
-            entry.status.to_string(),
-            entry
-                .profile
-                .as_deref()
-                .map(terminal_text)
-                .unwrap_or_else(|| "—".to_string()),
-        ]);
-    }
-    print_table(&rows);
+    print_projects_table(&entries);
     Ok(0)
 }
 
@@ -300,7 +288,7 @@ pub fn print_help() {
         "Usage: pinfold [-p NAME] -- CMD [args…]
        pinfold [-p NAME] COMMAND [options]
 
-Project (pass NAME, -p NAME, or set PINFOLD_PROJECT)
+Project (pass NAME, -p NAME, or set PINFOLD_PROJECT; list takes none)
   -- CMD          Run a command in the project box
   list            List configured and running projects
   cp              Copy files or directories between host and a running box
@@ -313,7 +301,7 @@ Project (pass NAME, -p NAME, or set PINFOLD_PROJECT)
 
 Maintenance
   doctor          Check the runtime, project setup and disk use
-  clean           Reclaim disk space; --idle AGE also removes a project's state and disks if idle
+  clean           Reclaim unused space and idle project state/disks
   update          Check for or install a release
 
 Advanced
