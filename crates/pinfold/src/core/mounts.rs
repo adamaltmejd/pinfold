@@ -10,28 +10,21 @@ use super::plan::{MountKind, Plan, guest_path};
 use super::profile::Profile;
 use crate::dirs;
 
-/// Reused by project admission, for the project root and each read-only
-/// folder.
+/// Refuse when `root` overlaps any path in `paths` in either direction.
 pub(crate) fn check_paths_outside(
     root: &Path,
     paths: impl IntoIterator<Item = PathBuf>,
-    bidirectional: bool,
 ) -> io::Result<()> {
     // A folder is checked before its box start, which refuses a
     // missing one as `spec` naming it.
     let root = dirs::resolve_host_path(root)?;
     for path in paths {
-        if source_beneath(&path, &root)? || (bidirectional && source_beneath(&root, &path)?) {
+        if source_beneath(&path, &root)? || source_beneath(&root, &path)? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 format!(
-                    "host-path-in-project: {} {} {}",
+                    "host-path-in-project: {} overlaps {}",
                     crate::formatting::terminal_text(&path.to_string_lossy()),
-                    if bidirectional {
-                        "overlaps"
-                    } else {
-                        "resolves inside"
-                    },
                     crate::formatting::terminal_text(&root.to_string_lossy())
                 ),
             ));
@@ -135,7 +128,7 @@ pub(crate) fn prepare(plan: &mut Plan, profile: Option<&Profile>) -> io::Result<
             return Err(invalid("share source must be a plain directory"));
         }
         mount.host = fs::canonicalize(&mount.host)?;
-        check_paths_outside(&mount.host, paths.iter().cloned(), true)?;
+        check_paths_outside(&mount.host, paths.iter().cloned())?;
     }
     Ok(())
 }

@@ -1166,7 +1166,7 @@ fn home_disk(plan: &Plan, seeds: Vec<Seed>) -> io::Result<Seeding> {
     if !home.is_absolute()
         || home
             .components()
-            .any(|component| matches!(component, Component::ParentDir))
+            .any(|component| !matches!(component, Component::RootDir | Component::Normal(_)))
     {
         return Err(refuse("HOME must be an absolute plain path".into()));
     }
@@ -1176,16 +1176,6 @@ fn home_disk(plan: &Plan, seeds: Vec<Seed>) -> io::Result<Seeding> {
     if disk.readonly {
         return Err(refuse(format!(
             "HOME is on the read-only disk {}",
-            disk.guest.display()
-        )));
-    }
-    // `..` would step out of the disk and `.` is noise.
-    if relative
-        .components()
-        .any(|component| !matches!(component, Component::Normal(_)))
-    {
-        return Err(refuse(format!(
-            "HOME is not a plain path under {}",
             disk.guest.display()
         )));
     }

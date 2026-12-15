@@ -1,6 +1,5 @@
 //! Exclude process creation while descriptors temporarily lack CLOEXEC.
 
-use super::pipe::check_cancel;
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, poll};
 use nix::sys::signal::{Signal, kill};
@@ -10,9 +9,7 @@ use std::cell::RefCell;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
-use std::process::{
-    Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Output, Stdio,
-};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Output};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -466,120 +463,9 @@ impl CommandGuard for Command {
     }
 
     fn output_guarded(&mut self) -> io::Result<Output> {
-        if let Some(cancel) = CANCELLATION.with(|active| active.borrow().clone()) {
-            return output_cancellable(self, None, &cancel);
-        }
         self.stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         self.spawn_guarded()?.wait_with_output()
-    }
-}
-
-/// Capture a helper without leaving a child or pipe-drain worker.
-/// `None` preserves configured stdin; `Some` supplies bytes through a pipe.
-pub(crate) fn output_cancellable(
-    command: &mut Command,
-    input: Option<&[u8]>,
-    cancel: &AtomicBool,
-) -> io::Result<Output> {
-    check_cancel(cancel)?;
-    if input.is_some() {
-        command.stdin(Stdio::piped());
-    }
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = GroupChild::spawn(command)?;
-    let mut pipes = child.pipes();
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let sink = |bytes: &[u8]| {
-        out.extend_from_slice(bytes);
-        io::Result::Ok(true)
-    };
-    let input = input.unwrap_or_default();
-    if pump(|| child.exited(), &mut pipes, input, cancel, sink, &mut err)? {
-        return Err(io::ErrorKind::BrokenPipe.into());
-    }
-    Ok(Output {
-        status: child.finish()?,
-        stdout: out,
-        stderr: err,
-    })
-}
-
-/// The bytes of a child's stderr `pump` keeps.
-const STDERR_KEPT: usize = 16 << 10;
-
-/// Write INPUT to a child's stdin, feed its stdout to SINK and keep its
-/// stderr's first STDERR_KEPT bytes in ERRORS, until EXITED reports its
-/// exit and its pipes close, or 1 s after the exit. SINK returning false
-/// closes stdout. Returns whether stdin lost bytes. The caller reaps the
-/// child, also on an error or cancellation.
-pub(crate) fn pump<E: From<io::Error>>(
-    mut exited: impl FnMut() -> io::Result<bool>,
-    pipes: &mut (
-        Option<impl Write + AsFd>,
-        Option<impl Read + AsFd>,
-        Option<impl Read + AsFd>,
-    ),
-    mut input: &[u8],
-    cancel: &AtomicBool,
-    mut sink: impl FnMut(&[u8]) -> Result<bool, E>,
-    errors: &mut Vec<u8>,
-) -> Result<bool, E> {
-    let (stdin, stdout, stderr) = pipes;
-    let fds = [
-        stdin.as_ref().map(AsFd::as_fd),
-        stdout.as_ref().map(AsFd::as_fd),
-        stderr.as_ref().map(AsFd::as_fd),
-    ];
-    for pipe in fds.into_iter().flatten() {
-        super::pipe::nonblocking(&pipe, "crossing")?;
-    }
-    let mut exit = None;
-    let mut input_failed = false;
-    let mut wait = ExitWait::new();
-    loop {
-        if exit.is_none() && exited()? {
-            exit = Some(Instant::now());
-            input_failed |= !input.is_empty();
-            stdin.take();
-        }
-        if exit.is_none() {
-            check_cancel(cancel)?;
-        }
-        if input.is_empty() {
-            stdin.take();
-        }
-        if let Some(pipe) = stdin.as_mut() {
-            match pipe.write(input) {
-                Ok(written) => input = &input[written..],
-                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => {
-                    input_failed = true;
-                    stdin.take();
-                }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                    ) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-        feed(stdout, &mut sink)?;
-        drain(stderr, errors, Some(STDERR_KEPT))?;
-        if let Some(time) = exit
-            && ((stdout.is_none() && stderr.is_none()) || time.elapsed() >= Duration::from_secs(1))
-        {
-            return Ok(input_failed);
-        }
-        let mut ready: Vec<PollFd> = [
-            (stdin.as_ref().map(AsFd::as_fd), PollFlags::POLLOUT),
-            (stdout.as_ref().map(AsFd::as_fd), PollFlags::POLLIN),
-            (stderr.as_ref().map(AsFd::as_fd), PollFlags::POLLIN),
-        ]
-        .into_iter()
-        .filter_map(|(pipe, flags)| Some(PollFd::new(pipe?, flags)))
-        .collect();
-        wait.poll(&mut ready)?;
     }
 }
 
@@ -615,35 +501,23 @@ pub(crate) fn drain<R: Read>(
     kept: &mut Vec<u8>,
     limit: Option<usize>,
 ) -> io::Result<()> {
-    feed(pipe, |bytes| {
-        let retain = limit.map_or(bytes.len(), |limit| {
-            bytes.len().min(limit.saturating_sub(kept.len()))
-        });
-        kept.extend_from_slice(&bytes[..retain]);
-        Ok(true)
-    })
-}
-
-/// Read what a nonblocking PIPE holds now into SINK, closing it at EOF or
-/// when SINK returns false.
-fn feed<R: Read, E: From<io::Error>>(
-    pipe: &mut Option<R>,
-    mut sink: impl FnMut(&[u8]) -> Result<bool, E>,
-) -> Result<(), E> {
     let Some(reader) = pipe.as_mut() else {
         return Ok(());
     };
     let mut bytes = [0u8; 8192];
     for _ in 0..8 {
         match reader.read(&mut bytes) {
-            Ok(read) if read == 0 || !sink(&bytes[..read])? => {
+            Ok(0) => {
                 pipe.take();
                 return Ok(());
             }
-            Ok(_) => {}
+            Ok(read) => {
+                let retain = limit.map_or(read, |limit| read.min(limit.saturating_sub(kept.len())));
+                kept.extend_from_slice(&bytes[..retain]);
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error),
         }
     }
     Ok(())

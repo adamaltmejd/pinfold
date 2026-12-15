@@ -372,7 +372,7 @@ pub(crate) fn admit_folder(name: &str, folder: &Mount, profile: &Profile) -> io:
             project,
         ],
     )?;
-    crate::core::mounts::check_paths_outside(host, paths, true)
+    crate::core::mounts::check_paths_outside(host, paths)
 }
 
 /// A file's bytes, `None` when it is absent. A dangling symlink or an
