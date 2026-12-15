@@ -15,6 +15,7 @@ pub fn run(args: &[String]) -> io::Result<i32> {
     match args.first().map(String::as_str) {
         Some("up") => up(&args[1..]),
         Some("exec") => exec(&args[1..]),
+        Some("cp") => box_cp(&args[1..]),
         Some("stat") => stat(&args[1..]),
         Some("down") => {
             crate::core::r#box::down(&single_name(&args[1..], "down")?)?;
@@ -174,6 +175,156 @@ fn exec(args: &[String]) -> io::Result<i32> {
         &argv,
     )?;
     Ok(super::exit_code(status))
+}
+
+fn box_cp(args: &[String]) -> io::Result<i32> {
+    let Some((name, rest)) = args.split_first() else {
+        return Err(usage("box cp", "cp needs a box name, SRC and DST"));
+    };
+    let (force, src, dst) = parse_cp_args(rest, "box cp")?;
+    let (src_guest, dst_guest) = (src.strip_prefix(':'), dst.strip_prefix(':'));
+    let direction = match (src_guest, dst_guest) {
+        (Some(guest), None) => crate::core::cp::Direction::FromBox {
+            guest,
+            host: (dst != "-").then(|| std::path::Path::new(dst.as_str())),
+        },
+        (None, Some(guest)) => crate::core::cp::Direction::ToBox {
+            host: (src != "-").then(|| std::path::Path::new(src.as_str())),
+            guest,
+        },
+        _ => {
+            return Err(usage(
+                "box cp",
+                "exactly one of SRC or DST must start with `:`",
+            ));
+        }
+    };
+    let Some(box_) = found("cp", name)? else {
+        return Ok(3);
+    };
+    let lock = match box_.labels.get(crate::core::ownership::GENERATION_LABEL) {
+        Some(generation) => crate::core::ownership::exec_lock(name, generation)?,
+        None => None,
+    };
+    let Some(_dispatch) = lock else {
+        eprintln!("pinfold box cp: box {name:?} has not completed startup");
+        return Ok(3);
+    };
+    crate::core::cp::run(
+        &crate::core::cp::CopyOptions {
+            box_name: name,
+            base: "",
+            force,
+        },
+        direction,
+    )
+}
+
+pub fn project_cp(args: &[String]) -> io::Result<i32> {
+    let (force, src, dst) = parse_cp_args(args, "cp")?;
+    let (src_remote, dst_remote) = (parse_project_remote(&src), parse_project_remote(&dst));
+    let (target, guest, from_box, host_arg) = match (src_remote, dst_remote) {
+        (Some((target, guest)), None) => (target, guest, true, dst.as_str()),
+        (None, Some((target, guest))) => (target, guest, false, src.as_str()),
+        _ => {
+            return Err(usage(
+                "cp",
+                "exactly one of SRC or DST must name a box path (:PATH or NAME:PATH)",
+            ));
+        }
+    };
+    let (box_name, generation, base) = match target {
+        None => {
+            let cwd = crate::pi::state::canonical(&std::env::current_dir()?)?;
+            let root = crate::pi::session::current_project_root()?;
+            let locator = crate::pi::session::live_locator(&root)?
+                .filter(|locator| locator.generation.is_some())
+                .ok_or_else(|| io::Error::other("no box running"))?;
+            let guest_root = crate::pi::state::guest_root(locator.mount, &locator.root);
+            let guest_cwd = match cwd.strip_prefix(&locator.root) {
+                Ok(rel) if !rel.as_os_str().is_empty() => guest_root.join(rel),
+                _ => guest_root,
+            };
+            (
+                locator.name,
+                locator.generation,
+                utf8(&guest_cwd, "guest project directory")?.to_string(),
+            )
+        }
+        Some(name) => {
+            let locator = crate::pi::session::named_owner(name)?;
+            if locator.generation.is_none() {
+                return Err(io::Error::other("box has not completed startup"));
+            }
+            let guest_root = crate::pi::state::guest_root(locator.mount, &locator.root);
+            (
+                locator.name,
+                locator.generation,
+                utf8(&guest_root, "guest project directory")?.to_string(),
+            )
+        }
+    };
+    let _lock = match generation.as_deref() {
+        Some(generation) => crate::core::ownership::exec_lock(&box_name, generation)?
+            .ok_or_else(|| io::Error::other("box has not completed startup"))?,
+        None => return Err(io::Error::other("box has not completed startup")),
+    };
+    let host = (host_arg != "-").then(|| std::path::Path::new(host_arg));
+    let direction = if from_box {
+        crate::core::cp::Direction::FromBox { guest, host }
+    } else {
+        crate::core::cp::Direction::ToBox { host, guest }
+    };
+    crate::core::cp::run(
+        &crate::core::cp::CopyOptions {
+            box_name: &box_name,
+            base: &base,
+            force,
+        },
+        direction,
+    )
+}
+
+fn parse_cp_args(args: &[String], verb: &str) -> io::Result<(bool, String, String)> {
+    let mut force = false;
+    let mut positional = Vec::new();
+    let mut literal = false;
+    for arg in args {
+        if !literal {
+            if arg == "--" {
+                literal = true;
+                continue;
+            }
+            if arg == "--force" || arg == "-f" {
+                force = true;
+                continue;
+            }
+            if arg.starts_with('-') && arg != "-" {
+                return Err(usage(verb, &format!("unknown option {arg:?}")));
+            }
+        }
+        positional.push(arg.clone());
+    }
+    let [src, dst]: [String; 2] = positional
+        .try_into()
+        .map_err(|_| usage(verb, "expected SRC and DST"))?;
+    Ok((force, src, dst))
+}
+
+/// Split `:PATH` (current project) or `NAME:PATH` (named running project, no `/`
+/// before `:`). Plain host paths and `-` return `None`.
+fn parse_project_remote(arg: &str) -> Option<(Option<&str>, &str)> {
+    if arg == "-" {
+        return None;
+    }
+    let (prefix, path) = arg.split_once(':')?;
+    if prefix.is_empty() {
+        return Some((None, path));
+    }
+    if prefix.contains('/') {
+        return None;
+    }
+    Some((Some(prefix), path))
 }
 
 fn stat(args: &[String]) -> io::Result<i32> {

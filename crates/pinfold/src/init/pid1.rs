@@ -100,6 +100,8 @@ pub fn run(args: &[String]) -> ! {
     match args.first().map(String::as_str) {
         Some("exec") => exec(&args[1..]),
         Some("send") => exit_with("send", export::run(&args[1..])),
+        Some("cp-send") => exit_with("cp-send", export::cp_send(&args[1..])),
+        Some("cp-recv") => exit_with("cp-recv", export::cp_recv(&args[1..])),
         Some("rex-dial") => exit_with("rex-dial", rex_dial()),
         Some("rex-server") => exit_with("rex-server", Err(rex_server())),
         Some("boot") => guest::boot(),

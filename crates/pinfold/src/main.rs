@@ -58,6 +58,7 @@ fn main() -> ExitCode {
         "disk" => cli::disk,
         "doctor" => cli::doctor,
         "config" => cli::config,
+        "cp" => cli::project_cp,
         "events" => cli::project_events,
         "stat" => cli::project_stat,
         "profile" => cli::profile,
@@ -94,11 +95,11 @@ fn main() -> ExitCode {
     // Project admission and box up install their signal handlers first.
     match (verb, args.first().map(String::as_str)) {
         _ if project => {}
-        ("update" | "doctor" | "config" | "events" | "stat" | "remote", _)
+        ("update" | "doctor" | "config" | "cp" | "events" | "stat" | "remote", _)
         // A profile listing only reads.
         | ("profile", None | Some("list"))
         // `box prune` reports each box it removes; the pass would remove them silently.
-        | ("box", Some("up" | "list" | "down" | "inspect" | "events" | "stat" | "prune"))
+        | ("box", Some("up" | "list" | "down" | "inspect" | "events" | "stat" | "prune" | "cp"))
         // `clean` removes everything automatic itself; `--dry-run` only lists.
         | ("clean", _) => {}
         _ => crate::core::clean::maintain(),

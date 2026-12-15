@@ -105,6 +105,7 @@ impl Boot {
         image_env: Vec<(String, String)>,
         relay: bool,
         drives: &Drives,
+        generated: &[PathBuf],
         fills: &[Fill],
         seeding: Option<&Seeding>,
         directories: &[Directory],
@@ -125,6 +126,7 @@ impl Boot {
             .iter()
             .map(|d| (d.disk.as_path(), d.relative.as_path()))
             .collect();
+        let status = status_json(plan, generated)?;
         let request = BootFrame {
             owner: (
                 nix::unistd::getuid().as_raw(),
@@ -137,6 +139,7 @@ impl Boot {
             fills: &filled,
             directories: &dir_pairs,
             trust: plan.trust.as_deref().unwrap_or_default().as_bytes(),
+            status: &status,
         };
         Ok(Boot {
             request: request.encode(),
@@ -260,4 +263,54 @@ fn env(
         vars.insert("GIT_CONFIG_COUNT".into(), count.to_string().into());
     }
     Ok(vars.into_iter().collect())
+}
+
+/// Guest-facing read-only status written to `/etc/pinfold/status.json`.
+/// Carries only guest paths and hostnames, never credentials or host paths.
+fn status_json(plan: &Plan, generated: &[PathBuf]) -> io::Result<Vec<u8>> {
+    let mounts: Vec<_> = plan
+        .mounts
+        .iter()
+        .filter_map(|mount| {
+            let guest = crate::core::plan::guest_path(&mount.guest);
+            if generated.contains(&guest) {
+                return None;
+            }
+            let kind = match mount.kind {
+                MountKind::Readonly => "readonly",
+                MountKind::Share => "share",
+            };
+            Some(serde_json::json!({
+                "path": guest.to_string_lossy(),
+                "kind": kind,
+            }))
+        })
+        .collect();
+    let disks: Vec<_> = plan
+        .disks
+        .iter()
+        .map(|disk| {
+            let guest = crate::core::plan::guest_path(&disk.guest);
+            serde_json::json!({
+                "path": guest.to_string_lossy(),
+                "readonly": disk.readonly,
+            })
+        })
+        .collect();
+    let egress = plan.egress.as_ref().map(|egress| {
+        serde_json::json!({
+            "allow": egress.allowed(),
+            "routes": egress.routed_hosts().into_iter().collect::<Vec<_>>(),
+        })
+    });
+    let mut bytes = serde_json::to_vec_pretty(&serde_json::json!({
+        "box": plan.name,
+        "project": plan.project_status,
+        "mounts": mounts,
+        "disks": disks,
+        "egress": egress,
+    }))
+    .map_err(io::Error::other)?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }

@@ -332,8 +332,9 @@ pub(crate) fn build_plan(config: &Config, id: &str, root: &Path, image: &str) ->
     let mut env = config.env.clone();
     env.insert("HOME".to_string(), Env::Exact(state::HOME.to_string()));
     let guest = state::guest_root(config.mount, root);
+    let guest_utf8 = utf8(&guest, "project root")?.to_string();
     env.entry("PINFOLD_PROJECT".to_string())
-        .or_insert(Env::Exact(utf8(&guest, "project root")?.to_string()));
+        .or_insert(Env::Exact(guest_utf8.clone()));
     let [home, project] = state::disk_names(id);
     let mut disks = vec![empty_writable_disk(
         home,
@@ -356,6 +357,15 @@ pub(crate) fn build_plan(config: &Config, id: &str, root: &Path, image: &str) ->
         }],
     };
     mounts.extend(config.folders.iter().cloned());
+    let project_status = Some(crate::core::plan::BoxProjectStatus {
+        name: state::project_name(root),
+        path: guest_utf8,
+        mount: match config.mount {
+            ProjectMount::Disk => "disk",
+            ProjectMount::Share => "share",
+        }
+        .to_string(),
+    });
     Ok(Plan {
         profile: Some(config.profile.name.clone()),
         disks,
@@ -365,6 +375,7 @@ pub(crate) fn build_plan(config: &Config, id: &str, root: &Path, image: &str) ->
             allow: config.allow.clone(),
             routes: config.routes.clone(),
         }),
+        project_status,
         ..box_plan(config, id, image)?
     })
 }

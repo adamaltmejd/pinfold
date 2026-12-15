@@ -200,10 +200,12 @@ pub const BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 /// mode, a u64 length and the bytes for a file, a u32 length and the
 /// target for a symlink. [`STREAM_END`] ends the stream. A disk export
 /// (`init send`) carries no mode: its files are [`STREAM_FILE`] or
-/// [`STREAM_EXECUTABLE`].
+/// [`STREAM_EXECUTABLE`]. [`STREAM_CHUNKED_FILE`] streams a file in
+/// `(u32 len, bytes)` chunks terminated by a zero-length chunk.
 pub const STREAM_DIR: u8 = b'd';
 pub const STREAM_FILE: u8 = b'f';
 pub const STREAM_EXECUTABLE: u8 = b'x';
+pub const STREAM_CHUNKED_FILE: u8 = b'c';
 pub const STREAM_SYMLINK: u8 = b'l';
 pub const STREAM_END: u8 = 0;
 

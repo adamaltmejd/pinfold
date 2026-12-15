@@ -6,7 +6,7 @@ mod disk;
 mod image;
 mod profile;
 
-pub use boxes::{project_events, project_stat, run};
+pub use boxes::{project_cp, project_events, project_stat, run};
 pub use build::build;
 pub use clean::clean;
 pub use config::{config, doctor};
@@ -187,6 +187,7 @@ pub fn print_help() {
 
 Project
   -- CMD          Run a command in the project box
+  cp              Copy files or directories between host and a running box
   config          Show or edit this project's settings
   build           Build images for this project or a profile
   start           Keep the box running between commands
@@ -214,6 +215,7 @@ Run pinfold COMMAND --help for options. Use --version to show the version."
 
 const SYNTAX: &str = "\
 pinfold -- CMD [args…]
+pinfold cp [--force|-f] SRC DST
 pinfold start
 pinfold stop [NAME]
 pinfold build [--profile NAME] [--no-cache] [--home]
@@ -235,6 +237,7 @@ pinfold disk resize NAME SIZE [--json]
 pinfold disk export NAME DEST [--image IMAGE] [--json]
 pinfold box up < spec.json
 pinfold box exec BOX [--tty] -- argv…
+pinfold box cp BOX [--force|-f] SRC DST
 pinfold box stat BOX
 pinfold box down BOX
 pinfold box list --label KEY[=VALUE]…

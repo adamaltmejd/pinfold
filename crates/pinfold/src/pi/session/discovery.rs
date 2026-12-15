@@ -43,7 +43,7 @@ fn locator_path(root: &Path) -> io::Result<PathBuf> {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Locator {
+pub(crate) struct Locator {
     pub version: u8,
     pub root: PathBuf,
     pub name: String,
@@ -161,7 +161,7 @@ fn stop_target_name(root: &Path, owners: &[Locator]) -> String {
 
 /// The running project owner `target` names, by project name or id: the
 /// observation `stop` then targets, so it never stops a replacement.
-pub(super) fn named_owner(target: &str) -> io::Result<Locator> {
+pub(crate) fn named_owner(target: &str) -> io::Result<Locator> {
     let owners = running_owners()?;
     let matches: Vec<&Locator> = owners
         .iter()
@@ -464,13 +464,18 @@ pub(crate) fn current_project_root() -> io::Result<PathBuf> {
 /// The project's live box name and published run id (`generation`), if an owner
 /// is currently alive for `root`.
 pub(crate) fn live_box(root: &Path) -> io::Result<Option<(String, Option<String>)>> {
+    Ok(live_locator(root)?.map(|locator| (locator.name, locator.generation)))
+}
+
+/// The project's live owner locator, if an owner is currently alive for `root`.
+pub(crate) fn live_locator(root: &Path) -> io::Result<Option<Locator>> {
     let Some(locator) = read_locator(root)? else {
         return Ok(None);
     };
     if !ownership::name_alive(&locator.name)? {
         return Ok(None);
     }
-    Ok(Some((locator.name, locator.generation)))
+    Ok(Some(locator))
 }
 
 /// `stop`'s report when `root` has no box: the other running project

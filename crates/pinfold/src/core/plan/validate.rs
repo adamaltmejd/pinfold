@@ -422,12 +422,13 @@ impl Plan {
                 )));
             }
             if normalized.starts_with("/tmp")
+                || normalized.starts_with("/etc/pinfold")
                 || HIDING_PATHS
                     .iter()
                     .any(|path| normalized == Path::new(path))
             {
                 return Err(invalid(format!(
-                    "guest path {} is at or below /tmp, or is /, /etc or /etc/resolv.conf, which would hide or fill the box's /tmp or empty /etc/resolv.conf",
+                    "guest path {} is at or below /tmp or /etc/pinfold, or is /, /etc or /etc/resolv.conf, which would hide or fill pinfold's own guest files",
                     guest.display()
                 )));
             }

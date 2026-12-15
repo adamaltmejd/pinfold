@@ -260,6 +260,7 @@ least 5 s after first seeing the owner dead once no VM holds an image
 ```
 pinfold box up < spec.json        # prints ready, holds the box, ends with down
 pinfold box exec BOX [--tty] -- argv…   # stdio through, exit code back
+pinfold box cp BOX [--force|-f] SRC DST # copy files or directories between host and running box
 pinfold box stat BOX              # one JSON object of the box's memory, pids and OOM kills
 pinfold box down BOX              # asks its owner to tear down; an absent box exits 0
 pinfold box list --label KEY[=VALUE]…      # JSON lines; repeat --label to AND filters
@@ -310,6 +311,17 @@ a bad name is refused as `spec` like a build's:
 On an absent box, `exec` exits 3 with `pinfold box exec: no box named ...`;
 any other exit code is the command's. It exits 3 without running a caller
 command until startup completes.
+
+`box cp` copies a file, symlink or directory recursively between the host and a
+running box, running inside the box as the box user. Exactly one of `SRC` and
+`DST` starts with `:` to name a guest path; relative guest paths resolve against
+`$HOME` (or `/` when unset). `-` on the host side streams a single regular file
+from stdin or to stdout. Copying into an existing directory places the source
+inside it. Existing destinations are refused with `destination-exists` unless
+`--force` (`-f`) is given. Box-to-host copies validate the untrusted guest
+stream under the same path, entry, size, symlink, mode and staging rules as
+`disk export` (Disks), without following symlinks on the host. On an absent box,
+`box cp` exits 3 with `pinfold box cp: no box named ...`, like `exec`.
 
 `stat` prints one JSON object with every key present:
 
@@ -559,8 +571,8 @@ The box spec `up` reads from stdin:
   permission bits, and symlinks as links. Other file types are skipped. A
   tree whose file sizes sum past the disk's `size` is refused as `limit`
   before anything is copied. `from` with `readonly` is refused as `spec`.
-- A mount or disk guest path at or below `/proc`, `/sys`, `/dev` or
-  `/tmp`, or at `/`, `/etc` or `/etc/resolv.conf`, after resolving `.`
+- A mount or disk guest path at or below `/proc`, `/sys`, `/dev`, `/tmp` or
+  `/etc/pinfold`, or at `/`, `/etc` or `/etc/resolv.conf`, after resolving `.`
   and `..`, is refused as `spec`, naming it.
 - A mount or disk path holding an ASCII control character is refused as
   `spec`, naming the path.
@@ -696,7 +708,11 @@ run ...` (or `events`); it may never have existed or have been removed
   read-only, and init in an initramfs (Pinned artifacts); `vcpu_count` and
   memory from `cpus` and `memory` (or 4 and 1G when a box spec omits them; a
   project spec names both); no swap; image `Env` under `env`; empty
-  `/etc/resolv.conf`; `/etc/hosts` naming only `localhost`; a memory balloon;
+  `/etc/resolv.conf`; `/etc/hosts` naming only `localhost`; read-only
+  `/etc/pinfold/status.json` (written at boot with `box`, `project`
+  (`{name, path, mount}` or null), user `mounts` (`[{path, kind}]`, guest paths
+  only), `disks` (`[{path, readonly}]`), and `egress` (`{allow, routes}` or
+  null), never credentials or host-only paths); a memory balloon;
   and an entropy device.
 - In the guest, PID 1 sets `no_new_privs` on itself first and
   `user.max_user_namespaces` to 0, and requires an effective value of 0
@@ -2238,6 +2254,7 @@ the project recipe's path, or `profile` for a profile recipe.
 
 ```
 pinfold -- CMD [args…]           start or join a project session
+pinfold cp [--force|-f] SRC DST  copy files or directories between host and a running project box
 pinfold start                   keep this project's box
 pinfold stop [NAME]             stop its observed box, or the named project's
 pinfold build [--profile NAME] [--no-cache] [--home]   build this project's image and run its home step, or build a profile's image; prints the ref
@@ -2296,6 +2313,14 @@ control-character escaped; JSON uses normal serialization.
 `start` takes no arguments and `stop` at most a project name; neither prints
 to stdout on success. A project infrastructure failure exits 125.
 
+`pinfold cp` wraps `box cp` for running project boxes. `:PATH` targets the
+current project's running box with relative paths resolved against the invoking
+directory's guest path; `NAME:PATH` (with no `/` before `:`) targets the running
+project box whose project name or id is `NAME`, with the same disambiguation as
+`pinfold stop NAME` and relative paths resolved against that project's guest
+root. When the target box is not running, `pinfold cp` refuses without starting
+one.
+
 Project discovery (Terms) reads metadata only. No configuration is parsed before a live
 owner compares host roots; changed roots refuse as `config-changed` before
 configuration or worktree errors. For a share, topology is established by the
@@ -2321,7 +2346,7 @@ cut rows.
 | 26 | **Credentials stay on the host.** pinfold adds a route's credential at the proxy, on every request to a routed host, followed URLs included, and never puts it in the box; an upstream that returns it can still hand it back (threat model). Optional `methods` and `paths` restrict a route on segment boundaries, strip method-override headers, and refuse raw or single-encoded traversal. A `from` variable's, 1Password reference's or `PINFOLD_ENV_` value reaches the box's environment, never host argv, the runtime's records or a file pinfold writes. | One box with a scoped injecting route (`methods = ["GET"]`, `paths = ["/v1"]`), a scoped Claude login route (`methods = ["POST"]`, `paths = ["/v1"]`) and GitHub and Pi (`openrouter`, `google`) login routes at host fixtures, plus a `from` variable, a 1Password reference (a stand-in `op`) and a `PINFOLD_ENV_` value. A launch whose reference the stand-in refuses exits 125 with none of `op`'s output. Out-of-scope requests to the injecting route (wrong method, `/v10/ok` segment-boundary mismatch, `/v1/../secret`, `/v1/..;/secret`, `/v1/%2e%2e/secret`, `/v1/%2fsecret`) and over TLS to the Claude login route (wrong method, `/v2/messages`) each get 403 logged `route scope` with no upstream request, and `X-HTTP-Method-Override` is stripped on the method-scoped route. The guest sends its own credential fields, in other letter cases and under a `Connection` nomination, through each route, including the generated rewrite of a `git@github.com:` remote and a followed `upload_url`: each fixture receives only the host's credential, and a credential query (`Access_token`) gets 403 `login credential query` with no upstream request. No route credential, plain, hex or as the GitHub Basic value, is in the box's environment, any file it can read, its home disk or the egress log. On the host no secret, plain, hex or as that Basic value, is in any file under the state, config or cache roots or in any process argv; the one exemption is the `from`, reference and `PINFOLD_ENV_` values on the home disk and the box's `/tmp` scratch image, which box work writes. A configuration literal is in its own file and no other. Control: the same requests without the credential query (including `?alt=sse` on Google) and `GET /v1`, `GET /v1/ok`, and `GET /v1/ok?x=/../` on the injecting route succeed; the `from`, reference and `PINFOLD_ENV_` values arrive in the box's environment; the box search and the host sweep each find the box's canary on the home disk, and `ps` one in the session's argv; the session differing only in the refused reference starts; Claude and Pi (`openrouter`, `google`) each complete a fixture exchange through their generated configuration. |
 | 38 | **Every egress decision is recorded, or the box stops.** Each run has its own egress log and launch record. The launch record is the policy applied at start. | The live egress log is padded to one byte below its 128 MiB cap. The next route request stops the owner with `audit-log` and exit 1, and the log's length is unchanged. Control: in a second run of the same name under another allowlist and memory, an allowed and a refused request each appear once in that run's log, and the first run's log and launch record are unchanged. Each run's launch record names the allowlist, routes, cpus and memory it applied, and env names without values. |
 | 44 | **Image work stays in its own VM.** A build's RUN steps have no network but the build's proxy, which refuses the Egress proxy's refused addresses. | In one build, a RUN step's direct connection to a public address, bypassing the proxy, fails; through the proxy `localhost` gets a 403 whose `Proxy-Status` `details`, seen by the RUN step, is `loopback`. Control: in the same RUN step, `example.com` answers through the proxy, and the host reaches the address the direct connection tried. |
-| 45 | **Disk export writes only a new destination.** Export copies a stopped disk's files into a new directory, never over an existing one, and follows no box-planted link. | A stopped disk holding a symlink to a host path and an executable file is exported. The link is copied as a link and its target is untouched; the file stays executable. Export to an existing destination, a dangling symlink, is refused `destination-exists` and leaves the link unchanged. Control: export into a new destination succeeds. |
+| 45 | **Disk export and `cp` write safely without following box-planted links.** Export copies a stopped disk's files into a new directory, never over an existing one, and `cp` copies from a running box without overwriting existing destinations unless `--force` is given or following a symlink at the destination. | A stopped disk holding a symlink to a host path and an executable file is exported. The link is copied as a link and its target is untouched; the file stays executable. Export to an existing destination, a dangling symlink, is refused `destination-exists` and leaves the link unchanged. Control: export into a new destination succeeds. Against a running box holding a file, `box cp` to a host symlink pointing at an outside host directory is refused `destination-exists` and writes nothing into that directory; `box cp --force` to that symlink replaces the symlink itself with the file and leaves the target directory untouched. Control: `box cp` into a real host directory writes the file inside it. |
 | 47 | **A project's sessions share one box.** All of a project's sessions use one box under its startup configuration. One session ending does not end another, and a client with different configuration is refused. Only the launch that starts the box runs `op`. | Two simultaneous first launches, each with a stand-in `op` first on PATH that gives the reference's value, share one owner and generation, and that stand-in is asked once; the box has its value. Killing one client ends its command group while the other keeps working, and SIGKILL of a fetch's Git alone ends the box command it hung, even one that ignores TERM. A client whose `from` variable holds another value is refused `config-changed` naming `env.values`, and one whose 1Password reference differs naming `env.names`. Every later client of the project (the same-value join, the three refused ones, and the exit-code runs) has instead a stand-in `op` that refuses every read first on PATH, and none asks it. After the configuration file's allowlist changes mid-run, a new client is refused `config-changed` naming `allow`, and for the running session the started allowlist still decides. Commands get literal argv, empty arguments and `--help` included; exits 0, 23, 126 and 127 pass through. Control: the same `from` value joins and has the reference's value. |
 | 48 | **A share reaches only its folder by path, a read-only folder is read-only, and a project holding a protected path is refused.** Through a share the box reaches no host path outside its declared directory; a hard link inside the share to an outside file is not covered (threat model). A project's read-only folder is readable in the box and not writable through it. No mount or disk lies below a mount's destination. A project holding a protected path, or with a read-only folder overlapping one, is refused. | With the project's configuration directory symlinked into the checkout, `-- CMD` and `config edit` are refused `host-path-in-project` and create no state. Separately, with only the selected profile's directory symlinked in, and with only the supplied init's own directory under `artifacts/init` symlinked into a project with no configuration, the same two commands are refused the same way. A project whose read-only folder is a real directory inside the state root is refused `host-path-in-project` by `-- CMD` at the box start, with the state tree unchanged; with that folder replaced by a host fixture folder at a fresh guest path, the box reads the fixture's unique file there, a write of bytes to it fails `EROFS` and the host file is unchanged. In a running share, the box follows an outward symlink and cannot read an unmounted host fixture. A `box up` whose read-only mount's destination lies below another read-only mount's is refused `spec`. Control: with each symlink removed the same project runs, and the same `box up` with the two mounts side by side starts. |
 

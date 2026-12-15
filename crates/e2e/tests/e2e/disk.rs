@@ -244,7 +244,13 @@ fn disk_export_writes_only_a_new_destination() {
     // Sabotage (run): in `receive`, after `symlinkat`, `fchmodat` the new
     // link to 0644 without AT_SYMLINK_NOFOLLOW. The 0600 host target then
     // becomes 0644.
-    // The export into a new destination is the positive control.
+    // Sabotage: in core/cp.rs's `resolve_host_dest`, replace
+    // `fs::symlink_metadata` with `fs::metadata`. `box cp` to `link_dest`
+    // (a symlink to `outside_dir`) then takes the directory branch and fails
+    // the `O_NOFOLLOW` open with ELOOP instead of refusing `destination-exists`
+    // (or replacing `link_dest` under `--force`).
+    // Export into a new destination and `box cp` into a real host directory
+    // are the positive controls.
     base_image();
     let env = TestEnv::new("export");
     let disk = format!("e2e-{}-export", std::process::id());
@@ -336,4 +342,73 @@ fn disk_export_writes_only_a_new_destination() {
             before.permissions().mode() & 0o7777
         )
     );
+
+    // Live `box cp` must never follow a symlink at the host destination,
+    // either without or with `--force`.
+    let cp_box = box_name("cp");
+    let cp_up = env.up(&spec(&cp_box, &disk, false));
+    let wrote = env.exec(
+        &cp_box,
+        &["sh", "-c", "printf 'from-box\\n' > /data/payload"],
+    );
+    assert_eq!(wrote.code, 0, "{wrote:?}");
+
+    let outside_dir = root.join("outside-dir");
+    fs::create_dir(&outside_dir).unwrap();
+    let link_dest = root.join("link-dest");
+    std::os::unix::fs::symlink(&outside_dir, &link_dest).unwrap();
+
+    // Without --force: refused `destination-exists`, outside_dir untouched.
+    let refused = run(
+        env.command()
+            .args(["box", "cp", &cp_box, ":/data/payload"])
+            .arg(&link_dest),
+        COMMAND,
+    );
+    assert_eq!(refused.code, 1, "{refused:?}");
+    assert!(
+        refused
+            .stderr
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .any(|word| word == "destination-exists"),
+        "{}",
+        refused.stderr
+    );
+    assert!(
+        fs::symlink_metadata(&link_dest)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(fs::read_dir(&outside_dir).unwrap().next().is_none());
+
+    // With --force: replaces the symlink itself with the file, outside_dir untouched.
+    let forced = run(
+        env.command()
+            .args(["box", "cp", &cp_box, "--force", ":/data/payload"])
+            .arg(&link_dest),
+        COMMAND,
+    );
+    assert_eq!(forced.code, 0, "{forced:?}");
+    assert!(
+        fs::symlink_metadata(&link_dest)
+            .unwrap()
+            .file_type()
+            .is_file()
+    );
+    assert_eq!(fs::read(&link_dest).unwrap(), b"from-box\n");
+    assert!(fs::read_dir(&outside_dir).unwrap().next().is_none());
+
+    // Control: copying into a real host directory places the file inside it.
+    let real_dir = root.join("real-dir");
+    fs::create_dir(&real_dir).unwrap();
+    let copied = run(
+        env.command()
+            .args(["box", "cp", &cp_box, ":/data/payload"])
+            .arg(&real_dir),
+        COMMAND,
+    );
+    assert_eq!(copied.code, 0, "{copied:?}");
+    assert_eq!(fs::read(real_dir.join("payload")).unwrap(), b"from-box\n");
+    drop(cp_up);
 }
