@@ -49,7 +49,7 @@ pub fn disk(args: &[String]) -> io::Result<i32> {
                 let mut origins = BTreeMap::new();
                 for project in crate::pi::state::state_dirs()? {
                     for name in crate::pi::state::disk_names(&project.id) {
-                        origins.insert(name, project.root.clone());
+                        origins.insert(name, project.id.clone());
                     }
                 }
                 origins
@@ -108,7 +108,7 @@ pub fn disk(args: &[String]) -> io::Result<i32> {
                         .join(", ");
                     let origin = origins
                         .get(&found.name)
-                        .map(|root| terminal_text(&root.to_string_lossy()))
+                        .map(|project| terminal_text(project))
                         .unwrap_or_else(|| "—".to_string());
                     let used = usage.map_or_else(|| "—".to_string(), |u| human_size(u.used));
                     let free = usage.map_or_else(|| "—".to_string(), |u| human_size(u.free));

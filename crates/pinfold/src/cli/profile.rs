@@ -19,7 +19,7 @@ pub fn profile(args: &[String]) -> io::Result<i32> {
     }
 }
 
-/// Every profile, built in or the user's, with where it lives. Inside a configured project, `*` marks the selected one.
+/// Every profile, built in or the user's, with where it lives. When `PINFOLD_PROJECT` names a configured project, `*` marks its selected profile.
 fn profile_list() -> io::Result<i32> {
     let user_dir = profile::user_dir()?;
     let mut names: BTreeSet<String> = profile::BUILT_IN.map(String::from).into();
@@ -31,10 +31,11 @@ fn profile_list() -> io::Result<i32> {
             names.insert(name.to_string());
         }
     }
-    let selected = std::env::current_dir()
-        .and_then(|cwd| project_config(&cwd))
+    let selected = crate::pi::state::optional_project(None, None)
         .ok()
-        .map(|(_, config)| config.profile.name);
+        .flatten()
+        .and_then(|name| project_config(&name).ok())
+        .map(|config| config.profile.name);
     let mut rows = vec![["", "PROFILE", "WHERE"].map(String::from).to_vec()];
     for name in names {
         let mark = if selected.as_ref() == Some(&name) {

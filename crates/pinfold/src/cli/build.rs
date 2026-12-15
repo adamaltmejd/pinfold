@@ -7,9 +7,10 @@ use crate::core::clean;
 use crate::core::image::{self, Build, Context, Source};
 use crate::core::profile::Profile;
 
-pub fn build(args: &[String]) -> io::Result<i32> {
+pub fn build(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     let mut cache = true;
     let mut profile_name = None;
+    let mut explicit = None;
     let mut forced = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -22,36 +23,37 @@ pub fn build(args: &[String]) -> io::Result<i32> {
                         .ok_or_else(|| usage("build", "--profile needs a name"))?,
                 );
             }
+            name if !name.starts_with('-') && explicit.is_none() => explicit = Some(name),
             option => {
                 return Err(usage("build", &format!("unknown build option {option:?}")));
             }
         }
     }
-    if forced && profile_name.is_some() {
-        return Err(usage("build", "--home builds a project, not --profile"));
+    if profile_name.is_some() && (forced || explicit.is_some() || project_flag.is_some()) {
+        return Err(usage("build", "--profile builds a profile, not a project"));
     }
     let (loaded, configured) = match profile_name {
         Some(name) => (Some(Profile::load(name)?), None),
         None => {
-            let (root, config) = project_config(&std::env::current_dir()?)?;
-            config.check_host_paths(&root)?;
+            let project = crate::pi::state::select_project(explicit, project_flag)?;
+            let config = project_config(&project)?;
             if config.image.is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "image-no-recipe: an explicit image is selected; there is nothing to build",
                 ));
             }
-            (None, Some((root, config)))
+            (None, Some((project, config)))
         }
     };
     let (profile, project) = match &configured {
         None => (loaded.as_ref().expect("--profile loaded its profile"), None),
-        Some((root, config)) => (
+        Some((name, config)) => (
             &config.profile,
             config
                 .containerfile
                 .as_ref()
-                .map(|(_, bytes)| (crate::pi::state::project_id(root), bytes.clone())),
+                .map(|(_, bytes)| (name.clone(), bytes.clone())),
         ),
     };
     let project_selected = project.is_some();
@@ -152,7 +154,7 @@ pub fn build(args: &[String]) -> io::Result<i32> {
     let built = below.expect("a build has a recipe");
     println!("{}", built.latest);
     match configured {
-        Some((root, config)) => crate::pi::home::run(&root, &config, &built.reference, forced),
+        Some((name, config)) => crate::pi::home::run(&name, &config, &built.reference, forced),
         None => Ok(0),
     }
 }

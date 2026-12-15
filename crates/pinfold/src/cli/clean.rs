@@ -10,10 +10,11 @@ use crate::core::{artifacts, clean, disk, image, profile, runs, runtime};
 use crate::dirs;
 use crate::formatting::terminal_text;
 
-pub fn clean(args: &[String]) -> io::Result<i32> {
+pub fn clean(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     let mut dry_run = false;
     let mut age = None;
     let mut all_projects = false;
+    let mut explicit = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -48,27 +49,30 @@ pub fn clean(args: &[String]) -> io::Result<i32> {
                 );
             }
             "--all-projects" => all_projects = true,
+            name if !name.starts_with('-') && explicit.is_none() => explicit = Some(name),
             option => {
                 return Err(usage("clean", &format!("unknown clean option {option:?}")));
             }
         }
     }
+    if age.is_none() && (all_projects || explicit.is_some() || project_flag.is_some()) {
+        return Err(usage("clean", "project selection needs --idle AGE"));
+    }
+    if all_projects && (explicit.is_some() || project_flag.is_some()) {
+        return Err(usage(
+            "clean",
+            "--all-projects cannot be combined with a project name",
+        ));
+    }
     let idle = match (age, all_projects) {
-        (None, true) => return Err(usage("clean", "--all-projects needs --idle AGE")),
-        (None, false) => None,
+        (None, _) => None,
         (Some(age), true) => Some(Idle {
             age,
             scope: Scope::All,
         }),
         (Some(age), false) => Some(Idle {
             age,
-            scope: match (|| -> io::Result<Option<String>> {
-                let context = crate::pi::context::Context::discover(&std::env::current_dir()?)?;
-                Ok(Some(crate::pi::state::project_id(&context.root)))
-            })() {
-                Ok(Some(id)) => Scope::Project(id),
-                _ => Scope::NoProject,
-            },
+            scope: Scope::Project(crate::pi::state::select_project(explicit, project_flag)?),
         }),
     };
     let plan = CleanPlan::measure(idle.as_ref())?;
@@ -79,18 +83,15 @@ pub fn clean(args: &[String]) -> io::Result<i32> {
         format!("{total} measured; removing unused data")
     };
     println!("pinfold clean: {action}");
-    match idle.as_ref().map(|idle| &idle.scope) {
-        Some(Scope::NoProject) => {
-            println!("pinfold clean: this folder is no project pinfold runs; no project removed")
-        }
-        Some(Scope::Project(id))
-            if !crate::pi::state::state_dirs()?
-                .iter()
-                .any(|project| &project.id == id) =>
-        {
-            println!("pinfold clean: this folder has no project state; no project removed")
-        }
-        _ => {}
+    if let Some(Scope::Project(id)) = idle.as_ref().map(|idle| &idle.scope)
+        && !crate::pi::state::state_dirs()?
+            .iter()
+            .any(|project| &project.id == id)
+    {
+        println!(
+            "pinfold clean: project {} has no state; nothing removed",
+            terminal_text(id)
+        );
     }
     plan.print(dry_run);
     // Under `--idle`, the projects the plan removes are gone too.
@@ -227,9 +228,6 @@ pub(super) struct CleanPlan {
     /// Every disk's allocated bytes, a category of its own.
     pub(super) disk_bytes: u64,
     disk_count: usize,
-    /// Recorded checkouts that are gone or moved; their state and disks
-    /// stay until `--idle --all-projects` or `disk rm`.
-    pub(super) moved: Vec<PathBuf>,
     pub(super) automatic_bytes: u64,
     pub(super) project_state: u64,
     pub(super) build_cache_bytes: u64,
@@ -240,8 +238,6 @@ pub(super) struct CleanPlan {
 struct IdleProject {
     id: String,
     dir: PathBuf,
-    /// The checkout its state records.
-    root: PathBuf,
     /// Its disks a live box attaches, each with one holder: they stay, and
     /// keep its state.
     attached: Vec<(String, String)>,
@@ -258,10 +254,8 @@ pub(super) struct Idle {
 enum Scope {
     /// `--all-projects`.
     All,
-    /// The project id the current folder resolves to.
+    /// The selected project name.
     Project(String),
-    /// The current folder resolves to no project.
-    NoProject,
 }
 
 impl CleanPlan {
@@ -298,11 +292,7 @@ impl CleanPlan {
         let mut idle_projects = Vec::new();
         let mut idle_disks = 0;
         let mut project_state = 0;
-        let mut moved = Vec::new();
         for project in crate::pi::state::state_dirs()? {
-            if !project.root.exists() {
-                moved.push(project.root.clone());
-            }
             if !Self::idle(&project, &boxes.live_projects, idle) {
                 continue;
             }
@@ -326,7 +316,6 @@ impl CleanPlan {
             idle_projects.push(IdleProject {
                 id: project.id,
                 dir: project.dir,
-                root: project.root,
                 attached: kept,
             });
         }
@@ -347,7 +336,6 @@ impl CleanPlan {
             idle_disks,
             disk_bytes: disks.iter().map(|disk| disk.allocated).sum(),
             disk_count: disks.len(),
-            moved,
             idle: idle.cloned(),
         })
     }
@@ -397,19 +385,19 @@ impl CleanPlan {
                 disks_text(self.disk_count)
             );
             println!(
-                "    remove with `pinfold clean --idle AGE` (this folder's project, if not run for AGE; add --all-projects for every project) or `pinfold disk rm NAME|--all`"
+                "    remove with `pinfold clean --idle AGE NAME` (or `--all-projects`) or `pinfold disk rm NAME|--all`"
             );
         }
         for project in &self.idle_projects {
-            let root = terminal_text(&project.root.to_string_lossy());
+            let name = terminal_text(&project.id);
             if project.attached.is_empty() {
                 println!(
-                    "  {} idle project: {root}",
+                    "  {} idle project: {name}",
                     if dry_run { "would remove" } else { "removes" }
                 );
             } else {
                 println!(
-                    "  {} idle project's state: {root}",
+                    "  {} idle project's state: {name}",
                     if dry_run { "would keep" } else { "keeps" }
                 );
                 for (name, holder) in &project.attached {
@@ -420,20 +408,6 @@ impl CleanPlan {
                     );
                 }
             }
-        }
-        // Under `--idle --all-projects` an idle project's state and disks
-        // go too.
-        let moved = if self
-            .idle
-            .as_ref()
-            .is_some_and(|idle| matches!(idle.scope, Scope::All))
-        {
-            "checkout gone"
-        } else {
-            "checkout gone, state and disks kept"
-        };
-        for root in &self.moved {
-            println!("  {moved}: {}", terminal_text(&root.to_string_lossy()));
         }
     }
 
@@ -547,8 +521,7 @@ impl CleanPlan {
     }
 
     /// Whether `--idle` selects the project: in its scope, not run for that
-    /// long and no live box, one whose owner holds its lifetime lock. A
-    /// moved checkout alone keeps its state and disks.
+    /// long and no live box, one whose owner holds its lifetime lock.
     fn idle(
         project: &crate::pi::state::StateDir,
         live: &BTreeSet<String>,
@@ -560,7 +533,6 @@ impl CleanPlan {
         let in_scope = match &idle.scope {
             Scope::All => true,
             Scope::Project(id) => *id == project.id,
-            Scope::NoProject => false,
         };
         let since_run = crate::core::now().saturating_sub(project.last_run);
         in_scope && !live.contains(&project.id) && since_run >= idle.age

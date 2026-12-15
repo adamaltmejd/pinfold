@@ -149,16 +149,16 @@ pub(crate) fn outdated_images(
     Ok(warnings)
 }
 
-pub(crate) fn build_plan(config: &Config, id: &str, root: &Path, image: &str) -> io::Result<Plan> {
+pub(crate) fn build_plan(config: &Config, name: &str, image: &str) -> io::Result<Plan> {
     // HOME is the project box's own; like the always-applied names it wins
     // over configured and forwarded entries.
     let mut env = config.env.clone();
     env.insert("HOME".to_string(), Env::Exact(state::HOME.to_string()));
-    let guest = state::guest_root(root);
+    let guest = state::guest_root(name);
     let guest_utf8 = utf8(&guest, "project root")?.to_string();
     env.entry("PINFOLD_PROJECT".to_string())
         .or_insert(Env::Exact(guest_utf8.clone()));
-    let [home, project] = state::disk_names(id);
+    let [home, project] = state::disk_names(name);
     let disks = vec![
         empty_writable_disk(home, Path::new(state::HOME), config.home_disk_size.clone()),
         empty_writable_disk(
@@ -169,7 +169,7 @@ pub(crate) fn build_plan(config: &Config, id: &str, root: &Path, image: &str) ->
     ];
     let mounts = config.folders.clone();
     let project_status = Some(crate::core::plan::BoxProjectStatus {
-        name: state::project_name(root),
+        name: name.to_string(),
         path: guest_utf8,
     });
     Ok(Plan {
@@ -182,7 +182,7 @@ pub(crate) fn build_plan(config: &Config, id: &str, root: &Path, image: &str) ->
             routes: config.routes.clone(),
         }),
         project_status,
-        ..box_plan(config, id, image)?
+        ..box_plan(config, name, image)?
     })
 }
 

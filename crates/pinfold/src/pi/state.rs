@@ -1,4 +1,4 @@
-//! Per-project state: the state file and the names of the project's disks.
+//! Per-project state: project name validation, state file, and disk names.
 
 use std::fs;
 use std::io;
@@ -6,16 +6,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::{now, sha256_hex};
+use crate::core::now;
 use crate::dirs;
 use crate::formatting::terminal_text;
 
-/// What `state.json` records for Maintenance: the checkout to check and the
-/// last run to age.
+/// What `state.json` records for Maintenance: the last run timestamp.
 #[derive(Serialize, Deserialize)]
 struct StateFile {
-    /// The canonical project root.
-    root: PathBuf,
     /// Seconds since the epoch.
     last_run: u64,
 }
@@ -26,18 +23,79 @@ pub const HOME: &str = "/home/pinfold";
 /// The project disk's guest path.
 pub const WORK: &str = "/work";
 
-/// Where the project's files appear in the box: `/work/<name>`.
-pub fn guest_root(root: &Path) -> PathBuf {
-    Path::new(WORK).join(project_name(root))
+/// Maximum byte length of a project name.
+const MAX_NAME_LEN: usize = 32;
+
+/// Validate a project name: `[A-Za-z0-9][A-Za-z0-9._-]*`, up to 32 bytes.
+pub fn validate_name(name: &str) -> io::Result<()> {
+    if name.len() <= MAX_NAME_LEN && crate::core::plan::valid_name(name) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "spec: invalid project name {:?} (use 1–{MAX_NAME_LEN} ASCII letters, digits, `.`, `_` or `-`, starting with a letter or digit)",
+                terminal_text(name)
+            ),
+        ))
+    }
 }
-/// Record this run in the project's `state.json`. `root` is canonical.
-pub fn record_run(root: &Path) -> io::Result<()> {
-    let dir = project_state(&project_id(root))?;
-    fs::create_dir_all(&dir)?;
-    let state = StateFile {
-        root: root.to_path_buf(),
-        last_run: now(),
+
+/// Resolve a project name from an explicit CLI argument, `-p`/`--project`, or
+/// the host `PINFOLD_PROJECT` environment variable.
+pub fn select_project(explicit: Option<&str>, flag: Option<&str>) -> io::Result<String> {
+    if let (Some(pos), Some(fl)) = (explicit, flag)
+        && pos != fl
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "conflicting project names {:?} and {:?}",
+                terminal_text(fl),
+                terminal_text(pos)
+            ),
+        ));
+    }
+    let chosen = explicit.or(flag).map(str::to_owned).or_else(|| {
+        std::env::var("PINFOLD_PROJECT")
+            .ok()
+            .filter(|v| !v.is_empty())
+    });
+    let Some(name) = chosen else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "no project specified; pass a project name (e.g. `pinfold -p NAME -- CMD` or `pinfold start NAME`) or set PINFOLD_PROJECT",
+        ));
     };
+    validate_name(&name)?;
+    Ok(name)
+}
+
+/// Like [`select_project`], returning `Ok(None)` when no project was named or
+/// set in `PINFOLD_PROJECT`.
+pub fn optional_project(explicit: Option<&str>, flag: Option<&str>) -> io::Result<Option<String>> {
+    if explicit.is_none()
+        && flag.is_none()
+        && std::env::var("PINFOLD_PROJECT")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .is_none()
+    {
+        return Ok(None);
+    }
+    select_project(explicit, flag).map(Some)
+}
+
+/// Where the project's files appear in the box: `/work/<name>`.
+pub fn guest_root(name: &str) -> PathBuf {
+    Path::new(WORK).join(name)
+}
+
+/// Record this run in the project's `state.json`.
+pub fn record_run(name: &str) -> io::Result<()> {
+    let dir = project_state(name)?;
+    fs::create_dir_all(&dir)?;
+    let state = StateFile { last_run: now() };
     let json = serde_json::to_vec(&state).map_err(io::Error::other)?;
     fs::write(dir.join("state.json"), json)
 }
@@ -51,19 +109,19 @@ struct HomeRecord {
 }
 
 /// The project's state directory.
-fn project_state(id: &str) -> io::Result<PathBuf> {
-    Ok(dirs::state_dir()?.join("projects").join(id))
+fn project_state(name: &str) -> io::Result<PathBuf> {
+    Ok(dirs::state_dir()?.join("projects").join(name))
 }
 
-fn home_record_path(id: &str) -> io::Result<PathBuf> {
-    Ok(project_state(id)?.join("home.json"))
+fn home_record_path(name: &str) -> io::Result<PathBuf> {
+    Ok(project_state(name)?.join("home.json"))
 }
 
 /// The home disk's file identity: device, inode and birth time in
 /// nanoseconds. `None` when the disk is missing or its birth time unknown.
-fn home_disk_identity(id: &str) -> io::Result<Option<(u64, u64, i128)>> {
+fn home_disk_identity(name: &str) -> io::Result<Option<(u64, u64, i128)>> {
     use std::os::unix::fs::MetadataExt;
-    let [home, _] = disk_names(id);
+    let [home, _] = disk_names(name);
     let path = crate::core::runtime::disk_path(&home)?;
     let metadata = match fs::metadata(&path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -77,8 +135,8 @@ fn home_disk_identity(id: &str) -> io::Result<Option<(u64, u64, i128)>> {
 
 /// Whether the last successful home step on the current home disk ran
 /// scripts of `hash`.
-pub(crate) fn home_recorded(id: &str, hash: &str) -> io::Result<bool> {
-    let bytes = match fs::read(home_record_path(id)?) {
+pub(crate) fn home_recorded(name: &str, hash: &str) -> io::Result<bool> {
+    let bytes = match fs::read(home_record_path(name)?) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
@@ -86,17 +144,17 @@ pub(crate) fn home_recorded(id: &str, hash: &str) -> io::Result<bool> {
     let Ok(record) = serde_json::from_slice::<HomeRecord>(&bytes) else {
         return Ok(false);
     };
-    Ok(record.hash == hash && Some(record.disk) == home_disk_identity(id)?)
+    Ok(record.hash == hash && Some(record.disk) == home_disk_identity(name)?)
 }
 
-pub(crate) fn remove_home_record(id: &str) -> io::Result<()> {
-    crate::core::absent_ok(fs::remove_file(home_record_path(id)?))
+pub(crate) fn remove_home_record(name: &str) -> io::Result<()> {
+    crate::core::absent_ok(fs::remove_file(home_record_path(name)?))
 }
 
 /// Record a successful home step of `hash` on the current home disk. A
 /// disk without a known identity gets no record, so the step reruns.
-pub(crate) fn record_home(id: &str, hash: &str) -> io::Result<()> {
-    let Some(disk) = home_disk_identity(id)? else {
+pub(crate) fn record_home(name: &str, hash: &str) -> io::Result<()> {
+    let Some(disk) = home_disk_identity(name)? else {
         return Ok(());
     };
     let record = HomeRecord {
@@ -104,79 +162,44 @@ pub(crate) fn record_home(id: &str, hash: &str) -> io::Result<()> {
         disk,
     };
     let json = serde_json::to_vec(&record).map_err(io::Error::other)?;
-    crate::core::write_atomic(&home_record_path(id)?, &json)
-}
-
-/// Read only this root's record when damaged Git metadata prevents discovery.
-pub(crate) fn recorded(root: &Path) -> io::Result<bool> {
-    let path = project_state(&project_id(root))?.join("state.json");
-    match fs::read(path) {
-        Ok(bytes) => {
-            Ok(serde_json::from_slice::<StateFile>(&bytes).is_ok_and(|state| state.root == root))
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
+    crate::core::write_atomic(&home_record_path(name)?, &json)
 }
 
 /// The project's home disk, attached at [`HOME`], and its project disk,
-/// attached at [`WORK`]. `id` is a [`project_id`].
-pub fn disk_names(id: &str) -> [String; 2] {
+/// attached at [`WORK`].
+pub fn disk_names(name: &str) -> [String; 2] {
     use crate::core::plan::PROJECT_DISK_PREFIX as PIN;
-    [format!("{PIN}{id}-home"), format!("{PIN}{id}-project")]
+    [format!("{PIN}{name}-home"), format!("{PIN}{name}-project")]
 }
 
-/// Canonicalize `path`, naming it in the error.
-pub(crate) fn canonical(path: &Path) -> io::Result<PathBuf> {
-    fs::canonicalize(path).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!(
-                "canonicalize {}: {error}",
-                terminal_text(&path.to_string_lossy())
-            ),
-        )
-    })
-}
-
-/// The project name (Terms) of an already canonical `root`.
-pub fn project_name(root: &Path) -> String {
-    let mut name = root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(|name| {
-            name.replace(
-                |ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')),
-                "-",
-            )
+/// Every configured project name under `~/.config/pinfold/projects/`, sorted.
+pub fn configured_projects() -> io::Result<Vec<String>> {
+    let mut names: Vec<String> = dirs::entries(&dirs::config_dir()?.join("projects"))?
+        .into_iter()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_string();
+            if validate_name(&name).is_ok() && entry.path().join("pinfold.toml").exists() {
+                Some(name)
+            } else {
+                None
+            }
         })
-        .unwrap_or_else(|| "root".to_string());
-    name.truncate(32);
-    name
-}
-
-/// The project id (Terms) of an already canonical `root`. The project's
-/// configuration directory uses the same id.
-pub fn project_id(root: &Path) -> String {
-    let hash = sha256_hex(root.as_os_str().as_encoded_bytes());
-    format!("{}-{}", project_name(root), &hash[..12])
+        .collect();
+    names.sort();
+    Ok(names)
 }
 
 /// One project state dir, as Maintenance sees it.
 pub struct StateDir {
-    /// The id under `projects/`, which box labels name.
+    /// The project name under `projects/`, which box labels name.
     pub id: String,
     /// The dir under `projects/`, holding `state.json`.
     pub dir: PathBuf,
-    /// The checkout the dir records.
-    pub root: PathBuf,
     /// Seconds since the epoch of the last run.
     pub last_run: u64,
 }
 
-/// Every project state dir with a readable `state.json`. A dir without one
-/// is a first start that failed before it recorded anything; it names no
-/// checkout, so Maintenance leaves it alone.
+/// Every project state dir with a readable `state.json`.
 pub fn state_dirs() -> io::Result<Vec<StateDir>> {
     Ok(dirs::entries(&dirs::state_dir()?.join("projects"))?
         .into_iter()
@@ -188,7 +211,6 @@ pub fn state_dirs() -> io::Result<Vec<StateDir>> {
             Some(StateDir {
                 id,
                 dir,
-                root: state.root,
                 last_run: state.last_run,
             })
         })

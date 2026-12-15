@@ -1,5 +1,6 @@
 //! Guarantee 48: a share reaches only its folder by path, a read-only
-//! folder is read-only, and a project holding a protected path is refused.
+//! folder is read-only, no mount lies below another, and a mounted folder
+//! holding or inside a protected path is refused before a box exists.
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -14,13 +15,12 @@ const BUILD: Duration = Duration::from_secs(900);
 #[test]
 fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
     // Sabotage (run): delete `paths.extend(extra)` in core/mounts.rs's
-    // `protected_paths`. With the configuration directory symlinked in,
-    // `-- true` then runs and exits 0.
+    // `protected_paths`. With the configuration directory symlinked into a
+    // mounted folder, `-- true` then runs and exits 0.
     // Sabotage (not run): in `protected_paths`, drop the init's own directory
-    // (keep `artifacts/init`). With `artifacts/init/<sha>` linked in, the
-    // `host-path-in-project` refusal of `-- true` is then missing.
-    // `config edit` succeeding and the same project running, with each
-    // symlink removed, are the positive controls.
+    // (keep `artifacts/init`). With `artifacts/init/<sha>` linked into a
+    // mounted folder, the `host-path-in-project` refusal of `-- true` is then missing.
+    // The same project running with each symlink removed is the positive control.
     // The init case moves the initramfs every box boots from, so
     // the cache root, and with it the image store, is the test's own.
     let env = TestEnv::own_cache("protected");
@@ -32,26 +32,29 @@ fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
     fs::write(profile.join("pinfold.toml"), "").unwrap();
 
     // For each protected directory, a new project that has never run: the
-    // directory is moved into its checkout and linked from where pinfold
-    // reads it. Both commands are refused and change nothing under the
-    // state or config roots or the moved directory; with the link replaced
-    // by the directory, both succeed.
-    // Also the supplied init's own directory, below
-    // `artifacts/init`, which the first case's control installs, in a
-    // project with no configuration yet: refused, `config edit` saves none.
+    // directory is moved into a host folder mounted into the box and linked
+    // from where pinfold reads it. `-- true` is refused before any box starts
+    // and changes nothing under the state or config roots or the moved
+    // directory; with the link replaced by the directory, it succeeds.
+    // Also the supplied init's own directory, below `artifacts/init`, which
+    // the first case's control installs.
     let cases = ["config", "profile", "init"];
     let mut projects: Vec<Project> = Vec::new();
     for case in cases {
         let name = format!("protected-{case}");
-        let project = if case == "init" {
-            Project::unconfigured(&env, &name)
-        } else {
-            let project = Project::new(&env, &name);
-            let file = project.config_dir().join("pinfold.toml");
-            let saved = fs::read_to_string(&file).unwrap();
-            fs::write(&file, format!("profile = \"e2e-profile\"\n{saved}")).unwrap();
-            project
-        };
+        let holder = env.root().join(format!("holder-{case}"));
+        fs::create_dir(&holder).unwrap();
+        let holder = fs::canonicalize(&holder).unwrap();
+        let project = Project::new(&env, &name);
+        let file = project.config_dir().join("pinfold.toml");
+        fs::write(
+            &file,
+            format!(
+                "profile = \"e2e-profile\"\nmounts = [{{ host = {:?}, guest = \"/linked\", kind = \"share\" }}]\n",
+                holder.to_str().unwrap()
+            ),
+        )
+        .unwrap();
         let protected = match case {
             "config" => project.config_dir().to_path_buf(),
             "profile" => profile.clone(),
@@ -70,41 +73,30 @@ fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
             }
         };
         let protected = protected.as_path();
-        let inside = project.root().join("linked");
+        let inside = holder.join("linked");
         fs::rename(protected, &inside).unwrap();
         symlink(&inside, protected).unwrap();
-        // `config edit` first: the control creates a configuration.
-        let commands = [&["config", "edit"][..], &["--", "true"]];
-        for args in commands {
-            // The config root's tree holds the link, not what it names.
-            let trees = || {
-                (
-                    tree(env.state_home()),
-                    tree(env.config_home()),
-                    tree(&inside),
-                )
-            };
-            let before = trees();
-            let out = project.pinfold(args);
-            // A setup failure exits 125; the spec names no code for `config
-            // edit`.
-            match args[0] {
-                "--" => assert_eq!(out.code, 125, "{protected:?} linked in: {out:?}"),
-                _ => assert_ne!(out.code, 0, "{protected:?} linked in: {out:?}"),
-            }
-            assert!(
-                tokens(&out.stderr).any(|token| token == "host-path-in-project"),
-                "{args:?}: {}",
-                out.stderr
-            );
-            assert_eq!(trees(), before, "{args:?} with {protected:?} linked in");
-        }
+        // The config root's tree holds the link, not what it names.
+        let trees = || {
+            (
+                tree(env.state_home()),
+                tree(env.config_home()),
+                tree(&inside),
+            )
+        };
+        let before = trees();
+        let out = project.pinfold(&["--", "true"]);
+        assert_eq!(out.code, 125, "{protected:?} linked in: {out:?}");
+        assert!(
+            tokens(&out.stderr).any(|token| token == "host-path-in-project"),
+            "{}",
+            out.stderr
+        );
+        assert_eq!(trees(), before, "-- true with {protected:?} linked in");
         fs::remove_file(protected).unwrap();
         fs::rename(&inside, protected).unwrap();
-        for args in commands {
-            let out = project.pinfold(args);
-            assert_eq!(out.code, 0, "{args:?} with {protected:?} in place: {out:?}");
-        }
+        let out = project.pinfold(&["--", "true"]);
+        assert_eq!(out.code, 0, "-- true with {protected:?} in place: {out:?}");
         projects.push(project);
     }
 
@@ -200,30 +192,8 @@ fn share_reaches_only_its_folder(env: &TestEnv, project: &Project) {
     symlink(&secret, shared.join("out")).unwrap();
     fs::write(shared.join("inside"), "inside\n").unwrap();
 
-    // Sabotage (not run): in pi/config.rs's `admit_folder`, drop the
-    // `source_beneath(&project, host)` check for `MountKind::Share`. This
-    // start then either succeeds or fails without the `spec` token.
-    // A share folder containing the project root is refused as `spec`.
-    let project_parent = fs::canonicalize(project.root().parent().unwrap()).unwrap();
-    fs::write(
-        project.config_dir().join("pinfold.toml"),
-        format!(
-            "profile = \"e2e-profile\"\nmounts = [{{ host = {:?}, guest = \"/parent\", kind = \"share\" }}]\n",
-            project_parent.to_str().unwrap()
-        ),
-    )
-    .unwrap();
-    let refused = project.pinfold(&["--", "true"]);
-    assert_eq!(refused.code, 125, "{refused:?}");
-    assert!(
-        tokens(&refused.stderr).any(|token| token == "spec"),
-        "{}",
-        refused.stderr
-    );
-
-    // Control: a sibling share mounted at its host path (so the outward
-    // link's target is also the path a `..` walk would take) runs and
-    // reaches only its folder.
+    // A share mounted at its host path (so the outward link's target is also
+    // the path a `..` walk would take) runs and reaches only its folder.
     fs::write(
         project.config_dir().join("pinfold.toml"),
         format!(

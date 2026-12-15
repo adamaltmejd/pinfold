@@ -20,39 +20,38 @@ use crate::core::r#box::Signals;
 use crate::core::runtime::{self, sockets};
 use crate::core::{clean, ownership, runs};
 use crate::formatting::terminal_text;
-use crate::pi::context::Context;
 use crate::pi::session_snapshot::Roots;
 use crate::pi::session_wire::{self as wire, Reply, Request};
 use crate::pi::state;
 
-pub(super) fn key(root: &Path) -> String {
-    use std::os::unix::ffi::OsStrExt;
+pub(super) fn key(project: &str) -> String {
     let mut key = b"project-owner:".to_vec();
-    key.extend(root.as_os_str().as_bytes());
+    key.extend(project.as_bytes());
     crate::core::sha256_hex(key)
 }
 
-pub(super) fn launch_key(root: &Path) -> String {
-    format!("project-launch:{}", key(root))
+pub(super) fn launch_key(project: &str) -> String {
+    format!("project-launch:{}", key(project))
 }
 
-fn locator_path(root: &Path) -> io::Result<PathBuf> {
-    Ok(sockets::host()?.0.join(format!("{}.project", key(root))))
+fn locator_path(project: &str) -> io::Result<PathBuf> {
+    Ok(sockets::host()?.0.join(format!("{}.project", key(project))))
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Locator {
     pub version: u8,
-    pub root: PathBuf,
+    pub project: String,
     pub name: String,
     pub generation: Option<String>,
 }
 
 impl Locator {
-    pub(super) fn validate(&self, root: &Path) -> io::Result<()> {
+    pub(super) fn validate(&self, project: &str) -> io::Result<()> {
         if self.version != 1
-            || self.root != root
+            || self.project != project
+            || state::validate_name(&self.project).is_err()
             || !crate::core::plan::valid_name(&self.name)
             || self.generation.as_ref().is_some_and(|g| !runs::valid_id(g))
         {
@@ -62,30 +61,30 @@ impl Locator {
     }
 
     pub(super) fn publish(&self) -> io::Result<()> {
-        crate::core::write_atomic(&locator_path(&self.root)?, &serde_json::to_vec(self)?)?;
+        crate::core::write_atomic(&locator_path(&self.project)?, &serde_json::to_vec(self)?)?;
         sockets::host()?.1.sync_all()
     }
 
     pub(super) fn remove(&self) -> io::Result<()> {
-        let Some(current) = read_locator(&self.root)? else {
+        let Some(current) = read_locator(&self.project)? else {
             return Ok(());
         };
         if current.name != self.name || current.generation != self.generation {
             return Err(unavailable());
         }
-        fs::remove_file(locator_path(&self.root)?)?;
+        fs::remove_file(locator_path(&self.project)?)?;
         sockets::host()?.1.sync_all()
     }
 }
 
-pub(super) fn read_locator(root: &Path) -> io::Result<Option<Locator>> {
+pub(super) fn read_locator(project: &str) -> io::Result<Option<Locator>> {
     let Some((host, _)) = sockets::open_host(false)? else {
         return Ok(None);
     };
-    let Some(locator) = read_locator_file(&host.join(format!("{}.project", key(root))))? else {
+    let Some(locator) = read_locator_file(&host.join(format!("{}.project", key(project))))? else {
         return Ok(None);
     };
-    locator.validate(root)?;
+    locator.validate(project)?;
     Ok(Some(locator))
 }
 
@@ -114,9 +113,9 @@ fn read_locator_file(path: &Path) -> io::Result<Option<Locator>> {
         .map_err(|_| unavailable())
 }
 
-/// The host's live project owners, by root, read from their locators and
-/// name locks. Starts and selects nothing.
-fn running_owners() -> io::Result<Vec<Locator>> {
+/// The host's live project owners, by project name, read from their locators
+/// and name locks. Starts nothing.
+pub(crate) fn running_owners() -> io::Result<Vec<Locator>> {
     let Some((host, _)) = sockets::open_host(false)? else {
         return Ok(Vec::new());
     };
@@ -130,71 +129,15 @@ fn running_owners() -> io::Result<Vec<Locator>> {
         let Ok(Some(locator)) = read_locator_file(&path) else {
             continue;
         };
-        if path.file_stem() == Some(key(&locator.root).as_ref())
-            && locator.validate(&locator.root).is_ok()
+        if path.file_stem() == Some(key(&locator.project).as_ref())
+            && locator.validate(&locator.project).is_ok()
             && ownership::name_alive(&locator.name)?
         {
             owners.push(locator);
         }
     }
-    owners.sort_by(|a, b| a.root.cmp(&b.root));
+    owners.sort_by(|a, b| a.project.cmp(&b.project));
     Ok(owners)
-}
-
-/// How `stop` names `root` to a caller: its project name, or its id when
-/// another running project shares the name.
-fn stop_target_name(root: &Path, owners: &[Locator]) -> String {
-    let name = state::project_name(root);
-    if owners
-        .iter()
-        .filter(|other| state::project_name(&other.root) == name)
-        .count()
-        > 1
-    {
-        state::project_id(root)
-    } else {
-        name
-    }
-}
-
-/// The running project owner `target` names, by project name or id: the
-/// observation `stop` then targets, so it never stops a replacement.
-pub(crate) fn named_owner(target: &str) -> io::Result<Locator> {
-    let owners = running_owners()?;
-    let matches: Vec<&Locator> = owners
-        .iter()
-        .filter(|o| state::project_name(&o.root) == target || state::project_id(&o.root) == target)
-        .collect();
-    let list = |selected: &[&Locator]| {
-        selected
-            .iter()
-            .map(|o| {
-                format!(
-                    "{} ({})",
-                    stop_target_name(&o.root, &owners),
-                    terminal_text(&o.root.to_string_lossy())
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    match matches[..] {
-        [owner] => Ok(owner.clone()),
-        [] if owners.is_empty() => Err(io::Error::other(format!(
-            "no running project box is named {}; none is running",
-            terminal_text(target)
-        ))),
-        [] => Err(io::Error::other(format!(
-            "no running project box is named {}; running: {}",
-            terminal_text(target),
-            list(&owners.iter().collect::<Vec<_>>())
-        ))),
-        _ => Err(io::Error::other(format!(
-            "{} names more than one running project box; stop one by its id: {}",
-            terminal_text(target),
-            list(&matches)
-        ))),
-    }
 }
 
 // Flock's destructor explicitly unlocks the shared open description. These
@@ -204,13 +147,13 @@ pub(super) fn close_only(lock: Flock<File>) -> File {
     unsafe { File::from_raw_fd(lock.as_raw_fd()) }
 }
 
-pub(super) fn try_launch(root: &Path) -> io::Result<Option<File>> {
-    Ok(ownership::try_lock(&launch_key(root), FlockArg::LockExclusiveNonblock)?.map(close_only))
+pub(super) fn try_launch(project: &str) -> io::Result<Option<File>> {
+    Ok(ownership::try_lock(&launch_key(project), FlockArg::LockExclusiveNonblock)?.map(close_only))
 }
 
-pub(super) async fn maintenance(root: &Path, signals: &mut Signals) -> io::Result<File> {
+pub(super) async fn maintenance(project: &str, signals: &mut Signals) -> io::Result<File> {
     let deadline = Instant::now() + CONTROL;
-    let key = format!("project:{}", state::project_id(root));
+    let key = format!("project:{project}");
     loop {
         if let Some(lock) = ownership::try_lock(&key, FlockArg::LockSharedNonblock)? {
             return Ok(close_only(lock));
@@ -220,12 +163,12 @@ pub(super) async fn maintenance(root: &Path, signals: &mut Signals) -> io::Resul
 }
 
 pub(super) async fn launch_lock(
-    root: &Path,
+    project: &str,
     signals: &mut Signals,
     noticed: &mut bool,
 ) -> io::Result<File> {
     loop {
-        if let Some(lock) = try_launch(root)? {
+        if let Some(lock) = try_launch(project)? {
             return Ok(lock);
         }
         if !*noticed {
@@ -238,18 +181,16 @@ pub(super) async fn launch_lock(
 
 /// Only relevant readable claims take part in project discovery. Core still
 /// refuses existing-disk admission if any claim's attachments are unreadable.
-fn matching_claims(root: &Path) -> io::Result<Vec<ownership::Record>> {
-    let id = state::project_id(root);
-    let disks = state::disk_names(&id);
+fn matching_claims(project: &str) -> io::Result<Vec<ownership::Record>> {
+    let disks = state::disk_names(project);
     let mut claims = Vec::new();
     for result in ownership::record_results()? {
         match result {
             Ok(record)
                 if record.disks.iter().any(|a| disks.contains(&a.name))
-                    || record
-                        .described
-                        .as_ref()
-                        .is_some_and(|d| d.labels.get(clean::PROJECT_LABEL) == Some(&id)) =>
+                    || record.described.as_ref().is_some_and(|d| {
+                        d.labels.get(clean::PROJECT_LABEL).map(String::as_str) == Some(project)
+                    }) =>
             {
                 claims.push(record)
             }
@@ -262,16 +203,16 @@ fn matching_claims(root: &Path) -> io::Result<Vec<ownership::Record>> {
 
 /// Take the launch lock and discover the owner within one control deadline.
 pub(super) async fn locked_discovery(
-    root: &Path,
+    project: &str,
     signals: &mut Signals,
     noticed: &mut bool,
 ) -> io::Result<(File, Instant, Option<Locator>)> {
     loop {
-        let launch = launch_lock(root, signals, noticed).await?;
+        let launch = launch_lock(project, signals, noticed).await?;
         let deadline = Instant::now() + CONTROL;
-        let discovery_root = root.to_path_buf();
+        let discovery_project = project.to_string();
         match control_work(signals, Some(deadline), move || {
-            Ok(discover(&discovery_root, false)?.0)
+            Ok(discover(&discovery_project, false)?.0)
         })
         .await
         {
@@ -287,14 +228,14 @@ pub(super) async fn locked_discovery(
 /// Under launch ownership, find the live owner. A dead claim refuses a
 /// launch; `stop` (`resolve`) retires it. Also returns whether it removed
 /// an orphan box.
-pub(super) fn discover(root: &Path, resolve: bool) -> io::Result<(Option<Locator>, bool)> {
+pub(super) fn discover(project: &str, resolve: bool) -> io::Result<(Option<Locator>, bool)> {
     let unclean = || {
         io::Error::other(
             "owner-unavailable: the project's last box ended uncleanly; `pinfold stop` or `pinfold clean` resolves it",
         )
     };
-    let locator = read_locator(root)?;
-    let claims = matching_claims(root)?;
+    let locator = read_locator(project)?;
+    let claims = matching_claims(project)?;
     let mut live = Vec::new();
     let mut removed = false;
     for record in claims {
@@ -333,7 +274,7 @@ pub(super) fn discover(root: &Path, resolve: bool) -> io::Result<(Option<Locator
             if let Some(actual) =
                 runtime::inspect(&record.name).map_err(|_| unavailable_at("inspect"))?
                 && (actual.labels.get(ownership::GENERATION_LABEL) != Some(&record.generation)
-                    || actual.labels.get(clean::PROJECT_LABEL) != Some(&state::project_id(root)))
+                    || actual.labels.get(clean::PROJECT_LABEL).map(String::as_str) != Some(project))
             {
                 return Err(unavailable());
             }
@@ -383,10 +324,10 @@ pub(crate) enum ProjectStatus {
 }
 
 /// Observe the existing owner without admitting a client or recovering stale state.
-pub(crate) fn project_status(root: &Path) -> io::Result<ProjectStatus> {
-    let locator = match read_locator(root)? {
+pub(crate) fn project_status(project: &str) -> io::Result<ProjectStatus> {
+    let locator = match read_locator(project)? {
         Some(locator) if locator.generation.is_some() => locator,
-        _ if ownership::lock_alive(&launch_key(root))? => return Ok(ProjectStatus::Starting),
+        _ if ownership::lock_alive(&launch_key(project))? => return Ok(ProjectStatus::Starting),
         Some(_) => return Ok(ProjectStatus::Unavailable),
         None => return Ok(ProjectStatus::Stopped),
     };
@@ -405,7 +346,7 @@ pub(crate) fn project_status(root: &Path) -> io::Result<ProjectStatus> {
         wire::write_blocking(
             &mut stream,
             Request::Probe {
-                root: root.into(),
+                project: project.to_string(),
                 generation: generation.to_string(),
                 roots: Roots::resolve()?,
             },
@@ -417,7 +358,6 @@ pub(crate) fn project_status(root: &Path) -> io::Result<ProjectStatus> {
         Ok(Reply::Compatible {}) => Ok(ProjectStatus::Running {
             profile: running_profile(&locator),
         }),
-        // The probe compares this caller's settings; the box still runs its own mount.
         Ok(Reply::Error { reason, .. }) if reason == "config-changed" => {
             Ok(ProjectStatus::Running {
                 profile: running_profile(&locator),
@@ -432,7 +372,7 @@ pub(crate) fn project_status(root: &Path) -> io::Result<ProjectStatus> {
             if !matches!(
                 error.kind(),
                 io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-            ) && ownership::lock_alive(&launch_key(root))?
+            ) && ownership::lock_alive(&launch_key(project))?
                 && ownership::name_alive(&locator.name)? =>
         {
             Ok(ProjectStatus::Starting)
@@ -441,28 +381,15 @@ pub(crate) fn project_status(root: &Path) -> io::Result<ProjectStatus> {
     }
 }
 
-/// The canonical project root the current directory targets.
-pub(crate) fn current_project_root() -> io::Result<PathBuf> {
-    let cwd = state::canonical(&std::env::current_dir()?)?;
-    if read_locator(&cwd)?.is_some() {
-        return Ok(cwd);
-    }
-    match Context::discover(&cwd) {
-        Ok(context) => Ok(context.root),
-        Err(_) if state::recorded(&cwd)? => Ok(cwd),
-        Err(error) => Err(error),
-    }
-}
-
 /// The project's live box name and published run id (`generation`), if an owner
-/// is currently alive for `root`.
-pub(crate) fn live_box(root: &Path) -> io::Result<Option<(String, Option<String>)>> {
-    Ok(live_locator(root)?.map(|locator| (locator.name, locator.generation)))
+/// is currently alive for `project`.
+pub(crate) fn live_box(project: &str) -> io::Result<Option<(String, Option<String>)>> {
+    Ok(live_locator(project)?.map(|locator| (locator.name, locator.generation)))
 }
 
-/// The project's live owner locator, if an owner is currently alive for `root`.
-pub(crate) fn live_locator(root: &Path) -> io::Result<Option<Locator>> {
-    let Some(locator) = read_locator(root)? else {
+/// The project's live owner locator, if an owner is currently alive for `project`.
+pub(crate) fn live_locator(project: &str) -> io::Result<Option<Locator>> {
+    let Some(locator) = read_locator(project)? else {
         return Ok(None);
     };
     if !ownership::name_alive(&locator.name)? {
@@ -471,31 +398,32 @@ pub(crate) fn live_locator(root: &Path) -> io::Result<Option<Locator>> {
     Ok(Some(locator))
 }
 
-/// `stop`'s report when `root` has no box: the other running project
+/// `stop`'s report when `project` has no box: the other running project
 /// boxes and how to stop one.
-pub(super) fn elsewhere(root: &Path) -> Vec<String> {
-    let mut lines = vec!["pinfold stop: no box running here".to_string()];
+pub(super) fn elsewhere(project: &str) -> Vec<String> {
+    let mut lines = vec![format!("pinfold stop: no box running for {project}")];
     // The listing is advice; a failure to read it leaves the report as it is.
     let owners = running_owners().unwrap_or_default();
-    let others: Vec<&Locator> = owners.iter().filter(|other| other.root != root).collect();
+    let others: Vec<&Locator> = owners
+        .iter()
+        .filter(|other| other.project != project)
+        .collect();
     if others.is_empty() {
         return lines;
     }
-    let names: Vec<String> = others
-        .iter()
-        .map(|other| stop_target_name(&other.root, &owners))
-        .collect();
-    let width = names.iter().map(String::len).max().unwrap_or(0);
     lines.push("Running project boxes:".to_string());
-    for (name, other) in names.iter().zip(&others) {
-        lines.push(format!("  {name:width$}  {}", other.root.to_string_lossy()));
+    for other in &others {
+        lines.push(format!("  {}", terminal_text(&other.project)));
     }
     lines.push("Stop one with `pinfold stop NAME`.".to_string());
     lines
 }
 
-pub(super) fn remove_matching_locator(root: &Path, observed: &ownership::Record) -> io::Result<()> {
-    if let Some(locator) = read_locator(root)?
+pub(super) fn remove_matching_locator(
+    project: &str,
+    observed: &ownership::Record,
+) -> io::Result<()> {
+    if let Some(locator) = read_locator(project)?
         && locator.name == observed.name
         && locator
             .generation

@@ -14,8 +14,8 @@ pub use disk::disk;
 pub use image::image;
 pub use profile::profile;
 
+use std::collections::BTreeSet;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -64,47 +64,175 @@ pub(crate) fn printed(result: io::Result<()>) {
     }
 }
 
-pub fn print_intro() {
-    let mut unconfigured = false;
-    match project_intro(&mut unconfigured) {
-        Ok(true) => {
-            println!(
-                "\nRun a command    pinfold -- CMD\nCopy files       pinfold cp :PATH .\nKeep it running  pinfold start\nChange settings  pinfold config edit\nAll commands     pinfold --help"
-            );
-        }
-        Ok(false) => println!(
-            "\nSet up and run     pinfold -- CMD     (e.g. pinfold -- claude)\nChange settings    pinfold config edit   (creates the settings file)\nAll commands       pinfold --help"
-        ),
+pub fn print_intro(project_flag: Option<&str>) {
+    let selected = match crate::pi::state::optional_project(None, project_flag) {
+        Ok(selected) => selected,
         Err(error) => {
-            println!(
-                "Project details unavailable. {}",
-                terminal_text(&error.to_string())
-            );
-            println!("\nRun a command    pinfold -- CMD");
-            if unconfigured {
-                println!("Change settings  pinfold config edit   (creates the settings file)");
-            }
-            println!("All commands     pinfold --help");
+            println!("{}", terminal_text(&error.to_string()));
+            println!("\nList projects    pinfold list\nAll commands     pinfold --help");
+            return;
         }
+    };
+    if let Some(project) = selected {
+        let mut unconfigured = false;
+        match project_intro(&project, &mut unconfigured) {
+            Ok(true) => {
+                println!(
+                    "\nRun a command    pinfold -p {project} -- CMD\nCopy files       pinfold cp {project}:PATH .\nKeep it running  pinfold start {project}\nChange settings  pinfold config edit {project}\nAll commands     pinfold --help"
+                );
+            }
+            Ok(false) => println!(
+                "\nSet up and run     pinfold -p {project} -- CMD   (e.g. pinfold -p {project} -- claude)\nChange settings    pinfold config edit {project}  (creates the settings file)\nAll commands       pinfold --help"
+            ),
+            Err(error) => {
+                println!(
+                    "Project details unavailable. {}",
+                    terminal_text(&error.to_string())
+                );
+                println!("\nRun a command    pinfold -p {project} -- CMD");
+                if unconfigured {
+                    println!(
+                        "Change settings  pinfold config edit {project}  (creates the settings file)"
+                    );
+                }
+                println!("All commands     pinfold --help");
+            }
+        }
+        return;
     }
+    let _ = print_projects_summary();
+    println!(
+        "\nRun a command    pinfold -p NAME -- CMD\nList projects    pinfold list\nKeep it running  pinfold start NAME\nChange settings  pinfold config edit NAME\nAll commands     pinfold --help"
+    );
+}
+
+fn print_projects_summary() -> io::Result<()> {
+    let projects = collect_projects()?;
+    if projects.is_empty() {
+        println!("No projects configured or running.");
+        return Ok(());
+    }
+    let mut rows = vec![vec![
+        "NAME".to_string(),
+        "STATUS".to_string(),
+        "PROFILE".to_string(),
+    ]];
+    for entry in projects {
+        rows.push(vec![
+            terminal_text(&entry.name),
+            entry.status.to_string(),
+            entry
+                .profile
+                .as_deref()
+                .map(terminal_text)
+                .unwrap_or_else(|| "—".to_string()),
+        ]);
+    }
+    print_table(&rows);
+    Ok(())
+}
+
+struct ProjectEntry {
+    name: String,
+    status: &'static str,
+    profile: Option<String>,
+    configured: bool,
+}
+
+fn collect_projects() -> io::Result<Vec<ProjectEntry>> {
+    use crate::pi::session::{ProjectStatus, project_status, running_owners};
+
+    let configured: BTreeSet<String> = crate::pi::state::configured_projects()?
+        .into_iter()
+        .collect();
+    let mut names = configured.clone();
+    for owner in running_owners()? {
+        names.insert(owner.project);
+    }
+    let mut entries = Vec::with_capacity(names.len());
+    for name in names {
+        let is_configured = configured.contains(&name);
+        let (status, running_profile) = match project_status(&name) {
+            Ok(ProjectStatus::Stopped) => ("stopped", None),
+            Ok(ProjectStatus::Starting) => ("starting", None),
+            Ok(ProjectStatus::Stopping) => ("stopping", None),
+            Ok(ProjectStatus::Running { profile }) => ("running", profile),
+            Ok(ProjectStatus::Unavailable) | Err(_) => ("unavailable", None),
+        };
+        let profile =
+            running_profile.or_else(|| Config::load(&name).ok().map(|config| config.profile.name));
+        entries.push(ProjectEntry {
+            name,
+            status,
+            profile,
+            configured: is_configured,
+        });
+    }
+    Ok(entries)
+}
+
+/// `pinfold list [--json]`: list configured and running projects.
+pub fn list(args: &[String]) -> io::Result<i32> {
+    let json = match args {
+        [] => false,
+        [flag] if flag == "--json" => true,
+        _ => return Err(usage("list", "list takes only --json")),
+    };
+    let entries = collect_projects()?;
+    if json {
+        for entry in entries {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "name": entry.name,
+                    "status": entry.status,
+                    "profile": entry.profile,
+                    "configured": entry.configured,
+                })
+            );
+        }
+        return Ok(0);
+    }
+    if entries.is_empty() {
+        println!(
+            "No projects configured or running. Create one with `pinfold config edit NAME` or `pinfold -p NAME -- CMD`."
+        );
+        return Ok(0);
+    }
+    let mut rows = vec![vec![
+        "NAME".to_string(),
+        "STATUS".to_string(),
+        "PROFILE".to_string(),
+    ]];
+    for entry in entries {
+        rows.push(vec![
+            terminal_text(&entry.name),
+            entry.status.to_string(),
+            entry
+                .profile
+                .as_deref()
+                .map(terminal_text)
+                .unwrap_or_else(|| "—".to_string()),
+        ]);
+    }
+    print_table(&rows);
+    Ok(0)
 }
 
 /// Whether the project has a configuration file.
 /// `unconfigured` is set once known, so a later failure's footer has it.
-fn project_intro(unconfigured: &mut bool) -> io::Result<bool> {
+fn project_intro(project: &str, unconfigured: &mut bool) -> io::Result<bool> {
     use crate::pi::session::{ProjectStatus, project_status};
 
-    let context = crate::pi::context::Context::discover(&std::env::current_dir()?)?;
-    let root = &context.root;
-    println!("Project   {}", terminal_text(&root.to_string_lossy()));
-    let loaded = Config::load(root);
+    println!("Project   {}", terminal_text(project));
+    let loaded = Config::load(project);
     let configured = !loaded.as_ref().is_err_and(|error| {
         error
             .get_ref()
             .is_some_and(|e| e.is::<crate::pi::config::NoConfig>())
     });
     *unconfigured = !configured;
-    let status = project_status(root);
+    let status = project_status(project);
     match &status {
         Ok(ProjectStatus::Stopped) if !configured => println!("Box       not set up"),
         Ok(ProjectStatus::Stopped) => println!("Box       stopped"),
@@ -117,7 +245,7 @@ fn project_intro(unconfigured: &mut bool) -> io::Result<bool> {
                 }
                 None => println!("Box       running"),
             }
-            println!("Box files {}", project_files(root));
+            println!("Box files {}", project_files(project));
             println!("\nThe next launch uses these settings.");
         }
         Ok(ProjectStatus::Unavailable) | Err(_) => println!("Box       status unavailable"),
@@ -126,13 +254,12 @@ fn project_intro(unconfigured: &mut bool) -> io::Result<bool> {
         loaded?
     } else {
         println!("\nThe first run asks you to confirm:");
-        Config::first_run_preview(root)?
+        Config::first_run_preview(project)?
     };
-    config.check_host_paths(root)?;
     let profile = terminal_text(&config.profile.name) + &profile_override(&config);
     println!("Profile   {profile}");
-    println!("Files     {}", project_files(root));
-    let reference = crate::pi::launch::resolve_image(&config, &crate::pi::state::project_id(root));
+    println!("Files     {}", project_files(project));
+    let reference = crate::pi::launch::resolve_image(&config, project);
     // Only a definite absence earns a line; an unknown answer stays quiet.
     if matches!(
         core_image::resolve_image(&reference).map(|found| found.filter(|image| image.runnable)),
@@ -144,7 +271,10 @@ fn project_intro(unconfigured: &mut bool) -> io::Result<bool> {
                 terminal_text(image)
             ),
             (None, false) => println!("Image     not built yet. The first run offers to build it."),
-            (None, true) => println!("Image     not built yet. Build it with `pinfold build`."),
+            (None, true) => println!(
+                "Image     not built yet. Build it with `pinfold build {}`.",
+                terminal_text(project)
+            ),
         }
     }
     if configured {
@@ -157,33 +287,33 @@ fn project_intro(unconfigured: &mut bool) -> io::Result<bool> {
 }
 
 /// The project disk as the intro, a running box and `pinfold config` state it.
-fn project_files(root: &Path) -> String {
-    let guest = crate::pi::state::guest_root(root);
-    let root = terminal_text(&root.to_string_lossy());
+fn project_files(project: &str) -> String {
+    let guest = crate::pi::state::guest_root(project);
     format!(
-        "Isolated disk: the box has its own files at {}, separate from {root}.",
+        "Isolated disk at {}",
         terminal_text(&guest.to_string_lossy())
     )
 }
 
 pub fn print_help() {
     println!(
-        "Usage: pinfold -- CMD [args…]
-       pinfold COMMAND [options]
+        "Usage: pinfold [-p NAME] -- CMD [args…]
+       pinfold [-p NAME] COMMAND [options]
 
-Project
+Project (pass NAME, -p NAME, or set PINFOLD_PROJECT)
   -- CMD          Run a command in the project box
+  list            List configured and running projects
   cp              Copy files or directories between host and a running box
-  config          Show or edit this project's settings
-  build           Build images for this project or a profile
-  start           Keep the box running between commands
-  stop            Shut down the project box, or another project's by NAME
-  events          Show or follow egress events for this project's box
-  stat            Show memory, PIDs and OOM kills for this project's running box
+  config          Show or edit a project's settings
+  build           Build images for a project or a profile
+  start           Keep a project box running between commands
+  stop            Shut down a project box
+  events          Show or follow egress events for a project's box
+  stat            Show memory, PIDs and OOM kills for a project's running box
 
 Maintenance
   doctor          Check the runtime, project setup and disk use
-  clean           Reclaim disk space; --idle AGE also removes this project's state and disks if idle
+  clean           Reclaim disk space; --idle AGE also removes a project's state and disks if idle
   update          Check for or install a release
 
 Advanced
@@ -197,23 +327,25 @@ Run pinfold COMMAND --help for options. Use --version to show the version."
 }
 
 const SYNTAX: &str = "\
-pinfold -- CMD [args…]
+pinfold [-p NAME] -- CMD [args…]
+pinfold list [--json]
 pinfold cp [--force|-f] SRC DST
-pinfold start
+pinfold start [NAME]
 pinfold stop [NAME]
-pinfold build [--profile NAME] [--no-cache] [--home]
+pinfold build [NAME] [--no-cache] [--home]
+pinfold build --profile NAME [--no-cache]
 pinfold image build NAME --containerfile PATH --context DIR [--label KEY=VALUE]… [--no-cache] [--json]
 pinfold image rm NAME [--json]
 pinfold profile
 pinfold profile list
 pinfold profile new NAME [--from PROFILE]
-pinfold clean [--dry-run] [--idle AGE [--all-projects]]   AGE is a whole number and s, m, h or d, like 30d
-pinfold doctor [--artifacts] [--json]
+pinfold clean [--dry-run] [--idle AGE [NAME|--all-projects]]   AGE is a whole number and s, m, h or d, like 30d
+pinfold doctor [NAME] [--artifacts] [--json]
 pinfold update [--check]
-pinfold config [ROOT] [--json]
-pinfold config edit
-pinfold events [--limit N] [--after CURSOR] [--follow] [--json]
-pinfold stat [--json]
+pinfold config [NAME] [--json]
+pinfold config edit [NAME]
+pinfold events [NAME] [--limit N] [--after CURSOR] [--follow] [--json]
+pinfold stat [NAME] [--json]
 pinfold disk list [--json]
 pinfold disk rm NAME|--all [--json]
 pinfold disk resize NAME SIZE [--json]
@@ -388,10 +520,8 @@ fn print_table(rows: &[Vec<String>]) {
     }
 }
 
-pub(super) fn project_config(cwd: &Path) -> io::Result<(PathBuf, Config)> {
-    let context = crate::pi::context::Context::discover(cwd)?;
-    let config = Config::load(&context.root)?;
-    Ok((context.root, config))
+pub(super) fn project_config(project: &str) -> io::Result<Config> {
+    Config::load(project)
 }
 
 pub(crate) fn exit_code(status: ExitStatus) -> i32 {

@@ -16,32 +16,25 @@ _Avoid_: sandbox, container, run
 
 **Box spec**: the JSON a caller gives `box up`.
 
-**Project**: a main Git checkout’s canonical root, else the canonical invoking
-folder. Linked worktrees and separate Git directories are refused as
-`worktree`. A moved or renamed project has a new identity and no configuration.
+**Project**: a named, host-free workspace identified by its project name
+(valid `[A-Za-z0-9][A-Za-z0-9._-]*`, up to 32 bytes). Selected on the CLI
+(`NAME` or `-p NAME`) or via `PINFOLD_PROJECT`; pinfold never discovers a
+project from the host working directory.
 _Avoid_: repo, workspace
-
-**Project name**: the project root's folder name, each character outside
-`[A-Za-z0-9._-]` replaced by `-`, cut to 32 bytes; `root` for `/`. It
-does not depend on the caller's folder and changes only with the project's
-identity. Two projects can share one.
-
-**Project id**: the project name, `-`, and 12 hex digits of the SHA-256
-of the canonical root. One project has one id.
 
 **Profile**: data that shapes a box: an optional image recipe, an
 optional agent recipe, seeds, read-only shared files, an optional home
 script, and config defaults.
 
-**Project home**: a project's `$HOME`, a disk. It belongs to the project
-from its first start or home step.
+**Project home**: a project's `$HOME`, a disk (`pin-<name>-home`). It belongs
+to the project from its first start or home step.
 
 **Disk**: a named ext4 image pinfold keeps for boxes. It outlives the
 boxes that attach it; the host never mounts it.
 _Avoid_: volume, workspace
 
-**Project disk**: a project's writable disk, at `/work`. Its folder
-`/work/<name>`, `<name>` the project name, is the guest project root.
+**Project disk**: a project's writable disk (`pin-<name>-project`), at `/work`.
+Its folder `/work/<name>` is the guest project root.
 _Avoid_: workspace
 
 **Seed**: a profile file copied into a project home only when missing.
@@ -74,7 +67,7 @@ deliberately grants access to selected host files.
 | No privilege | Box work cannot gain privileges, and the root is read-only (Always applied). Only the guest's PID 1 stays root. |
 | VMM confinement | The VM runs in Apple's sandboxed Virtualization service, which pinfold does not configure. |
 | Host files | Direct guest filesystem access reaches only declared mounts and disks. A writable share exposes its host files, Git metadata included, to modification. Share admission rejects the sources and destinations specified under Mounts. Explicit `cp` and `disk export` retain their separate rules. |
-| Profiles and configuration | Directory admission excludes protected configuration and profile paths from projects, their folders and shares (Configuration, Mounts). |
+| Profiles and configuration | Directory admission excludes protected configuration and profile paths from folders and shares (Configuration, Mounts). |
 
 Not protected:
 - A project's folder (Configuration) exposes all its readable
@@ -1508,11 +1501,10 @@ missing or unfilled, unclean, and smaller target sizes are refused as
 ### Disk CLI
 
 `disk` prints human-readable output by default. `list` shows each disk's
-allocated storage, capacity, clean state, attachments and recorded full
-origin path. A project's disks, named by its id, show its canonical
-root, read from its project state. Caller-created disks, and a disk
-whose project state is gone, show no origin. Paths are descriptive,
-never deletion authority. Human sizes
+allocated storage, capacity, clean state, attachments and recorded project
+name. A project's disks, named by its project name, show that name when
+recorded in project state. Caller-created disks, and a disk
+whose project state is gone, show no origin. Human sizes
 use B, KiB, MiB and GiB as appropriate.
 
 A trailing `--json` selects structured output. `disk list --json` prints
@@ -1607,7 +1599,7 @@ turns off both the update check and the `bundled-profiles-changed` notice.
 ## Maintenance
 
 pinfold removes only `dev.pinfold.*` images and boxes, and state under its
-own dirs. Each project's state records its checkout path and last run.
+own dirs. Each project's state records its last run.
 
 Automatic, never prompting:
 - After a build: keep only the newest build per repository (a profile's,
@@ -1619,7 +1611,7 @@ Automatic, never prompting:
   in the last hour stays, so the ref its `built` line named still comes
   up; past the hour the newest-build rule applies.
 - At most once a day, at the start of a working command (except the deferred
-  cases below, and not `--version`, `--help`, `doctor`, `config`, `events`, `stat`, `profile`, `profile list`, `update`, `box list`, `box down`, `box inspect`, `box events`, `box stat`, `box prune`, `clean`, `stop` or the private owner entrypoint): prune leftover sockets no claim names,
+  cases below, and not `--version`, `--help`, `doctor`, `config`, `cp`, `events`, `list`, `stat`, `profile`, `profile list`, `update`, `box list`, `box down`, `box inspect`, `box events`, `box stat`, `box prune`, `box cp`, `clean`, `stop` or the private owner entrypoint): prune leftover sockets no claim names,
   artifact `<name>/<version>` directories no pin names (`init/` aside),
   builds older than each repository's newest (the after-build rule, applied
   even when no build follows), and inactive runs' records (below).
@@ -1653,17 +1645,13 @@ of NAME, whatever its age, and no other name's.
   judged under the invoking roots. A project's go under its exclusive
   ownership, with its state's absence checked again. A project built but
   never run has no state, so its images go too. This is never automatic.
-- with `--idle AGE` (a whole number followed by `s`, `m`, `h` or `d`), state and disks of the current folder's project
-  (the id it resolves to, as project commands resolve it and check its
-  mount) if it has not run for that long; with `--idle AGE
+- with `--idle AGE` (a whole number followed by `s`, `m`, `h` or `d`), state and disks of the named project
+  (`NAME` or `PINFOLD_PROJECT`) if it has not run for that long; with `--idle AGE
   --all-projects`, of every such project. A project's disks are those
   `disk list` gives it as origin. Neither removes a project with a live
   box (one whose owner holds its generation's lifetime lock) or with a
-  dead box clean failed to remove. Where project commands would refuse
-  the folder (outside a project, a linked worktree), or
-  for a folder with no project state, `--idle` removes no project and
-  says so in one line. The listing names each project it removes by its
-  recorded checkout. A project's disks go before its state; a disk a box
+  dead box clean failed to remove. For a project with no state, `--idle` removes
+  no project and says so in one line. The listing names each project it removes. A project's disks go before its state; a disk a box
   attaches, or one clean fails to remove, is kept with its project's
   state, and clean says so; only a failure exits nonzero.
   `--all-projects` without `--idle` is a usage error. Neither is ever automatic.
@@ -1672,9 +1660,7 @@ It then measures again and reports what it freed: how much the listed
 categories shrank, in total and per category. Image bytes are not among
 them.
 
-A project's configuration is the user's; nothing removes it. A project
-whose checkout is gone or moved keeps its state and disks;
-`clean` lists them, and they go only with `--idle AGE --all-projects` or `disk rm`.
+A project's configuration is the user's; nothing removes it.
 Other disks go only by `disk rm`; a project home's caches are inside its
 disk and not cleaned.
 
@@ -1697,12 +1683,13 @@ ownership until it exits.
 
 ## pi layer
 
-- **Command:** `pinfold -- CMD` runs the complete literal argv in the image,
-  empty arguments and `--help` included. No shell or implicit agent is added.
+- **Command:** `pinfold [-p NAME] -- CMD` runs the complete literal argv in the
+  image, empty arguments and `--help` included. No shell or implicit agent is
+  added.
 - **State:** a project has host state under
-  `~/.local/state/pinfold/projects/<id>/`, a persistent
-  `pin-<id>-home` disk at `/home/pinfold`, and a persistent project disk (Terms),
-  `pin-<id>-project`, at `/work`, `<id>` its project id (Terms). Agent
+  `~/.local/state/pinfold/projects/<name>/`, a persistent
+  `pin-<name>-home` disk at `/home/pinfold`, and a persistent project disk (Terms),
+  `pin-<name>-project`, at `/work`, `<name>` its project name (Terms). Agent
   settings, sessions and caches sit at their default paths in the home disk.
 - **Home step:** the selected profile's `home.sh` and the project's
   (Configuration) install into the home disk. Only `pinfold build` of a
@@ -1738,13 +1725,9 @@ ownership until it exits.
   know what the scripts do; they must be safe to rerun.
 - **Project disk:** a new project disk starts empty; code enters it by cloning
   or initializing in the box, or via `pinfold cp`. Export, `disk rm` and
-  `clean --idle` take every folder in `/work`. Git metadata directories and
-  operational discovery errors never become non-Git projects. Independent nested
-  repositories retain their own project discovery. The project's folders
+  `clean --idle` take every folder in `/work`. The project's folders
   (Configuration) appear at their guest paths.
-- **Git verification:** launches verify a discovered Git repository on the host
-  before creating state; linked worktrees are refused as `worktree`.
-- **Lifetime:** one detached owner serves a canonical project host-wide,
+- **Lifetime:** one detached owner serves a named project host-wide,
   independently of HOME and XDG roots. A session ends when its command returns
   or its client disconnects. A departed session's command group is asked to
   stop (Process supervision), even while a keep request retains the box.
@@ -1757,20 +1740,13 @@ ownership until it exits.
 - **Keep/stop:** `pinfold start` keeps the project box past its last session.
   Repeated matching starts succeed. On success `start` prints one stderr line,
   `pinfold start: started` or `pinfold start: already running`, before any
-  Rex lines. `pinfold stop` targets the observed
+  Rex lines. `pinfold stop [NAME]` targets the observed
   generation and succeeds only after
   teardown or confirmed absence, printing on stderr `pinfold stop: stopped`
-  or `pinfold stop: no box running here`, then any other running project
-  boxes by name and host path and how to stop one. `pinfold stop NAME`
-  targets the running project box whose project name or id (Terms) is
-  NAME, without project discovery. An unknown NAME, or one two running
-  projects share, is refused (exit 125), naming the running candidates.
-  Wherever two running projects share a name, each is shown by its id.
+  or `pinfold stop: no box running`, then any other running project
+  boxes by name and how to stop one.
   Listing and lookup read owners' locators and name locks only, and never
-  start or select a box.
-  Stop from the recorded main root remains
-  possible without configuration, including a hostile Git marker acquired
-  during the run. It never stops a replacement. A silent owner
+  start a box. It never stops a replacement. A silent owner
   has a ten-second control deadline; timeout leaves ownership intact.
   The last client and stop wait for acknowledged, owner-bounded teardown, not
   the control deadline, and remain signal-cancellable. Teardown failure is reported as
@@ -1825,15 +1801,9 @@ ownership until it exits.
   client prints with a fixed sentence.
   Unavailable ownership refuses as `owner-unavailable`;
   a control deadline expires as `owner-timeout`.
-- **Working directory:** commands start at the canonical invoking directory's path
-  relative to the project root, below the guest project root. On a project
-  disk, trusted init first creates a missing `/work/<name>` as the box
-  user, following no link. Trusted
-  init opens the guest project root and walks the relative cwd by directory
-  descriptors without following any symlink component, then enters that
-  descriptor. An escape, missing directory or any symlink component,
-  including a symlink within the project, fails setup. An execute-only
-  directory on that walk works. A non-UTF-8 path in
+- **Working directory:** commands start at the guest project root `/work/<name>`.
+  Trusted init first creates a missing `/work/<name>` as the box
+  user, following no link, and enters it. A non-UTF-8 path in
   a project box spec or configuration
   report is refused as `path-not-utf8`, naming its field.
 - **Environment:** the core's proxy variables, `PINFOLD_ALLOW`,
@@ -1854,8 +1824,8 @@ ownership until it exits.
 ## Configuration
 
 A project's configuration is
-`~/.config/pinfold/projects/<id>/pinfold.toml` under the XDG rules, where
-`<id>` is the project's state id (pi layer, State). The project's image
+`~/.config/pinfold/projects/<name>/pinfold.toml` under the XDG rules, where
+`<name>` is the project name (Terms). The project's image
 recipe, when it has one, is `Containerfile` beside it, and its home
 script `home.sh` (pi layer, Home step). Setup I/O is interactive when stdin,
 stdout and stderr are terminals and stdin's is already in canonical mode;
@@ -1864,10 +1834,7 @@ I/O is interactive, `-- CMD` and `start` run one setup. Setup offers a
 profile, initially `default`; a set `PINFOLD_PROFILE` selects it without
 asking, and setup names it and the variable. Setup then prints the settings
 file's path and the active lines it will hold, from the template that writes
-it, and asks to save. Setup never runs host Git. Before saving, it runs the
-host-path checks that need no host Git; a refusal there saves nothing. Git
-verification and the comparison with a live owner happen at the start that
-follows, so their refusals leave the saved file. Confirmation saves the
+it, and asks to save. Confirmation saves the
 profile as an active line of the commented file `config edit` creates
 (below). `-- CMD` continues with the original command and
 arguments; `start` starts the box.
@@ -1876,14 +1843,12 @@ If another caller creates the file while the prompt is open, this launch
 refuses and leaves that file in place. Without interactive I/O, `-- CMD`
 and `start` refuse as `no-config` and leave stdin untouched. `build` and `config`
 always refuse as `no-config`. The diagnostic names the interactive
-`pinfold -- pi` and `pinfold -- sh` setup commands.
-`doctor` reports it as a finding. An unreadable file
-or a dangling symlink fails. `pinfold config edit` checks a project as
-below, with the profile a run would select (a profile that cannot be
-loaded adds no paths, so the editor still opens), creates the file in one step when it is missing, holding
-commented examples of the keys, says so,
-and opens it in `$VISUAL`, else `$EDITOR`, else
-`vi`; it exits with the editor's code.
+`pinfold -p NAME -- pi` and `pinfold -p NAME -- sh` setup commands.
+`doctor` reports it as a finding when a project is selected. An unreadable file
+or a dangling symlink fails. `pinfold config edit [NAME]` creates the file in
+one step when it is missing, holding commented examples of the keys, says so,
+and opens it in `$VISUAL`, else `$EDITOR`, else `vi`; it exits with the
+editor's code.
 
 `mounts` is optional (default `[]`). Each entry is a host folder mount
 `{ host = "PATH", guest = "/ABS/PATH" }`, with `kind = "readonly"` the
@@ -1897,8 +1862,6 @@ which is its startup configuration; a share folder also passes share
 admission. At each box start, before its
 contents are read, the host must be its own real path, with no link in
 it (`spec`, naming the real path), UTF-8 (`path-not-utf8`),
-for a share folder neither lying inside nor containing the project root by
-device and inode (`spec`),
 and must not overlap a protected path (below); the box layer then checks it as a
 mount host. A link swapped into a folder's path after a start is refused
 at the next start; a joining client does not touch folders on the host.
@@ -1908,12 +1871,10 @@ as `spec` at a start. Other mount shapes refuse as `spec`. A change applies at t
 box start; a different folder list refuses a joining client as
 `config-changed` (`mounts`). `build`, its home step included, attaches no folders; a malformed `mounts` list still refuses as `spec`.
 
-A project is refused as `host-path-in-project` when any of the protected
-paths listed below resolves inside it, or when a folder of it
+A folder is refused as `host-path-in-project` when any of the protected
+paths listed below resolves inside it, or when it
 is, lies inside or contains one (a folder reached through a link refuses
-as `spec` first). This check applies before project
-state or configuration is created, whether or not the project is a Git
-checkout. A folder is checked at each box start, before a
+as `spec` first). A folder is checked at each box start, before a
 box or disk is created.
 
 Protected paths are pinfold's configuration, state or cache root, the
@@ -1924,10 +1885,8 @@ the selected profile and of `base`, their `pinfold.toml`,
 directory below it, and the lock
 directory. Resolution follows symlinked ancestors
 too, including missing suffixes.
-`-- CMD`, `start`, the Git remote, `build` and `config edit` check it, and `doctor`
-reports it as a finding. `config edit` skips the folders, so a
-refused one can be edited out; `build`, the Git remote and `doctor`
-skip them too. Project clients perform admission checks before
+`-- CMD` and `start` check it at box start. `config edit`, `build` and `doctor`
+skip the folders, so a refused one can be edited out. Project clients perform admission checks before
 automatic maintenance or notices.
 
 Layers: environment > the project's file > the selected profile's
@@ -1977,6 +1936,7 @@ exactly the declared references, each once, within the read's bounds.
 | `project_disk_size` | — | `64G` | The project disk's `size`, likewise |
 | `env` | — | `{}` | The box's variables: `NAME = "literal"`, `NAME = { from = "VAR" }` read from the caller's environment at start, or `NAME = { from = "op://…" }` read from 1Password at start; the box spec's `env` (Process interface) |
 | — | `PINFOLD_ENV_<NAME>` | — | `<NAME>` in the box from the caller's value, over `env`'s `NAME` |
+| — | `PINFOLD_PROJECT` | — | Default project name on the host when omitted from CLI |
 | — | `PINFOLD_NO_UPDATE_CHECK` | — | `1` disables interactive update checks and notices (Updates) |
 
 The list keys take comma-separated values in the environment:
@@ -1996,11 +1956,11 @@ file), is refused, naming the file and the key.
 
 `pinfold config` reads configuration without changing state, even when the
 runtime is unavailable.
-`pinfold config --json` prints the effective configuration. `env` maps each
+`pinfold config [NAME] --json` prints the effective configuration. `env` maps each
 configured box variable to its literal or its `{"from": VAR}`, VAR the
 variable or the reference and never a value, a `PINFOLD_ENV_<NAME>`
-as `{"from": "PINFOLD_ENV_<NAME>"}`; the box's default `PINFOLD_PROJECT` is not listed. Its `project` reports its id, home path
-and `mount`, containing `kind`, canonical `host` and `guest`, the guest project root (Project disk).
+as `{"from": "PINFOLD_ENV_<NAME>"}`; the box's default `PINFOLD_PROJECT` is not listed. Its `project` reports its `name`, `home` path
+and `guest`, the guest project root (Project disk).
 `project.folders` lists each folder as `{host, guest, kind}`,
 `host` as configured with `~/` expanded, `kind` `readonly` or `share`.
 `project.disks.home` names the persistent home disk and `project.disks.project`
@@ -2019,21 +1979,22 @@ the project recipe's path, or `profile` for a profile recipe.
 ## CLI
 
 ```
-pinfold -- CMD [args…]           start or join a project session
+pinfold [-p NAME] -- CMD [args…]  start or join a project session
+pinfold list [--json]            list configured and running projects
 pinfold cp [--force|-f] SRC DST  copy files or directories between host and a running project box
-pinfold start                   keep this project's box
-pinfold stop [NAME]             stop its observed box, or the named project's
-pinfold build [--profile NAME] [--no-cache] [--home]   build this project's image and run its home step, or build a profile's image; prints the ref
+pinfold start [NAME]             keep this project's box
+pinfold stop [NAME]              stop the named project's observed box
+pinfold build [NAME|--profile NAME] [--no-cache] [--home]   build a project's image and run its home step, or build a profile's image; prints the ref
 pinfold profile [list]           list profiles: editable directory or built in
 pinfold profile new NAME [--from PROFILE]   copy a profile to edit as files
 pinfold disk list|rm|resize|export … [--json]   list, remove, resize or export managed disks (Disks)
-pinfold clean [--dry-run] [--idle AGE [--all-projects]]   reclaim unused disk space; --idle AGE also removes this folder's project's state and disks if not run for AGE (a whole number and `s`, `m`, `h` or `d`), --all-projects every such project's
-pinfold doctor [--artifacts] [--json]   diagnose this host and project, or list artifact pins
+pinfold clean [--dry-run] [--idle AGE [NAME|--all-projects]]   reclaim unused disk space; --idle AGE also removes a project's state and disks if not run for AGE (a whole number and `s`, `m`, `h` or `d`), --all-projects every such project's
+pinfold doctor [NAME] [--artifacts] [--json]   diagnose this host and optional project, or list artifact pins
 pinfold update [--check]         check for a release, or download and install it
-pinfold config [ROOT] [--json]   selected project settings and image
-pinfold config edit              create this project's configuration file if missing, and open it in $VISUAL or $EDITOR
-pinfold events [--limit N] [--after CURSOR] [--follow] [--json]   egress events for this project's running or latest box run
-pinfold stat [--json]            memory, PIDs and OOM kills for this project's running box
+pinfold config [NAME] [--json]   selected project settings and image
+pinfold config edit [NAME]       create the project's configuration file if missing, and open it in $VISUAL or $EDITOR
+pinfold events [NAME] [--limit N] [--after CURSOR] [--follow] [--json]   egress events for the project's running or latest box run
+pinfold stat [NAME] [--json]     memory, PIDs and OOM kills for the project's running box
 pinfold box …                    boxes from a box spec (Process interface)
 pinfold image build|rm NAME … [--json]   a caller's image, built from its own context, or retired (Process interface)
 ```
@@ -2055,12 +2016,11 @@ memory_limit}`, limit in bytes. Its `config.egress.routes` holds each route as
 configured, a login route with its `login`.
 
 `pinfold --version` (`-V`) and `pinfold --help` (`-h`) answer without
-touching the runtime or the state directory. Bare `pinfold` reports the
-project root, box status, profile, project disk path and settings path, and
-the image only when it is missing. With no configuration it previews the
-profile the first run asks to confirm. It ends with
-next steps and succeeds. It reads project and owner information and image
-availability without creating state or starting a box.
+touching the runtime or the state directory. Bare `pinfold` shows the project
+named by `PINFOLD_PROJECT` (or lists configured and running projects when
+unset), ending with next steps, without creating state or starting a box.
+`pinfold list [--json]` lists configured and running projects with their
+status and profile.
 Report commands use human output unless `--json` is requested, including
 when stdout is redirected. When the reader of stdout closes early,
 `box`, `disk`, `image`, `clean`, `build` and `update` finish their work
@@ -2075,21 +2035,13 @@ empty command name exits 125 before project setup. Arguments must be UTF-8.
 Host paths and box text in human reports and diagnostics are
 control-character escaped; JSON uses normal serialization.
 
-`start` takes no arguments and `stop` at most a project name; neither prints
+`start` and `stop` take at most a project name; neither prints
 to stdout on success. A project infrastructure failure exits 125.
 
-`pinfold cp` wraps `box cp` for running project boxes. `:PATH` targets the
-current project's running box with relative paths resolved against the invoking
-directory's guest path; `NAME:PATH` (with no `/` before `:`) targets the running
-project box whose project name or id is `NAME`, with the same disambiguation as
-`pinfold stop NAME` and relative paths resolved against that project's guest
-root. When the target box is not running, `pinfold cp` refuses without starting
-one.
-
-Project discovery (Terms) reads metadata only. No configuration is parsed before a live
-owner compares host roots; changed roots refuse as `config-changed` before
-configuration or worktree errors. Inside a Git directory, the command refuses as
-`project-in-git`.
+`pinfold cp` wraps `box cp` for running project boxes. `NAME:PATH` (with no `/`
+before `:`) targets the running project box `NAME` with relative paths resolved
+against `/work/<name>`; `:PATH` targets `-p NAME` or `PINFOLD_PROJECT`. When
+the target box is not running, `pinfold cp` refuses without starting one.
 
 ## Guarantees
 
@@ -2105,13 +2057,13 @@ cut rows.
 | 5 | **Nothing can gain privileges.** Box work runs as the host uid with no capabilities and cannot regain privileges, in a VM with its own kernel. | In a box on the built-in `base` image, a grandchild of an exec'd command (fork then exec) has the host uid, every capability set empty and `NoNewPrivs` 1, and its `unshare -U` fails with `ENOSPC`. The box's root is not writable, and its `/tmp` is. PID 1 keeps only `CAP_SYS_ADMIN` and `CAP_SYS_TIME` and has `NoNewPrivs` 1 in `/proc/1/status`, read through `box exec`, and the exec service is the host uid with every capability set empty. Control: a plain child runs in the same box, and the grandchild's `unshare(0)` succeeds. Two boxes report different `/proc/sys/kernel/random/boot_id` values, so each box boots its own kernel. |
 | 8 | **Losing the owner fails closed.** If the owner dies, the box loses its way out. Its claim stays unclean, refusing its name, until a prune retires it once the VM is gone. | A request through the box's route reaches a host fixture that holds it open. SIGKILL of `box up` closes that connection; another state root sees the owner dead and the box `unclean`, a restart of the name is refused `name-in-use`, `box prune` retires the claim, and the name is reusable. SIGKILL of a detached project owner while a session runs makes the client exit 125. Control: before the kill, another state root lists the owner alive. |
 | 11 | **Disks persist and attach exclusively.** A disk outlives its box. One box at a time writes it, and a disk left unclean is not read until a writable run recovers it. Free extents of at least 1 MiB inside a disk are returned to the host by the next stop. Offline `disk resize` grows only an unattached, clean disk and never shrinks it. | Two writable `up`s race for one new disk: exactly one runs, and the other is refused `disk-in-use`. After the writer's owner is SIGKILLed, a read-only attachment is refused `disk-in-use` while the dead box's claim stands; once `box prune` retires it, the same attachment is refused `disk-unclean` until a writable run ends. `disk rm` and `disk resize` are refused `disk-in-use` while the dead box's claim stands, and `disk resize` is refused `disk-unclean` after `box prune`; after the last box, `disk rm` removes the image file. The writable run that recovers the disk writes a 256 MiB file, deletes it and makes the disk's root mode 0700; after the stop, the image's allocated bytes on the host are at least 240 MiB below where they stood after the delete. Control: a file one box writes is read by the next box that attaches the disk and, after that trim and an offline `disk resize` from `1G` to `2G` (while shrinking back to `1G` is refused `spec`), by the read-only box with a >1.5 GiB ext4 filesystem; the image grew by at least 240 MiB when the file was written. |
-| 15 | **Cleanup removes only what pinfold made, and never a live project.** `clean` never removes a live project's state or disks, host files, the newest image of a project whose state remains, or an image a box uses; `clean --idle` without `--all-projects` removes only the current folder's project; and `clean --dry-run` removes nothing. | A kept project with a live box and no clients, its image a retired profile's, beside an idle project with a project image and its agent image, a second retired profile's image and an artifact version no pin names. `clean --dry-run` from a state root whose daily pass is due keeps that version. `clean --idle 0s` from the live project's folder keeps the idle project's state, disks and image (its runnable agent image), and the live box's image; `box up` finds both runnable images. Then `clean --idle 0s --all-projects` keeps the live project's: its state directory is unchanged, its disks remain, and a write still reads back through its box. The idle project's checkout tree and configuration file are unchanged. Control: that clean removes the second retired profile's image (`box up` refuses `image-missing`); `clean --idle 0s` from the idle project's own folder removes its state, disks and images and the unpinned version. |
+| 15 | **Cleanup removes only what pinfold made, and never a live project.** `clean` never removes a live project's state or disks, host files, the newest image of a project whose state remains, or an image a box uses; `clean --idle` without `--all-projects` removes only the selected project; and `clean --dry-run` removes nothing. | A kept project with a live box and no clients, its image a retired profile's, beside an idle project with a project image and its agent image, a second retired profile's image and an artifact version no pin names. `clean --dry-run` from a state root whose daily pass is due keeps that version. `clean --idle 0s` for the live project keeps the idle project's state, disks and image (its runnable agent image), and the live box's image; `box up` finds both runnable images. Then `clean --idle 0s --all-projects` keeps the live project's: its state directory is unchanged, its disks remain, and a write still reads back through its box. The idle project's configuration file is unchanged. Control: that clean removes the second retired profile's image (`box up` refuses `image-missing`); `clean --idle 0s` for the idle project removes its state, disks and images and the unpinned version. |
 | 26 | **Credentials stay on the host.** pinfold adds a route's credential at the proxy, on every request to a routed host, followed URLs included, and never puts it in the box; an upstream that returns it can still hand it back (threat model). Optional `methods` and `paths` restrict a route on segment boundaries, strip method-override headers, and refuse raw or single-encoded traversal. A `from` variable's, 1Password reference's or `PINFOLD_ENV_` value reaches the box's environment, never host argv, the runtime's records or a file pinfold writes. | One box with a scoped injecting route (`methods = ["GET"]`, `paths = ["/v1"]`), a scoped Claude login route (`methods = ["POST"]`, `paths = ["/v1"]`) and GitHub and Pi (`openrouter`, `google`) login routes at host fixtures, plus a `from` variable, a 1Password reference (a stand-in `op`) and a `PINFOLD_ENV_` value. A launch whose reference the stand-in refuses exits 125 with none of `op`'s output. Out-of-scope requests to the injecting route (wrong method, `/v10/ok` segment-boundary mismatch, `/v1/../secret`, `/v1/..;/secret`, `/v1/%2e%2e/secret`, `/v1/%2fsecret`) and over TLS to the Claude login route (wrong method, `/v2/messages`) each get 403 logged `route scope` with no upstream request, and `X-HTTP-Method-Override` is stripped on the method-scoped route. The guest sends its own credential fields, in other letter cases and under a `Connection` nomination, through each route, including the generated rewrite of a `git@github.com:` remote and a followed `upload_url`: each fixture receives only the host's credential, and a credential query (`Access_token`) gets 403 `login credential query` with no upstream request. No route credential, plain, hex or as the GitHub Basic value, is in the box's environment, any file it can read, its home disk or the egress log. On the host no secret, plain, hex or as that Basic value, is in any file under the state, config or cache roots or in any process argv; the one exemption is the `from`, reference and `PINFOLD_ENV_` values on the home disk and the box's `/tmp` scratch image, which box work writes. A configuration literal is in its own file and no other. Control: the same requests without the credential query (including `?alt=sse` on Google) and `GET /v1`, `GET /v1/ok`, and `GET /v1/ok?x=/../` on the injecting route succeed; the `from`, reference and `PINFOLD_ENV_` values arrive in the box's environment; the box search and the host sweep each find the box's canary on the home disk, and `ps` one in the session's argv; the session differing only in the refused reference starts; Claude and Pi (`openrouter`, `google`) each complete a fixture exchange through their generated configuration. |
 | 38 | **Every egress decision is recorded, or the box stops.** Each run has its own egress log and launch record. The launch record is the policy applied at start. | The live egress log is padded to one byte below its 128 MiB cap. The next route request stops the owner with `audit-log` and exit 1, and the log's length is unchanged. Control: in a second run of the same name under another allowlist and memory, an allowed and a refused request each appear once in that run's log, and the first run's log and launch record are unchanged. Each run's launch record names the allowlist, routes, cpus and memory it applied, and env names without values. |
 | 44 | **Image work stays in its own VM.** A build's RUN steps have no network but the build's proxy, which refuses the Egress proxy's refused addresses. | In one build, a RUN step's direct connection to a public address, bypassing the proxy, fails; through the proxy `localhost` gets a 403 whose `Proxy-Status` `details`, seen by the RUN step, is `loopback`. Control: in the same RUN step, `example.com` answers through the proxy, and the host reaches the address the direct connection tried. |
 | 45 | **Disk export and `cp` write safely without following box-planted links.** Export copies a stopped disk's files into a new directory, never over an existing one, and `cp` copies from a running box without overwriting existing destinations unless `--force` is given or following a symlink at the destination. | A stopped disk holding a symlink to a host path and an executable file is exported. The link is copied as a link and its target is untouched; the file stays executable. Export to an existing destination, a dangling symlink, is refused `destination-exists` and leaves the link unchanged. Control: export into a new destination succeeds. Against a running box holding a file, `box cp` to a host symlink pointing at an outside host directory is refused `destination-exists` and writes nothing into that directory; `box cp --force` to that symlink replaces the symlink itself with the file and leaves the target directory untouched. Control: `box cp` into a real host directory writes the file inside it. |
 | 47 | **A project's sessions share one box.** All of a project's sessions use one box under its startup configuration. One session ending does not end another, and a client with different configuration is refused. Only the launch that starts the box runs `op`. | Two simultaneous first launches, each with a stand-in `op` first on PATH that gives the reference's value, share one owner and generation, and that stand-in is asked once; the box has its value. Killing one client ends its command group while the other keeps working. A client whose `from` variable holds another value is refused `config-changed` naming `env.values`, and one whose 1Password reference differs naming `env.names`. Every later client of the project (the same-value join, the three refused ones, and the exit-code runs) has instead a stand-in `op` that refuses every read first on PATH, and none asks it. After the configuration file's allowlist changes mid-run, a new client is refused `config-changed` naming `allow`, and for the running session the started allowlist still decides. Commands get literal argv, empty arguments and `--help` included; exits 0, 23, 126 and 127 pass through. Control: the same `from` value joins and has the reference's value. |
-| 48 | **A share reaches only its folder by path, a read-only folder is read-only, and a project holding a protected path is refused.** Through a share the box reaches no host path outside its declared directory; a hard link inside the share to an outside file is not covered (threat model). A project's read-only folder is readable in the box and not writable through it. No mount or disk lies below a mount's destination. A project holding a protected path, or with a read-only folder overlapping one, is refused. | With the project's configuration directory symlinked into the checkout, `-- CMD` and `config edit` are refused `host-path-in-project` and create no state. Separately, with only the selected profile's directory symlinked in, and with only the supplied init's own directory under `artifacts/init` symlinked into a project with no configuration, the same two commands are refused the same way. A project whose read-only folder is a real directory inside the state root is refused `host-path-in-project` by `-- CMD` at the box start, with the state tree unchanged; with that folder replaced by a host fixture folder at a fresh guest path, the box reads the fixture's unique file there, a write of bytes to it fails `EROFS` and the host file is unchanged. In a running box with a share mount, the box follows an outward symlink and cannot read an unmounted host fixture; a share folder containing the project root is refused `spec`, with the sibling share as its control. A `box up` whose read-only mount's destination lies below another read-only mount's is refused `spec`. Control: with each symlink removed the same project runs, and the same `box up` with the two mounts side by side starts. |
+| 48 | **A share reaches only its folder by path, a read-only folder is read-only, and a folder overlapping a protected path is refused.** Through a share the box reaches no host path outside its declared directory; a hard link inside the share to an outside file is not covered (threat model). A project's read-only folder is readable in the box and not writable through it. No mount or disk lies below a mount's destination. A folder overlapping a protected path is refused. | A project whose read-only folder is a real directory inside the state root (or whose share folder contains the project's configuration directory, selected profile directory, or supplied init directory) is refused `host-path-in-project` by `-- CMD` at box start, with the state tree unchanged; with that folder replaced by a host fixture folder at a fresh guest path, the box reads the fixture's unique file there, a write of bytes to it fails `EROFS` and the host file is unchanged. In a running box with a share mount, the box follows an outward symlink and cannot read an unmounted host fixture. A `box up` whose read-only mount's destination lies below another read-only mount's is refused `spec`. Control: with the valid fixture folder and sibling share the project runs, and the same `box up` with the two mounts side by side starts. |
 
 ## Code
 

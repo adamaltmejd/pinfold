@@ -9,13 +9,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::core::plan::{
-    DEFAULT_DISK_SIZE, Env, Mount, MountKind, Route, disk_gibibytes, guest_path,
-};
+use crate::core::plan::{DEFAULT_DISK_SIZE, Env, Mount, Route, disk_gibibytes, guest_path};
 use crate::core::profile::Profile;
 use crate::dirs;
 use crate::formatting::terminal_text;
-use crate::pi::state::project_id;
 
 /// The built-in defaults (ARCHITECTURE.md, Configuration).
 pub(crate) const DEFAULT_PROFILE: &str = "default";
@@ -99,45 +96,32 @@ fn parse_mounts(value: Option<&toml::Value>, source: &str) -> io::Result<Vec<Mou
         .collect()
 }
 
-/// `~/.config/pinfold/projects/<id>/`: the project's configuration file
-/// and its optional recipe. A moved project has another id, so no file.
-pub fn project_dir(root: &Path) -> io::Result<PathBuf> {
-    Ok(dirs::config_dir()?.join("projects").join(project_id(root)))
+/// `~/.config/pinfold/projects/<name>/`: the project's configuration file
+/// and its optional recipe.
+pub fn project_dir(name: &str) -> io::Result<PathBuf> {
+    crate::pi::state::validate_name(name)?;
+    Ok(dirs::config_dir()?.join("projects").join(name))
 }
 
 /// First-run setup's summary: the file it saves and that file's active
 /// lines, filtered from the template it writes.
-pub(crate) fn setup_summary(root: &Path, profile: &str) -> io::Result<(PathBuf, Vec<String>)> {
+pub(crate) fn setup_summary(name: &str, profile: &str) -> io::Result<(PathBuf, Vec<String>)> {
     let lines = template(Some(profile))
         .lines()
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(str::to_owned)
         .collect();
-    Ok((project_dir(root)?.join("pinfold.toml"), lines))
+    Ok((project_dir(name)?.join("pinfold.toml"), lines))
 }
 
 /// The project's configuration file, written when it is missing: by
 /// `pinfold config edit`, or by first-run setup with the chosen profile.
-/// The project is checked first, with the profile a run would select, so
-/// nothing is created inside it.
-pub fn create(root: &Path, selected: Option<&str>) -> io::Result<(PathBuf, bool)> {
-    let dir = project_dir(root)?;
+pub fn create(name: &str, selected: Option<&str>) -> io::Result<(PathBuf, bool)> {
+    let dir = project_dir(name)?;
     let path = dir.join("pinfold.toml");
-    // A file that cannot be read or parsed selects no profile, and a
-    // profile that cannot be loaded has no paths to check: the editor
-    // must still open to fix either.
-    let profile = match selected {
-        Some(name) => Some(Profile::load(name)?),
-        None => {
-            let file = read_optional(&path)
-                .ok()
-                .flatten()
-                .and_then(|bytes| Layer::parse(&bytes, "").ok())
-                .and_then(|layer| layer.profile);
-            Profile::load(&profile_name(file)?).ok()
-        }
-    };
-    check_paths_outside(root, root, profile.as_ref(), false)?;
+    if let Some(profile) = selected {
+        Profile::load(profile)?;
+    }
     if read_optional(&path)?.is_some() {
         return Ok((path, false));
     }
@@ -163,14 +147,14 @@ pub fn create(root: &Path, selected: Option<&str>) -> io::Result<(PathBuf, bool)
 }
 
 #[derive(Debug)]
-pub(crate) struct NoConfig(PathBuf);
+pub(crate) struct NoConfig(String);
 
 impl std::fmt::Display for NoConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = terminal_text(&self.0);
         write!(
             f,
-            "no-config: {} has no configuration. Run `pinfold -- pi` or `pinfold -- sh` in a terminal to set it up",
-            terminal_text(&self.0.to_string_lossy())
+            "no-config: project {name} has no configuration. Run `pinfold -p {name} -- pi` or `pinfold -p {name} -- sh` in a terminal to set it up"
         )
     }
 }
@@ -216,14 +200,14 @@ impl Config {
         }
     }
 
-    pub fn load(root: &Path) -> io::Result<Config> {
-        let dir = project_dir(root)?;
+    pub fn load(name: &str) -> io::Result<Config> {
+        let dir = project_dir(name)?;
         let path = dir.join("pinfold.toml");
         let source = terminal_text(&path.to_string_lossy());
         let Some(bytes) = read_optional(&path)? else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                NoConfig(root.to_owned()),
+                NoConfig(name.to_owned()),
             ));
         };
         let project = Layer::parse(&bytes, &source)?;
@@ -275,16 +259,16 @@ impl Config {
                 folder.host = dirs::resolve_host_path(&home)?.join(written);
             }
         }
-        let mut config = Self::from_project(root, dir, project)?;
+        let mut config = Self::from_project(dir, project)?;
         config.folders = folders;
         Ok(config)
     }
 
-    pub(crate) fn first_run_preview(root: &Path) -> io::Result<Self> {
-        Self::from_project(root, project_dir(root)?, Layer::default())
+    pub(crate) fn first_run_preview(name: &str) -> io::Result<Self> {
+        Self::from_project(project_dir(name)?, Layer::default())
     }
 
-    fn from_project(_root: &Path, dir: PathBuf, mut project: Layer) -> io::Result<Self> {
+    fn from_project(dir: PathBuf, mut project: Layer) -> io::Result<Self> {
         let project_profile = project.profile.take();
         let profile_name = profile_name(project_profile.clone())?;
         let profile = Profile::load(&profile_name)?;
@@ -352,22 +336,13 @@ impl Config {
                 .collect(),
         })
     }
-
-    /// Refuse a project that holds what configures its boxes (see
-    /// [`check_paths_outside`]).
-    pub fn check_host_paths(&self, root: &Path) -> io::Result<()> {
-        check_paths_outside(root, root, Some(&self.profile), false)
-    }
 }
 
 /// At a box start, before anything reads the folder's contents: its host
 /// must be its own real path, with no link a box could have planted to
 /// choose another folder. That path must be UTF-8 and clear every protected
 /// path, since the box could read pinfold's own state, the egress log included.
-/// A share folder must neither lie inside nor contain the project root:
-/// through it the box could write the host checkout and `.git/hooks`,
-/// bypassing Git crossing.
-pub(crate) fn admit_folder(root: &Path, folder: &Mount, profile: &Profile) -> io::Result<()> {
+pub(crate) fn admit_folder(name: &str, folder: &Mount, profile: &Profile) -> io::Result<()> {
     let host = folder.host.as_path();
     let refused = |detail: &str| {
         io::Error::new(
@@ -387,40 +362,9 @@ pub(crate) fn admit_folder(root: &Path, folder: &Mount, profile: &Profile) -> io
     }
     // The box layer checks the rest of the path's form, and the directory.
     crate::pi::launch::utf8(host, "folder")?;
-    if folder.kind == MountKind::Share {
-        let project = fs::canonicalize(root)?;
-        if crate::core::mounts::source_beneath(host, &project)? {
-            return Err(refused("is a share that lies inside the project"));
-        }
-        if crate::core::mounts::source_beneath(&project, host)? {
-            return Err(refused("is a share that contains the project"));
-        }
-    }
-    check_paths_outside(root, host, Some(profile), true)
-}
-
-/// The protected paths no configuration selects, checked before admission
-/// opens a lock: a project holding the lock directory would get lock files.
-/// The configured check still runs under the locks.
-pub(crate) fn check_roots_outside(root: &Path) -> io::Result<()> {
-    check_paths_outside(root, root, None, false)
-}
-
-/// Refuse `checked`, the root of the project at `root` or one of its
-/// folders, when it holds pinfold's own configuration, state or
-/// cache, the project's configuration, or what `profile` reads, before any
-/// project state is created: box content crosses into the project, so it
-/// must not reach them. Each file is named too, since resolving its
-/// directory does not follow a symlink below it.
-fn check_paths_outside(
-    root: &Path,
-    checked: &Path,
-    profile: Option<&Profile>,
-    bidirectional: bool,
-) -> io::Result<()> {
-    let project = project_dir(&fs::canonicalize(root)?)?;
+    let project = project_dir(name)?;
     let paths = crate::core::mounts::protected_paths(
-        profile,
+        Some(profile),
         [
             project.join("pinfold.toml"),
             project.join("Containerfile"),
@@ -428,7 +372,7 @@ fn check_paths_outside(
             project,
         ],
     )?;
-    crate::core::mounts::check_paths_outside(checked, paths, bidirectional)
+    crate::core::mounts::check_paths_outside(host, paths, true)
 }
 
 /// A file's bytes, `None` when it is absent. A dangling symlink or an

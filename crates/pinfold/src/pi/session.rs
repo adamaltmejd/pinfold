@@ -15,9 +15,7 @@ use discovery::{
     Locator, close_only, discover, elsewhere, launch_key, locked_discovery, maintenance,
     read_locator, try_launch,
 };
-pub(crate) use discovery::{
-    ProjectStatus, current_project_root, live_box, live_locator, named_owner, project_status,
-};
+pub(crate) use discovery::{ProjectStatus, live_box, live_locator, project_status, running_owners};
 pub(crate) use owner::owner;
 use setup::{confirm_first_run, confirm_setup, missing_image, run_setup_build};
 use stop::{remove_orphan_box, stop_target};
@@ -39,7 +37,6 @@ use crate::core::r#box::Signals;
 use crate::core::runtime::{self, ExecContext};
 use crate::core::{clean, ownership, runs};
 use crate::formatting::terminal_text;
-use crate::pi::context::Context;
 use crate::pi::session_snapshot::{OpValues, Resolved, Roots, Snapshot};
 use crate::pi::session_wire::{self as wire, Intent, Reply, Request};
 use crate::pi::{launch, rex, state};
@@ -180,20 +177,19 @@ impl Lease {
 }
 
 async fn admit(
-    root: &Path,
-    candidate: &io::Result<Context>,
+    project: &str,
     intent: Intent,
     signals: &mut Signals,
     executable: &File,
 ) -> io::Result<Option<Lease>> {
-    crate::pi::config::check_roots_outside(root)?;
-    let _maintenance = maintenance(root, signals).await?;
+    let _maintenance = maintenance(project, signals).await?;
     let mut noticed = false;
     loop {
-        let (launch, deadline, discovered) = locked_discovery(root, signals, &mut noticed).await?;
+        let (launch, deadline, discovered) =
+            locked_discovery(project, signals, &mut noticed).await?;
         if let Some(locator) = discovered {
             let request = Request::Probe {
-                root: root.into(),
+                project: project.to_string(),
                 generation: locator.generation.clone().ok_or_else(unavailable)?,
                 roots: Roots::resolve()?,
             };
@@ -204,20 +200,16 @@ async fn admit(
             }
             let Resolved {
                 snapshot, config, ..
-            } = resolve_spec(root, false, signals).await?;
-            candidate
-                .as_ref()
-                .map_err(|error| io::Error::new(error.kind(), error.to_string()))?
-                .check_worktree()?;
+            } = resolve_spec(project, false, signals).await?;
             let generation = locator.generation.clone().ok_or_else(unavailable)?;
             let request = match intent {
                 Intent::Join => Request::Join {
-                    root: root.into(),
+                    project: project.to_string(),
                     generation,
                     snapshot,
                 },
                 Intent::Keep | Intent::KeepRex => Request::Keep {
-                    root: root.into(),
+                    project: project.to_string(),
                     generation,
                     snapshot,
                     rex: matches!(intent, Intent::KeepRex),
@@ -245,11 +237,7 @@ async fn admit(
                 other => return Err(reply_error(other)),
             }
         }
-        let mut resolved = resolve_spec(root, true, signals).await?;
-        candidate
-            .as_ref()
-            .map_err(|error| io::Error::new(error.kind(), error.to_string()))?
-            .check_worktree()?;
+        let mut resolved = resolve_spec(project, true, signals).await?;
         // Read the start's `op` values last, so a join or refused start never waits on 1Password.
         if resolved.plan.reads_op() {
             resolved = control_work(signals, None, move || {
@@ -272,7 +260,7 @@ async fn admit(
         let sent = wire::write::<Request>(
             &mut stream,
             Request::Bootstrap {
-                root: root.into(),
+                project: project.to_string(),
                 intent,
                 snapshot: resolved.snapshot,
                 op_values: OpValues::new(&resolved.values),
@@ -343,12 +331,11 @@ async fn admit(
     }
 }
 
-async fn resolve_spec(root: &Path, startup: bool, signals: &mut Signals) -> io::Result<Resolved> {
-    let root = root.to_path_buf();
+async fn resolve_spec(project: &str, startup: bool, signals: &mut Signals) -> io::Result<Resolved> {
+    let project = project.to_string();
     let (resolved, warnings) = control_work(signals, None, move || {
-        let resolved = Snapshot::resolve(&root, None, startup)?;
+        let resolved = Snapshot::resolve(&project, None, startup)?;
         let warnings = if startup {
-            let project = state::project_id(&root);
             let image = resolved.plan.image.as_deref().ok_or_else(unavailable)?;
             let found = crate::core::image::resolve_image(image)?;
             let mut warnings =
@@ -367,23 +354,27 @@ async fn resolve_spec(root: &Path, startup: bool, signals: &mut Signals) -> io::
     Ok(resolved)
 }
 
-pub(crate) fn run(args: &[String]) -> io::Result<i32> {
+pub(crate) fn run(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     if args.first().is_none_or(String::is_empty) {
         return Err(io::Error::other(
-            "expected a command after --. Try `pinfold -- sh` or `pinfold -- pi`.",
+            "expected a command after --. Try `pinfold -p <name> -- sh` or `pinfold -p <name> -- pi`.",
         ));
     }
-    client(Some(args))
+    let project = state::select_project(None, project_flag)?;
+    client(&project, Some(args))
 }
 
-pub(crate) fn start(args: &[String]) -> io::Result<i32> {
-    if !args.is_empty() {
-        return Err(cli::usage("start", "start takes no arguments"));
-    }
-    client(None)
+pub(crate) fn start(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
+    let explicit = match args {
+        [] => None,
+        [name] if !name.is_empty() && !name.starts_with('-') => Some(name.as_str()),
+        _ => return Err(cli::usage("start", "start takes at most a project name")),
+    };
+    let project = state::select_project(explicit, project_flag)?;
+    client(&project, None)
 }
 
-fn client(args: Option<&[String]>) -> io::Result<i32> {
+fn client(project: &str, args: Option<&[String]>) -> io::Result<i32> {
     let executor = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -392,70 +383,39 @@ fn client(args: Option<&[String]>) -> io::Result<i32> {
         let label = if args.is_some() { "pinfold" } else { "pinfold start" };
         let result = async {
         let executable = close_only(crate::update::working()?);
-        let cwd = state::canonical(&std::env::current_dir()?)?;
-        let candidate = Context::candidate(&cwd);
-        let root = match &candidate {
-            Ok(context) => context.root.clone(),
-            Err(error) => {
-                // Recorded owners are consulted before box-written marker discovery for crossing.
-                let mut recorded = None;
-                for ancestor in cwd.ancestors() {
-                    if read_locator(ancestor)?.is_some() {
-                        recorded = Some(ancestor.to_path_buf());
-                        break;
-                    }
-                }
-                match recorded {
-                    Some(root) => root,
-                    None => return Err(io::Error::new(error.kind(), error.to_string())),
-                }
-            }
-        };
-        launch::utf8(&root, "project root")?;
         let intent = if args.is_some() { Intent::Join } else if rex::wanted() { Intent::KeepRex } else { Intent::Keep };
-        let discover = || -> io::Result<Context> {
-            let current = Context::discover(&cwd)?;
-            if current.root != root {
-                return Err(io::Error::other("git-discovery: project root changed"));
-            }
-            Ok(current)
-        };
         // Prompts read lines; a noncanonical terminal is treated as redirected.
         let interactive = io::stdin().is_terminal()
             && io::stdout().is_terminal() && io::stderr().is_terminal()
             && nix::sys::termios::tcgetattr(io::stdin()).is_ok_and(|settings| {
                 settings.local_flags.contains(nix::sys::termios::LocalFlags::ICANON)
             });
-        let mut admitted = admit(&root, &candidate, intent, &mut signals, &executable).await;
+        let mut admitted = admit(project, intent, &mut signals, &executable).await;
         let mut set_up = false;
         if interactive
             && admitted.as_ref().err().and_then(io::Error::get_ref)
                 .is_some_and(|cause| cause.is::<crate::pi::config::NoConfig>())
         {
             let command = args.and_then(|args| args.first()).map(String::as_str);
-            let Some(profile) = confirm_first_run(&root, command, &mut signals).await? else {
+            let Some(profile) = confirm_first_run(project, command, &mut signals).await? else {
                 return Ok(125);
             };
-            let current = discover()?;
-            if !crate::pi::config::create(&root, Some(&profile))?.1 {
+            if !crate::pi::config::create(project, Some(&profile))?.1 {
                 return Err(io::Error::other("project configuration appeared during setup; run the command again"));
             }
             set_up = true;
-            admitted = admit(&root, &Ok(current), intent, &mut signals, &executable).await;
+            admitted = admit(project, intent, &mut signals, &executable).await;
         }
         // `start` offers a build only right after its own setup (Configuration).
         if interactive && (args.is_some() || set_up) && let Some(missing) = missing_image(&admitted) {
-            discover()?.check_worktree()?;
             let message = format!("The project image {} is missing. Build it now?", missing.reference);
             if !confirm_setup(message, &mut signals).await? {
                 return Ok(125);
             }
-            let candidate = Ok(discover()?);
-            let checked = admit(&root, &candidate, intent, &mut signals, &executable).await;
+            let checked = admit(project, intent, &mut signals, &executable).await;
             admitted = if missing_image(&checked) == Some(missing) {
-                run_setup_build(&cwd, &mut signals).await?;
-                let candidate = Ok(discover()?);
-                admit(&root, &candidate, intent, &mut signals, &executable).await
+                run_setup_build(project, &mut signals).await?;
+                admit(project, intent, &mut signals, &executable).await
             } else {
                 checked
             };
@@ -466,16 +426,14 @@ fn client(args: Option<&[String]>) -> io::Result<i32> {
         };
         crate::update::notice();
         let argv = args.expect("join has a command").to_vec();
-        let guest = state::guest_root(&root);
+        let guest = state::guest_root(project);
         let name = lease.name.clone();
         let tty = io::stdin().is_terminal() && io::stdout().is_terminal();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let mut exec = tokio::task::spawn_blocking(move || {
-            let relative = cwd.strip_prefix(&root)
-                .map_err(|_| io::Error::other("working directory is outside the project"))?;
             runtime::exec(&name, &ExecContext {
-                project_directory: Some((&guest, relative)), tty, agent: Some(&argv[0]), cancel: Some(&worker_cancel),
+                project_directory: Some((&guest, Path::new(""))), tty, agent: Some(&argv[0]), cancel: Some(&worker_cancel),
                 stdio: None,
             }, &argv)
         });
@@ -542,12 +500,13 @@ async fn finish_client(
     Ok(completed.unwrap_or_else(|| signals.last().map_or(code, |signal| 128 + signal as i32)))
 }
 
-pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
-    let named = match args {
+pub(crate) fn stop(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
+    let explicit = match args {
         [] => None,
         [name] if !name.is_empty() && !name.starts_with('-') => Some(name.as_str()),
         _ => return Err(cli::usage("stop", "stop takes at most a project name")),
     };
+    let project = state::select_project(explicit, project_flag)?;
     let executor = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -555,19 +514,13 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
         let mut signals = Signals::with_hangup()?;
         let _executable = crate::update::working()?;
         let result = async {
-            let (root, observed) = if let Some(named) = named {
-                let owner = named_owner(named)?;
-                (owner.root.clone(), Some(owner))
-            } else {
-                (current_project_root()?, None)
-            };
-            let _maintenance = maintenance(&root, &mut signals).await?;
+            let _maintenance = maintenance(&project, &mut signals).await?;
             let stopped = async {
                 let deadline = Instant::now() + CONTROL;
-                let mut target: Option<Locator> = observed;
+                let mut target: Option<Locator> = None;
                 loop {
                     if target.is_none() {
-                        target = read_locator(&root)?;
+                        target = read_locator(&project)?;
                     }
                     if let Some(locator) = &target {
                         if let Some(record) = ownership::record(&locator.name)? {
@@ -578,7 +531,8 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
                             {
                                 return Ok(false);
                             }
-                            return stop_target(root.clone(), record, &mut signals, deadline).await;
+                            return stop_target(project.clone(), record, &mut signals, deadline)
+                                .await;
                         }
                         if locator.generation.is_some() {
                             // A completed observation remains the target across replacement.
@@ -592,7 +546,7 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
                             return remove_orphan_box(locator, lock, &mut signals, deadline).await;
                         }
                     }
-                    if let Some(_launch) = try_launch(&root)? {
+                    if let Some(_launch) = try_launch(&project)? {
                         if let Some(locator) = &target {
                             if ownership::record(&locator.name)?.is_some() {
                                 continue;
@@ -602,9 +556,9 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
                             };
                             return remove_orphan_box(locator, lock, &mut signals, deadline).await;
                         }
-                        let discovery_root = root.clone();
+                        let discovery_project = project.clone();
                         match control_work(&mut signals, Some(deadline), move || {
-                            discover(&discovery_root, true)
+                            discover(&discovery_project, true)
                         })
                         .await?
                         {
@@ -622,23 +576,23 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
             // An owner publishes its locator before its relay and removes it
             // after. Under the launch lock with no locator, no owner holds a
             // relay and none can start, so a dead owner's Rex socket can go.
-            if let Ok(Some(_launch)) = try_launch(&root)
-                && matches!(read_locator(&root), Ok(None))
+            if let Ok(Some(_launch)) = try_launch(&project)
+                && matches!(read_locator(&project), Ok(None))
             {
-                rex::remove_left(&state::project_id(&root));
+                rex::remove_left(&project);
             }
-            Ok::<_, io::Error>((root, stopped))
+            Ok::<_, io::Error>(stopped)
         }
         .await;
         if let Some(signal) = signals.last() {
             return Ok(128 + signal as i32);
         }
         // The exit status is settled; the lines' writes cannot change it.
-        let (root, stopped) = result?;
-        let lines = match (stopped, named) {
-            (true, _) => vec!["pinfold stop: stopped".to_string()],
-            (false, Some(_)) => vec!["pinfold stop: no box running".to_string()],
-            (false, None) => elsewhere(&root),
+        let stopped = result?;
+        let lines = if stopped {
+            vec!["pinfold stop: stopped".to_string()]
+        } else {
+            elsewhere(&project)
         };
         for line in lines {
             if forward_diagnostics(&line, &mut signals).await.is_err() {
@@ -652,11 +606,10 @@ pub(crate) fn stop(args: &[String]) -> io::Result<i32> {
 /// The home step's ownership: the shared maintenance lock and launch
 /// ownership, or `None` when a project box runs.
 pub(crate) async fn home_ownership(
-    root: &Path,
+    project: &str,
     signals: &mut Signals,
 ) -> io::Result<Option<(File, File)>> {
-    crate::pi::config::check_roots_outside(root)?;
-    let maintenance = maintenance(root, signals).await?;
-    let (launch, _, discovered) = locked_discovery(root, signals, &mut false).await?;
+    let maintenance = maintenance(project, signals).await?;
+    let (launch, _, discovered) = locked_discovery(project, signals, &mut false).await?;
     Ok(discovered.is_none().then_some((maintenance, launch)))
 }

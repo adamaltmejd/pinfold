@@ -17,8 +17,13 @@ use crate::pi::session;
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let verb_index = match args.first().and_then(|arg| arg.to_str()) {
+        Some("-p" | "--project") => 2,
+        Some(arg) if arg.starts_with("--project=") => 1,
+        _ => 0,
+    };
     let project_command = args
-        .first()
+        .get(verb_index)
         .and_then(|arg| arg.to_str())
         .is_some_and(cli::project_verb);
     let rest: Vec<String> = match args.into_iter().map(|arg| arg.into_string()).collect() {
@@ -28,12 +33,25 @@ fn main() -> ExitCode {
             return ExitCode::from(if project_command { 125 } else { 1 });
         }
     };
+    let (project_flag, rest) = match rest.first().map(String::as_str) {
+        Some("-p" | "--project") => match rest.get(1) {
+            Some(name) => (Some(name.as_str()), &rest[2..]),
+            None => {
+                eprintln!("pinfold: -p/--project needs a project name");
+                return ExitCode::from(1);
+            }
+        },
+        Some(arg) if arg.starts_with("--project=") => {
+            (Some(&arg["--project=".len()..]), &rest[1..])
+        }
+        _ => (None, rest.as_slice()),
+    };
     if rest.is_empty() {
-        cli::print_intro();
+        cli::print_intro(project_flag);
         return ExitCode::SUCCESS;
     }
     let (verb, args) = (rest[0].as_str(), &rest[1..]);
-    let run: fn(&[String]) -> io::Result<i32> = match verb {
+    let run: fn(Option<&str>, &[String]) -> io::Result<i32> = match verb {
         "--version" | "-V" => {
             println!("pinfold {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
@@ -42,22 +60,23 @@ fn main() -> ExitCode {
             cli::print_help();
             return ExitCode::SUCCESS;
         }
-        "box" => cli::run,
+        "box" => |_, args| cli::run(args),
         "build" => cli::build,
-        "image" => cli::image,
+        "image" => |_, args| cli::image(args),
         "clean" => cli::clean,
-        "disk" => cli::disk,
+        "disk" => |_, args| cli::disk(args),
         "doctor" => cli::doctor,
         "config" => cli::config,
         "cp" => cli::project_cp,
         "events" => cli::project_events,
+        "list" => |_, args| cli::list(args),
         "stat" => cli::project_stat,
-        "profile" => cli::profile,
+        "profile" => |_, args| cli::profile(args),
         "--" => session::run,
         "start" => session::start,
         "stop" => session::stop,
-        "__project-owner" => session::owner,
-        "update" => update::run,
+        "__project-owner" => |_, args| session::owner(args),
+        "update" => |_, args| update::run(args),
         _ => {
             eprintln!("pinfold: unknown command {verb:?}. Run `pinfold --help` for commands.");
             return ExitCode::from(1);
@@ -65,6 +84,23 @@ fn main() -> ExitCode {
     };
     if cli::help(verb, args) {
         return ExitCode::SUCCESS;
+    }
+    if project_flag.is_some()
+        && !matches!(
+            verb,
+            "--" | "start"
+                | "stop"
+                | "build"
+                | "config"
+                | "cp"
+                | "events"
+                | "stat"
+                | "clean"
+                | "doctor"
+        )
+    {
+        eprintln!("pinfold: -p/--project does not apply to `pinfold {verb}`");
+        return ExitCode::from(1);
     }
     if matches!(
         verb,
@@ -85,7 +121,7 @@ fn main() -> ExitCode {
     // Project admission and box up install their signal handlers first.
     match (verb, args.first().map(String::as_str)) {
         _ if project => {}
-        ("update" | "doctor" | "config" | "cp" | "events" | "stat", _)
+        ("update" | "doctor" | "config" | "cp" | "events" | "list" | "stat", _)
         // A profile listing only reads.
         | ("profile", None | Some("list"))
         // `box prune` reports each box it removes; the pass would remove them silently.
@@ -94,7 +130,7 @@ fn main() -> ExitCode {
         | ("clean", _) => {}
         _ => crate::core::clean::maintain(),
     }
-    let result = run(args);
+    let result = run(project_flag, args);
     let restored = crate::core::runtime::terminal::restore();
     let result = match restored {
         Ok(_) => result,

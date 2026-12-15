@@ -4,7 +4,6 @@
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -30,8 +29,13 @@ struct Step {
 /// Run the step for the project at `root` on `image`, the agent image's
 /// unique ref, after its build. `forced` is `--home`. Returns build's
 /// exit code.
-pub(crate) fn run(root: &Path, config: &Config, image: &str, forced: bool) -> io::Result<i32> {
-    let project = config::project_dir(root)?.join("home.sh");
+pub(crate) fn run(
+    project_name: &str,
+    config: &Config,
+    image: &str,
+    forced: bool,
+) -> io::Result<i32> {
+    let project = config::project_dir(project_name)?.join("home.sh");
     let slots = [
         (
             config.profile.dir()?.map(|dir| dir.join("home.sh")),
@@ -81,8 +85,7 @@ pub(crate) fn run(root: &Path, config: &Config, image: &str, forced: bool) -> io
             })
         })
         .collect();
-    let id = state::project_id(root);
-    if scripts.is_empty() || (!forced && state::home_recorded(&id, &hash)?) {
+    if scripts.is_empty() || (!forced && state::home_recorded(project_name, &hash)?) {
         return Ok(0);
     }
     // The profile's home/ files go in first, for the scripts to read. A
@@ -116,7 +119,7 @@ pub(crate) fn run(root: &Path, config: &Config, image: &str, forced: bool) -> io
         let result = async {
             // Held through the record's publication: `clean --idle` cannot remove
             // the state before the box claims its disk, and no start joins.
-            let Some(_ownership) = session::home_ownership(root, &mut signals).await? else {
+            let Some(_ownership) = session::home_ownership(project_name, &mut signals).await? else {
                 let line = "home-skipped: the project box is running; run `pinfold stop`, then `pinfold build` again";
                 if forced {
                     return Err(io::Error::other(line));
@@ -124,7 +127,7 @@ pub(crate) fn run(root: &Path, config: &Config, image: &str, forced: bool) -> io
                 eprintln!("pinfold build: {line}");
                 return Ok(0);
             };
-            let id = &id;
+            let id = project_name;
             // A build that waited on another's step does not rerun its scripts.
             if !forced && state::home_recorded(id, &hash)? {
                 return Ok(0);
@@ -133,7 +136,7 @@ pub(crate) fn run(root: &Path, config: &Config, image: &str, forced: bool) -> io
             let steps = steps
                 .as_deref()
                 .map_err(|name| failed(format!("{name}: path-not-utf8")))?;
-            state::record_run(root)?;
+            state::record_run(project_name)?;
             state::remove_home_record(id)?;
             let plan = launch::home_plan(config, id, image)?;
             eprintln!("pinfold: running home.sh in a box");

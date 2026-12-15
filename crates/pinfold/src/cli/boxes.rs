@@ -220,7 +220,7 @@ fn box_cp(args: &[String]) -> io::Result<i32> {
     )
 }
 
-pub fn project_cp(args: &[String]) -> io::Result<i32> {
+pub fn project_cp(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     let (force, src, dst) = parse_cp_args(args, "cp")?;
     let (src_remote, dst_remote) = (parse_project_remote(&src), parse_project_remote(&dst));
     let (target, guest, from_box, host_arg) = match (src_remote, dst_remote) {
@@ -233,42 +233,17 @@ pub fn project_cp(args: &[String]) -> io::Result<i32> {
             ));
         }
     };
-    let (box_name, generation, base) = match target {
-        None => {
-            let cwd = crate::pi::state::canonical(&std::env::current_dir()?)?;
-            let root = crate::pi::session::current_project_root()?;
-            let locator = crate::pi::session::live_locator(&root)?
-                .filter(|locator| locator.generation.is_some())
-                .ok_or_else(|| io::Error::other("no box running"))?;
-            let guest_root = crate::pi::state::guest_root(&locator.root);
-            let guest_cwd = match cwd.strip_prefix(&locator.root) {
-                Ok(rel) if !rel.as_os_str().is_empty() => guest_root.join(rel),
-                _ => guest_root,
-            };
-            (
-                locator.name,
-                locator.generation,
-                utf8(&guest_cwd, "guest project directory")?.to_string(),
-            )
-        }
-        Some(name) => {
-            let locator = crate::pi::session::named_owner(name)?;
-            if locator.generation.is_none() {
-                return Err(io::Error::other("box has not completed startup"));
-            }
-            let guest_root = crate::pi::state::guest_root(&locator.root);
-            (
-                locator.name,
-                locator.generation,
-                utf8(&guest_root, "guest project directory")?.to_string(),
-            )
-        }
-    };
-    let _lock = match generation.as_deref() {
-        Some(generation) => crate::core::ownership::exec_lock(&box_name, generation)?
-            .ok_or_else(|| io::Error::other("box has not completed startup"))?,
-        None => return Err(io::Error::other("box has not completed startup")),
-    };
+    let project = crate::pi::state::select_project(target, project_flag)?;
+    let locator = crate::pi::session::live_locator(&project)?
+        .ok_or_else(|| io::Error::other(format!("no box running for project {project:?}")))?;
+    let generation = locator
+        .generation
+        .as_deref()
+        .ok_or_else(|| io::Error::other("box has not completed startup"))?;
+    let _lock = crate::core::ownership::exec_lock(&locator.name, generation)?
+        .ok_or_else(|| io::Error::other("box has not completed startup"))?;
+    let guest_root = crate::pi::state::guest_root(&project);
+    let base = utf8(&guest_root, "guest project directory")?;
     let host = (host_arg != "-").then(|| std::path::Path::new(host_arg));
     let direction = if from_box {
         crate::core::cp::Direction::FromBox { guest, host }
@@ -277,8 +252,8 @@ pub fn project_cp(args: &[String]) -> io::Result<i32> {
     };
     crate::core::cp::run(
         &crate::core::cp::CopyOptions {
-            box_name: &box_name,
-            base: &base,
+            box_name: &locator.name,
+            base,
             force,
         },
         direction,
@@ -502,21 +477,27 @@ fn events(args: &[String]) -> io::Result<i32> {
     )
 }
 
-/// `pinfold stat [--json]`: memory, PIDs and OOM kills for this project's running box.
-pub fn project_stat(args: &[String]) -> io::Result<i32> {
-    let json = match args {
-        [] => false,
-        [flag] if flag == "--json" => true,
-        _ => return Err(usage("stat", "unexpected arguments")),
-    };
-    let root = crate::pi::session::current_project_root()?;
-    let (name, Some(_)) = crate::pi::session::live_box(&root)?
-        .ok_or_else(|| io::Error::other("no box running for this project"))?
+/// `pinfold stat [NAME] [--json]`: memory, PIDs and OOM kills for a project's running box.
+pub fn project_stat(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
+    let mut json = false;
+    let mut explicit = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" if !json => json = true,
+            arg if !arg.starts_with('-') && explicit.is_none() => explicit = Some(arg),
+            _ => return Err(usage("stat", "unexpected arguments")),
+        }
+    }
+    let project = crate::pi::state::select_project(explicit, project_flag)?;
+    let (name, Some(_)) = crate::pi::session::live_box(&project)?
+        .ok_or_else(|| io::Error::other(format!("no box running for project {project:?}")))?
     else {
         return Err(io::Error::other("project box is starting"));
     };
     if runtime::inspect(&name)?.is_none() {
-        return Err(io::Error::other("no box running for this project"));
+        return Err(io::Error::other(format!(
+            "no box running for project {project:?}"
+        )));
     }
     let stats = runtime::stat(&name)?;
     if json {
@@ -544,18 +525,22 @@ pub fn project_stat(args: &[String]) -> io::Result<i32> {
     Ok(0)
 }
 
-/// `pinfold events [--limit N] [--after CURSOR] [--follow] [--json]`:
-/// egress events for this project's running or latest box run.
-pub fn project_events(args: &[String]) -> io::Result<i32> {
-    let options = parse_events_options("events", args, true)?;
-    let root = crate::pi::session::current_project_root()?;
-    let run_id = match crate::pi::session::live_box(&root)? {
+/// `pinfold events [NAME] [--limit N] [--after CURSOR] [--follow] [--json]`:
+/// egress events for a project's running or latest box run.
+pub fn project_events(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
+    let (explicit, option_args) = match args.first().map(String::as_str) {
+        Some(name) if !name.starts_with('-') => (Some(name), &args[1..]),
+        _ => (None, args),
+    };
+    let options = parse_events_options("events", option_args, true)?;
+    let project = crate::pi::state::select_project(explicit, project_flag)?;
+    let run_id = match crate::pi::session::live_box(&project)? {
         Some((_, Some(generation))) => generation,
-        _ => runs::latest_for_project(&crate::pi::state::project_id(&root))?
-            .ok_or_else(|| io::Error::other("no runs found for this project"))?,
+        _ => runs::latest_for_project(&project)?
+            .ok_or_else(|| io::Error::other(format!("no runs found for project {project:?}")))?,
     };
     let after = options.cursor("events", &run_id)?;
-    let no_runs = || io::Error::other("no runs found for this project");
+    let no_runs = || io::Error::other(format!("no runs found for project {project:?}"));
     if options.follow {
         let outcome = if options.json {
             runs::follow_events(&run_id, after)?
