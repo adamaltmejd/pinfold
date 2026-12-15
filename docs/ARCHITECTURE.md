@@ -1987,7 +1987,7 @@ pinfold build [NAME|--profile NAME] [--no-cache] [--home]   build a project's im
 pinfold profile [list]           list profiles: editable directory or built in
 pinfold profile new NAME [--from PROFILE]   copy a profile to edit as files
 pinfold disk list|rm|resize|export … [--json]   list, remove, resize or export managed disks (Disks)
-pinfold clean [--dry-run] [--idle AGE NAME|--all-projects]   reclaim unused disk space; --idle AGE also removes an explicitly named project's state and disks if not run for AGE (a whole number and `s`, `m`, `h` or `d`), --all-projects every such project's
+pinfold clean [--dry-run] [--idle AGE (NAME|--all-projects)]   reclaim unused disk space; --idle AGE also removes an explicitly named project's state and disks if not run for AGE (a whole number and `s`, `m`, `h` or `d`), --all-projects every such project's
 pinfold doctor [NAME] [--artifacts] [--json]   diagnose this host and optional project, or list artifact pins
 pinfold update [--check]         check for a release, or download and install it
 pinfold config [NAME] [--json]   selected project settings and image

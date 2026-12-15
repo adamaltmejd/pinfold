@@ -19,8 +19,12 @@ fn cleanup_removes_only_pinfolds_garbage() {
     // keeps the project.
     // The idle project's state and disks going is the positive control.
     // Sabotage (run): in cli/clean.rs, make `CleanPlan::idle` ignore the
-    // `Scope::Project` filter. `clean --idle 0s` for the live project
+    // `Scope::Project` filter. `clean --idle 0s` naming the live project
     // then removes the idle project's state and disks.
+    // Sabotage (not run): in cli/clean.rs, resolve the `--idle` project with
+    // `select_project` (which falls back to `PINFOLD_PROJECT`). `clean --idle 0s`
+    // with only `PINFOLD_PROJECT` set then exits 0 and removes the idle
+    // project's state and disks.
     // Sabotage (run): in main.rs, drop the `clean` exemption
     // from the automatic pass. A dry run from a state root whose daily
     // pass is due then removes the unpinned artifact version; `clean`

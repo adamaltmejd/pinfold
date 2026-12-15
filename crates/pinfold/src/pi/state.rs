@@ -44,9 +44,10 @@ pub fn validate_name(name: &str) -> io::Result<()> {
     }
 }
 
-/// Resolve a project name from an explicit CLI argument, `-p`/`--project`, or
-/// the host `PINFOLD_PROJECT` environment variable.
-pub fn select_project(explicit: Option<&str>, flag: Option<&str>) -> io::Result<String> {
+/// Resolve an explicitly supplied project name from a positional argument or
+/// `-p`/`--project`, refusing conflicting values and validating the name.
+/// Returns `Ok(None)` when neither was given (does not read `PINFOLD_PROJECT`).
+pub fn explicit_project(explicit: Option<&str>, flag: Option<&str>) -> io::Result<Option<String>> {
     if let (Some(pos), Some(fl)) = (explicit, flag)
         && pos != fl
     {
@@ -59,12 +60,23 @@ pub fn select_project(explicit: Option<&str>, flag: Option<&str>) -> io::Result<
             ),
         ));
     }
-    let chosen = explicit.or(flag).map(str::to_owned).or_else(|| {
-        std::env::var("PINFOLD_PROJECT")
-            .ok()
-            .filter(|v| !v.is_empty())
-    });
-    let Some(name) = chosen else {
+    let Some(name) = explicit.or(flag) else {
+        return Ok(None);
+    };
+    validate_name(name)?;
+    Ok(Some(name.to_owned()))
+}
+
+/// Resolve a project name from an explicit CLI argument, `-p`/`--project`, or
+/// the host `PINFOLD_PROJECT` environment variable.
+pub fn select_project(explicit: Option<&str>, flag: Option<&str>) -> io::Result<String> {
+    if let Some(name) = explicit_project(explicit, flag)? {
+        return Ok(name);
+    }
+    let Some(name) = std::env::var("PINFOLD_PROJECT")
+        .ok()
+        .filter(|v| !v.is_empty())
+    else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "no project specified; pass a project name (e.g. `pinfold -p NAME -- CMD` or `pinfold start NAME`) or set PINFOLD_PROJECT",
