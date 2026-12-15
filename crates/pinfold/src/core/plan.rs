@@ -44,6 +44,18 @@ pub struct Plan {
     /// read from a spec.
     #[serde(skip)]
     pub trust: Option<String>,
+    /// Guest-facing project metadata for `/etc/pinfold/status.json`: set by
+    /// the pi layer, never read from a box spec.
+    #[serde(skip)]
+    pub project_status: Option<ProjectStatus>,
+}
+
+/// Guest-facing project metadata written into `/etc/pinfold/status.json`.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectStatus {
+    pub name: String,
+    pub path: String,
+    pub mount: String,
 }
 
 /// The box's egress allowlist and routes.

@@ -3,6 +3,7 @@
 //! export writes only a new destination.
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::thread;
@@ -244,7 +245,12 @@ fn disk_export_writes_only_a_new_destination() {
     // Sabotage (run): in `receive`, after `symlinkat`, `fchmodat` the new
     // link to 0644 without AT_SYMLINK_NOFOLLOW. The 0600 host target then
     // becomes 0644.
-    // The export into a new destination is the positive control.
+    // Sabotage: in core/cp.rs, skip the `!options.force` check or follow
+    // symlinks on box->host copy; in init/bootstrap.rs, omit writing
+    // `/etc/pinfold/status.json`.
+    // The export into a new destination, live `pinfold cp` (both directions,
+    // `--force`, `-`, and `NAME:path`), and stopped-project refusal are the
+    // positive controls.
     base_image();
     let env = TestEnv::new("export");
     let disk = format!("e2e-{}-export", std::process::id());
@@ -336,4 +342,122 @@ fn disk_export_writes_only_a_new_destination() {
             before.permissions().mode() & 0o7777
         )
     );
+
+    // Live `pinfold cp` and `/etc/pinfold/status.json` in a disk project.
+    let project = e2e::Project::new(&env, "cpproj");
+    fs::write(
+        project.config_dir().join("pinfold.toml"),
+        "profile = \"base\"\nmounts = [{ host = \".\", kind = \"disk\" }]\n",
+    )
+    .unwrap();
+
+    // Control: `pinfold cp` against a stopped project refuses without starting.
+    let stopped_cp = project.pinfold(&["cp", ":missing", "-"]);
+    assert_eq!(stopped_cp.code, 1, "{stopped_cp:?}");
+
+    project.pinfold(&["start"]).ok("start cpproj");
+
+    // Verify read-only `/etc/pinfold/status.json`.
+    let status_out = project
+        .pinfold(&["--", "cat", "/etc/pinfold/status.json"])
+        .ok("read status.json");
+    let status: serde_json::Value =
+        serde_json::from_str(&status_out).expect("status.json is valid JSON");
+    assert_eq!(status["project"]["name"], "cpproj");
+    assert_eq!(status["project"]["mount"], "disk");
+    assert_eq!(status["project"]["path"], "/work/cpproj");
+    let ro = project.pinfold(&["--", "sh", "-c", "echo x > /etc/pinfold/status.json"]);
+    assert_ne!(ro.code, 0, "status.json must be read-only");
+
+    // Host -> box: directory copy and stdin streaming.
+    let in_dir = root.join("in-dir");
+    fs::create_dir(&in_dir).unwrap();
+    fs::write(in_dir.join("note.txt"), "hello\n").unwrap();
+    fs::write(in_dir.join("run.sh"), "#!/bin/sh\n").unwrap();
+    fs::set_permissions(in_dir.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    project
+        .pinfold(&["cp", in_dir.to_str().unwrap(), ":in-dir"])
+        .ok("cp dir to box");
+    let check_in = project
+        .pinfold(&["--", "cat", "in-dir/note.txt"])
+        .ok("read copied file");
+    assert_eq!(check_in, "hello");
+
+    let mut stdin_cmd = project.command(&["cp", "-", ":streamed.txt"]);
+    stdin_cmd
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = stdin_cmd.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"from-stdin\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+
+    // Box -> host: directory with executable + symlink to 0600 host target.
+    project
+        .pinfold(&[
+            "--",
+            "sh",
+            "-c",
+            "mkdir -p out-dir && ln -s \"$1\" out-dir/link && printf '#!/bin/sh\\n' > out-dir/tool && chmod 755 out-dir/tool",
+            "sh",
+            target.to_str().unwrap(),
+        ])
+        .ok("prepare out-dir");
+    let cp_out = root.join("cp-out");
+    project
+        .pinfold(&["cp", ":out-dir", cp_out.to_str().unwrap()])
+        .ok("cp dir from box");
+    assert!(
+        fs::symlink_metadata(cp_out.join("link"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_link(cp_out.join("link")).unwrap(), target);
+    assert_eq!(mode(&cp_out.join("tool")), 0o755);
+    assert_eq!(mode(&target), 0o600);
+
+    // Overwrite refused without --force, allowed with --force.
+    let dup = root.join("dup.txt");
+    fs::write(&dup, "old\n").unwrap();
+    let refused = project.pinfold(&["cp", ":streamed.txt", dup.to_str().unwrap()]);
+    assert_eq!(refused.code, 1, "{refused:?}");
+    assert!(
+        refused
+            .stderr
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .any(|word| word == "destination-exists"),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(fs::read(&dup).unwrap(), b"old\n");
+    project
+        .pinfold(&["cp", "--force", ":streamed.txt", dup.to_str().unwrap()])
+        .ok("cp --force");
+    assert_eq!(fs::read(&dup).unwrap(), b"from-stdin\n");
+
+    // Box -> stdout (`-`).
+    let stdout_cp = project
+        .pinfold(&["cp", ":streamed.txt", "-"])
+        .ok("cp to stdout");
+    assert_eq!(stdout_cp, "from-stdin");
+
+    // Copy by `NAME:path` from outside the project directory.
+    let outside = root.join("outside.txt");
+    let named = run(
+        env.command().current_dir(&root).args([
+            "cp",
+            "cpproj:streamed.txt",
+            outside.to_str().unwrap(),
+        ]),
+        COMMAND,
+    );
+    assert_eq!(named.code, 0, "{named:?}");
+    assert_eq!(fs::read(&outside).unwrap(), b"from-stdin\n");
 }

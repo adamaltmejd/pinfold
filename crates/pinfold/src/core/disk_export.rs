@@ -22,10 +22,10 @@ use super::runtime;
 use crate::init::{ABORT, STREAM_DIR, STREAM_END, STREAM_EXECUTABLE, STREAM_FILE, STREAM_SYMLINK};
 
 /// Limits of a disk export stream. The box's side is untrusted.
-const ENTRIES: u64 = 65_536;
-const PATH_BYTES: usize = 4096;
-const METADATA_BYTES: u64 = 16 << 20;
-const CONTENT_BYTES: u64 = 64 << 30;
+pub(crate) const ENTRIES: u64 = 65_536;
+pub(crate) const PATH_BYTES: usize = 4096;
+pub(crate) const METADATA_BYTES: u64 = 16 << 20;
+pub(crate) const CONTENT_BYTES: u64 = 64 << 30;
 
 /// The caller chooses files to cross; this operation never reads Pi policy.
 pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i32> {
@@ -209,11 +209,11 @@ impl Drop for Staging {
     }
 }
 
-fn cstring(bytes: &[u8]) -> io::Result<CString> {
+pub(crate) fn cstring(bytes: &[u8]) -> io::Result<CString> {
     CString::new(bytes).map_err(|_| io::Error::other("spec: export path contains NUL"))
 }
 
-fn open_dir(parent: &File, name: &CString) -> io::Result<File> {
+pub(crate) fn open_dir(parent: &File, name: &CString) -> io::Result<File> {
     let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
     Ok(openat(parent, name.as_c_str(), flags, Mode::empty())?.into())
 }
@@ -246,7 +246,10 @@ fn entry_parent(
 }
 
 /// A length-prefixed path or target, counted against the metadata budget.
-async fn bytes(input: &mut (impl AsyncRead + Unpin), metadata: &mut u64) -> io::Result<Vec<u8>> {
+pub(crate) async fn bytes(
+    input: &mut (impl AsyncRead + Unpin),
+    metadata: &mut u64,
+) -> io::Result<Vec<u8>> {
     let length = input.read_u32().await? as usize;
     if length == 0 || length > PATH_BYTES {
         return Err(io::Error::other("limit: export path length"));
@@ -260,7 +263,7 @@ async fn bytes(input: &mut (impl AsyncRead + Unpin), metadata: &mut u64) -> io::
     Ok(bytes)
 }
 
-async fn receive(
+pub(crate) async fn receive(
     root: &File,
     input: &mut (impl AsyncRead + Unpin),
     active_file: &mut Option<tokio::fs::File>,

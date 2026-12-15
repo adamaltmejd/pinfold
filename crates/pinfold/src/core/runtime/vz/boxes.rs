@@ -264,6 +264,7 @@ impl Box {
             prepared.image_env,
             proxy.is_some(),
             &drives,
+            &prepared.generated,
             fills,
             seeding,
             directories,

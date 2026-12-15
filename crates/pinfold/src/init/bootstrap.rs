@@ -132,6 +132,23 @@ pub(super) fn prepare(
         write_bundle(root, &request.trust)
             .map_err(|error| io::Error::other(format!("write {}: {error}", super::BUNDLE)))?;
     }
+    if !request.status.is_empty() {
+        let dir = etc.join("pinfold");
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => {
+                fs::remove_file(&dir)?;
+                fs::create_dir(&dir)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => fs::create_dir(&dir)?,
+            Err(error) => return Err(error),
+        }
+        let status_path = dir.join("status.json");
+        match fs::remove_file(&status_path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => fs::write(&status_path, &request.status)?,
+        }
+    }
 
     let noexec = nodev | MsFlags::MS_NOEXEC;
     mount_at(root, "/proc", "proc", "proc", noexec, None)?;

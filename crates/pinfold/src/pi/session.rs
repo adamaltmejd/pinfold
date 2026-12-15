@@ -13,9 +13,11 @@ use control::{
 };
 use discovery::{
     Locator, close_only, discover, elsewhere, launch_key, launch_lock, locked_discovery,
-    maintenance, named_owner, read_locator, retired_or_removing, try_launch,
+    maintenance, read_locator, retired_or_removing, try_launch,
 };
-pub(crate) use discovery::{ProjectStatus, current_project_root, live_box, project_status};
+pub(crate) use discovery::{
+    ProjectStatus, current_project_root, live_box, live_locator, named_owner, project_status,
+};
 pub(crate) use owner::owner;
 use setup::{confirm_first_run, confirm_setup, missing_image, run_setup_build};
 use stop::{remove_orphan_box, stop_target};

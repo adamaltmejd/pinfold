@@ -85,6 +85,7 @@ pub(crate) struct BootRequest {
     pub(crate) fills: Vec<(PathBuf, bool)>,
     pub(crate) directories: Vec<(PathBuf, PathBuf)>,
     pub(crate) trust: Vec<u8>,
+    pub(crate) status: Vec<u8>,
 }
 
 /// Host-side fields for encoding a `BOOT` frame payload. The default is a
@@ -101,6 +102,7 @@ pub(crate) struct BootFrame<'a> {
     pub(crate) fills: &'a [(PathBuf, bool)],
     pub(crate) directories: &'a [(&'a Path, &'a Path)],
     pub(crate) trust: &'a [u8],
+    pub(crate) status: &'a [u8],
 }
 
 #[cfg(target_os = "macos")]
@@ -131,6 +133,7 @@ impl BootFrame<'_> {
             put(&mut payload, relative.as_os_str().as_bytes());
         }
         put(&mut payload, self.trust);
+        put(&mut payload, self.status);
         payload
     }
 }
@@ -177,6 +180,7 @@ impl BootRequest {
             directories.push((disk, relative));
         }
         let trust = fields.bytes()?.to_vec();
+        let status = fields.bytes()?.to_vec();
         fields.end()?;
         attachments.sort_by_key(|attachment| attachment.guest.components().count());
         Ok(Self {
@@ -189,6 +193,7 @@ impl BootRequest {
             fills,
             directories,
             trust,
+            status,
         })
     }
 }
