@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -23,9 +23,8 @@ use nix::unistd::{Pid, UnlinkatFlags, unlinkat};
 /// A generation directory's sockets: control (`c.sock`) and exec vsock (`v.sock`).
 const CONTROL: &str = "c.sock";
 const VSOCK: &str = "v.sock";
-/// A generation directory's entries, and legacy `v/` accepted during recovery.
+/// A generation directory's entries.
 const ENTRIES: &[&[u8]] = &[b"generation", b"c.sock", b"v.sock"];
-const RECOVERABLE_ENTRIES: &[&[u8]] = &[b"generation", b"c.sock", b"v.sock", b"v"];
 
 #[derive(Clone)]
 pub struct Sockets {
@@ -399,35 +398,16 @@ fn recoverable(
         Some(marker) if full_name && marker.len() < 64 => {}
         _ => return Err(failure("socket generation is unverifiable")),
     }
-    check_entries(&directory, RECOVERABLE_ENTRIES)?;
+    check_entries(&directory, ENTRIES)?;
     check_socket(&directory, OsStr::new(CONTROL), true, false)?;
     check_socket(&directory, OsStr::new(VSOCK), true, false)?;
-    if let Some(vsock) = recovery_vsock(&directory)? {
-        check_entries(&vsock, &[VSOCK.as_bytes()])?;
-        check_socket(&vsock, OsStr::new(VSOCK), true, false)?;
-    }
     Ok(Some(directory))
-}
-
-fn recovery_vsock(directory: &File) -> io::Result<Option<File>> {
-    match directory_at(directory, OsStr::new("v")) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(failure(error)),
-        Ok(vsock) => {
-            check(&vsock, true)?;
-            Ok(Some(vsock))
-        }
-    }
 }
 
 fn remove_directory(host: &File, leaf: &OsStr, generation: &str) -> io::Result<()> {
     let Some(directory) = recoverable(host, leaf, generation, true)? else {
         return Ok(());
     };
-    if let Some(vsock) = recovery_vsock(&directory)? {
-        unlink_at(&vsock, OsStr::new(VSOCK), UnlinkatFlags::NoRemoveDir)?;
-        unlink_at(&directory, OsStr::new("v"), UnlinkatFlags::RemoveDir)?;
-    }
     unlink_at(&directory, OsStr::new(VSOCK), UnlinkatFlags::NoRemoveDir)?;
     unlink_at(&directory, OsStr::new(CONTROL), UnlinkatFlags::NoRemoveDir)?;
     unlink_at(
@@ -482,8 +462,7 @@ pub(crate) fn bind_at(
     let socket = socket_at_until(directory, leaf, false, None)?;
     check_socket(directory, leaf, false, true)?;
     Errno::result(unsafe { libc::listen(socket.as_raw_fd(), 128) })?;
-    use std::os::fd::IntoRawFd;
-    Ok(unsafe { std::os::unix::net::UnixListener::from_raw_fd(socket.into_raw_fd()) })
+    Ok(OwnedFd::from(socket).into())
 }
 
 /// Connect to one checked host-only shutdown socket without a blocking backlog wait.
@@ -506,10 +485,9 @@ fn connect_at(
     deadline: Instant,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<std::os::unix::net::UnixStream> {
-    use std::os::fd::IntoRawFd;
     crate::core::pipe::remaining(deadline, cancel, "connect socket")?;
     let socket = socket_at_until(directory, leaf, true, Some(deadline))?;
-    Ok(unsafe { std::os::unix::net::UnixStream::from_raw_fd(socket.into_raw_fd()) })
+    Ok(OwnedFd::from(socket).into())
 }
 
 fn socket_at_until(
