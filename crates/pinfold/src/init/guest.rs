@@ -299,11 +299,11 @@ fn unmount(request: &BootRequest, trims: Vec<OwnedFd>) -> io::Result<()> {
 fn trim(disk: &OwnedFd, deadline: Instant) {
     // linux/fs.h: _IOWR('X', 121, struct fstrim_range).
     const FITRIM: libc::c_ulong = 0xc018_5879;
-    // One ext4 block group. With MINLEN a range sends at most 128 discards,
-    // so the last one started ends long before the host's deadline
+    // With MINLEN a range sends at most 128 discards, so the last one
+    // started ends long before the host's deadline
     // (docs/archive/2026-11-26-linux-disk-discard.md).
     const RANGE: u64 = 128 << 20;
-    // ext4 forgets what it trimmed at unmount, so each stop discards every
+    // XFS keeps no record of what it trimmed, so each stop discards every
     // free extent again; extents under 1 MiB are skipped.
     const MINLEN: u64 = 1 << 20;
     let mut start = 0;

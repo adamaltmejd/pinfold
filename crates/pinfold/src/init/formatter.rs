@@ -10,16 +10,17 @@ use nix::mount::MsFlags;
 
 use super::bootstrap::{accept_host, image_job_capabilities, mount, prepare, start};
 use super::exec_wire::{FAILED, read_frame, write_frame};
-use super::wire::{FormatRequest, decode_resize};
+use super::wire::{Filesystem, FormatRequest, decode_resize};
 use super::{CLEAN, FORMAT, READY, RESIZE};
 
 /// The most of the formatter's tool stderr its FAILED frame carries.
 const FORMAT_STDERR_BYTES: usize = 64 * 1024;
 
 /// Run as PID 1 of the macOS formatter: mount the builder root as a box
-/// root, run its ext4 tool on the device the request names (`FORMAT` or
-/// `RESIZE`), sync, answer, then wait for the host to stop the VM. PID 1
-/// never exits after BOOT: its exit would restart the guest.
+/// root, make an ext4 or XFS filesystem on the device the request names
+/// (`FORMAT`) or grow an XFS Disk's (`RESIZE`), sync, answer, then wait for
+/// the host to stop the VM. PID 1 never exits after BOOT: its exit would
+/// restart the guest.
 pub(super) fn format() -> ! {
     let mut host = start("format");
     let answer = prepare(&mut host, false).and_then(|(_, control, trims)| {
@@ -29,8 +30,12 @@ pub(super) fn format() -> ! {
         match kind {
             FORMAT => {
                 let request = FormatRequest::decode(&payload)?;
+                let (mkfs, filesystem) = match request.filesystem {
+                    Filesystem::Ext4 => ("/usr/sbin/mkfs.ext4", "ext4"),
+                    Filesystem::Xfs { .. } => ("/usr/sbin/mkfs.xfs", "xfs"),
+                };
                 run_tool(
-                    "/usr/sbin/mkfs.ext4",
+                    mkfs,
                     request
                         .options
                         .iter()
@@ -42,11 +47,17 @@ pub(super) fn format() -> ! {
                 mount(
                     &request.device,
                     target,
-                    "ext4",
+                    filesystem,
                     MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
                     None,
                 )?;
-                fs::remove_dir(target.join("lost+found"))?;
+                match request.filesystem {
+                    Filesystem::Ext4 => fs::remove_dir(target.join("lost+found"))?,
+                    // mkfs.xfs has no root owner option.
+                    Filesystem::Xfs { uid, gid } => {
+                        nix::unistd::chown(target, Some(uid.into()), Some(gid.into()))?
+                    }
+                }
                 if request.input {
                     write_frame(&mut host, READY, &[])?;
                     let mut input = loop {
@@ -64,10 +75,23 @@ pub(super) fn format() -> ! {
             }
             RESIZE => {
                 let device = decode_resize(&payload)?;
-                run_tool("/usr/sbin/e2fsck", ["-f", "-p", &device], |code| {
-                    matches!(code, Some(0 | 1))
-                })?;
-                run_tool("/usr/sbin/resize2fs", [&device], |code| code == Some(0))
+                let target = Path::new("/mnt");
+                // XFS grows only mounted. The mount replays the log, which
+                // a clean Disk's unmount left empty.
+                mount(
+                    &device,
+                    target,
+                    "xfs",
+                    MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
+                    None,
+                )?;
+                let grown = run_tool("/usr/sbin/xfs_growfs", ["-d", "/mnt"], |code| {
+                    code == Some(0)
+                });
+                nix::unistd::sync();
+                let unmounted = nix::mount::umount(target).map_err(io::Error::from);
+                nix::unistd::sync();
+                grown.and(unmounted)
             }
             _ => Err(io::Error::other(format!(
                 "expected FORMAT or RESIZE, got frame {kind}"

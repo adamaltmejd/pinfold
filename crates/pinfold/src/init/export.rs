@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::{
@@ -374,19 +374,7 @@ fn send(root: &Path, relative: &Path, output: &mut impl Write) -> io::Result<()>
         };
         write_header(output, tag, bytes)?;
         match tag {
-            STREAM_DIR => {
-                // mkfs leaves this root-owned recovery directory inaccessible
-                // to the ordinary box user. Preserve the directory, not its
-                // inaccessible contents; a user-owned namesake is ordinary data.
-                let housekeeping = relative.as_os_str().is_empty()
-                    && entry.file_name() == "lost+found"
-                    && metadata.uid() == 0
-                    && fs::read_dir(&source)
-                        .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
-                if !housekeeping {
-                    send(root, &path, output)?;
-                }
-            }
+            STREAM_DIR => send(root, &path, output)?,
             STREAM_SYMLINK => {
                 let target = fs::read_link(source)?;
                 let target = target.as_os_str().as_bytes();

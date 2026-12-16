@@ -20,7 +20,7 @@ use nix::unistd::{ForkResult, Gid, Uid};
 
 use super::exec_wire::read_frame;
 use super::sys::{drop_bounding, set_capabilities};
-use super::wire::BootRequest;
+use super::wire::{AttachmentKind, BootRequest};
 use super::{BOOT, BOOT_PORT, CONTROL_PORT};
 
 const HOST_CID: u32 = libc::VMADDR_CID_HOST;
@@ -225,27 +225,31 @@ pub(super) fn prepare(
                     })?;
                 }
             }
-            if attachment.virtiofs {
-                // A share is not a disk: PID 1 neither trims nor opens it.
-                mount_at(
-                    root,
-                    attachment.guest.as_os_str(),
-                    &attachment.device,
-                    "virtiofs",
-                    flags,
-                    None,
-                )?;
-                continue;
-            }
-            // pinfold's disks leave their inode tables uninitialized, and a
-            // disk's host image grows only with what the box writes.
+            let (filesystem, data) = match attachment.kind {
+                AttachmentKind::Virtiofs => {
+                    // A share is not a disk: PID 1 neither trims nor opens it.
+                    mount_at(
+                        root,
+                        attachment.guest.as_os_str(),
+                        &attachment.device,
+                        "virtiofs",
+                        flags,
+                        None,
+                    )?;
+                    continue;
+                }
+                // Not zeroing inode tables keeps the host image growing
+                // only with what the VM writes.
+                AttachmentKind::Ext4 => ("ext4", Some("noinit_itable")),
+                AttachmentKind::Xfs => ("xfs", None),
+            };
             let target = mount_at(
                 root,
                 attachment.guest.as_os_str(),
                 &attachment.device,
-                "ext4",
+                filesystem,
                 flags,
-                Some("noinit_itable"),
+                data,
             )?;
             if attachment.writable {
                 trims.push(super::pid1::open_directory(&target)?);

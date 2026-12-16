@@ -68,7 +68,9 @@ For scripts, prepare the project first with `pinfold config edit NAME` and
 commented examples when missing. A project recipe is a
 `Containerfile` beside it.
 
-Persistent disks (`/home/pinfold` and `/work`) default to `64G`; see
+Persistent disks (`/home/pinfold` and `/work`) are XFS, so
+`cp --reflink=always` copies a tree within one disk without its data. They
+default to `64G`; see
 [Configuration](docs/ARCHITECTURE.md#configuration) and
 [Disks](docs/ARCHITECTURE.md#disks).
 

@@ -29,7 +29,7 @@ script, and config defaults.
 **Project home**: a project's `$HOME`, a disk (`pin-<name>-home`). It belongs
 to the project from its first start or home step.
 
-**Disk**: a named ext4 image pinfold keeps for boxes. It outlives the
+**Disk**: a named XFS image pinfold keeps for boxes. It outlives the
 boxes that attach it; the host never mounts it.
 _Avoid_: volume, workspace
 
@@ -169,9 +169,8 @@ it unchanged. Inventory and cleanup remain available on older macOS.
    before the claim.
 2. Claim the box's disks (Disks), creating any that are new. A new
    disk's `from` is size-checked here. Record writable disks unclean and their
-   attachments before any preparation write. Remove only an empty
-   formatter-created `lost+found` on a fresh disk before population or guest
-   work; reused disks retain their contents. Each fresh disk is populated from
+   attachments before any preparation write. Reused disks retain their
+   contents. Each fresh disk is populated from
    its initial source, as the box user, immediately after its own
    mount, before deeper attachments. Then create missing generated-mount
    parents as the box user, without changing existing ownership, and only
@@ -1255,9 +1254,10 @@ addresses with their stable reasons). Only a build starts it; no box spec
 or configuration selects it. An image build writes no run record. No credential
 value enters argv or a file.
 
-A third role, the formatter, makes and resizes the ext4 images Disks lists. It
-runs only pinfold's init and the builder root's `mkfs.ext4`, `e2fsck`, and
-`resize2fs`, with no workload. It has no network device, no proxy and no egress,
+A third role, the formatter, makes the ext4 images image preparation and `/tmp`
+use, and makes and grows Disks. It runs only pinfold's init and the builder
+root's `mkfs.ext4`, `mkfs.xfs` and `xfs_growfs`, with no workload. It has no
+network device, no proxy and no egress,
 and uses the converter's teardown. Its attachments are exactly the builder root
 read-only and one disk, its only writable attachment, which it formats or
 resizes; that disk may be an agent disk. Its entropy device is a device, not an
@@ -1267,7 +1267,8 @@ context and selected bases, the converter's OCI layout), using the same
 copy-stream format that fills a box disk from `from` at boot, over a
 vsock connection the owner opens; no host bind or virtio-fs input
 attaches. Init formats the
-disk, mounts it, removes the empty `lost+found`, writes such an input's
+disk, mounts it, removes ext4's empty `lost+found` or gives a Disk's root
+to the user, writes such an input's
 stream onto it, refusing an entry below a symlink the stream made, then
 syncs and unmounts it before its terminal frame. Only the host writes the
 builder's selected-bases backing, copying the formatter's image into it
@@ -1359,7 +1360,7 @@ verified installer, into
 `~/.cache/pinfold/artifacts/vmm/<version>/darwin-arm64/`, on the first `up`.
 
 `builder-root/` builds the `darwin-arm64` Linux guest bootstrap (see its
-README), with a pinned e2fsprogs; the tar.gz holds only the 512 MiB
+README), with pinned e2fsprogs and xfsprogs tools; the tar.gz holds only the 512 MiB
 read-only ext4 root.
 `crates/pinfold/builder.toml` embeds the published archive URL and reviewed
 archive, raw-root and recipe identities. Pinfold acquires the archive over HTTPS
@@ -1434,8 +1435,8 @@ VZ's Linux boot loader. Its root disk is its first block device.
 
 ## Disks
 
-A disk is an ext4 image at
-`~/.local/state/pinfold/disks/<name>.ext4`, mode 0600, created by
+A disk is an XFS image with reflink at
+`~/.local/state/pinfold/disks/<name>.xfs`, mode 0600, created by
 pinfold. The next `up` naming a disk pinfold created whose box never came
 ready treats it as absent: it removes it and creates it again. Before
 `ready` the guest syncs each new disk's copy. pinfold then fsyncs the
@@ -1454,17 +1455,16 @@ the box makes private is still trimmed. What the trim does not reach, like a fai
 trim, stays allocated and does not fail the stop. A box that ends
 otherwise returns nothing until a later requested stop.
 
-pinfold formats disks with `mkfs.ext4` and grows them offline with `e2fsck` and
-`resize2fs` in the formatter or converter VM. Each start's `/tmp` is an APFS clone of a 64 GiB template in the state root
+pinfold formats disks with `mkfs.xfs -m reflink=1` in the formatter VM. Each start's `/tmp` is an APFS clone of a 64 GiB template in the state root
 and each 24 GiB build or converter work disk is an APFS clone of its builder
 cache template (formatted when absent, or directly off APFS).
-`pinfold disk list` reads each filled disk's primary ext4 superblock on the host
+`pinfold disk list` reads each filled disk's primary XFS superblock on the host
 to report filesystem used/free bytes and inode usage (advisory while attached
 writable).
 `pinfold disk resize NAME SIZE` grows an unattached, clean disk to `SIZE`
 (`<n>G`, `n >= 1`, no-op when equal); it marks the disk unclean before
-extending the backing file, runs `e2fsck -f -p` and `resize2fs` in the formatter
-VM, syncs the host image, and clears the unclean mark on success. Attached,
+extending the backing file, mounts it in the formatter VM, runs `xfs_growfs -d`
+and unmounts it, syncs the host image, and clears the unclean mark on success. Attached,
 missing or unfilled, unclean, and smaller target sizes are refused as
 `disk-in-use`, `disk-missing`, `disk-unclean`, and `spec`.
 
@@ -1541,9 +1541,6 @@ target, 16 MiB of path/target metadata and 64 GiB of file contents in total
 and per file. The transfer has a 300-second deadline after box startup.
 Invalid framing, truncation, duplicate paths, ancestor or host-name collisions,
 special files and traversal fail. Symlinks are copied as links, never followed.
-An inaccessible, root-owned top-level `lost+found` is formatter housekeeping:
-export preserves that directory as empty, not its recovery contents. A
-user-owned namesake is exported normally.
 Files become 644 or 755 according to their executable bit, directories 755;
 ownership and special metadata do not cross. Private staging is removed on
 catchable failure; a hard kill may leave private staging, never a partial
@@ -2047,7 +2044,7 @@ cut rows.
 | 2 | **Only allowlisted hosts get through.** The proxy lets out only allowlisted names, never an IP literal or a name resolving to a refused address (Egress proxy). A route reaches exactly its one host service, and its log line names the method, the path without its query and the upstream status. The proxy answers `Expect: 100-continue` itself and refuses any other expectation. It forwards HTTP/1.1 `Transfer-Encoding: chunked` request bodies cleanly and refuses ambiguous framing. A refusal's response names the reason its log line records. An `egress.allow` entry ending in `.` is refused `spec`, as is a suffix entry with an `xn--` label. | A spec allowing `.com.`, and one allowing `.foo.XN--p1ai`, is each refused `spec`, naming the entry; control: the same spec without it comes ready. `localhost` and the host's own address are put on the allowlist and requested; each gets a 403, logged `loopback` and `ip literal`. A CONNECT to an allowlisted name whose ClientHello SNI names another host is accepted, then refused and logged `sni mismatch`. `example.com` gets a 403 logged `not allowlisted`, over CONNECT and over plain HTTP whose Host header names `api.github.com`. For each of these 403s, the `Proxy-Status` `details` curl shows in the box equals the logged reason. Control: in the same box, `api.github.com` answers, over plain HTTP too with a Host header naming `example.com`, and a route reaches the host fixture with the Host header rewritten; its log line names the method, the path without its query and the upstream status. A POST to the route with `Expect: 100-continue`, from a curl that waits longer for `100 Continue` than its own bound, reaches a second host fixture that answers 200 only to the body the box sent, and that fixture receives no `Expect`; one with another expectation in an `Expect` field between two `100-continue` ones gets 417 logged `expectation unsupported`, whose `Proxy-Status` `details` equals that reason, and reaches no fixture. A chunked POST to that second fixture answers 200 with the body delivered, while a request carrying both `Transfer-Encoding: chunked` and `Content-Length` gets 400 logged `ambiguous framing` and reaches no fixture. |
 | 5 | **Nothing can gain privileges.** Box work runs as the host uid with no capabilities and cannot regain privileges, in a VM with its own kernel. | In a box on the built-in `base` image, a grandchild of an exec'd command (fork then exec) has the host uid, every capability set empty and `NoNewPrivs` 1, and its `unshare -U` fails with `ENOSPC`. The box's root is not writable, and its `/tmp` is. PID 1 keeps only `CAP_SYS_ADMIN` and `CAP_SYS_TIME` and has `NoNewPrivs` 1 in `/proc/1/status`, read through `box exec`, and the exec service is the host uid with every capability set empty. Control: a plain child runs in the same box, and the grandchild's `unshare(0)` succeeds. Two boxes report different `/proc/sys/kernel/random/boot_id` values, so each box boots its own kernel. |
 | 8 | **Losing the owner fails closed.** If the owner dies, the box loses its way out. Its claim stays unclean, refusing its name, until a prune retires it once the VM is gone. | A request through the box's route reaches a host fixture that holds it open. SIGKILL of `box up` closes that connection; another state root sees the owner dead and the box `unclean`, a restart of the name is refused `name-in-use`, `box prune` retires the claim, and the name is reusable. SIGKILL of a detached project owner while a session runs makes the client exit 125. Control: before the kill, another state root lists the owner alive. |
-| 11 | **Disks persist and attach exclusively.** A disk outlives its box. One box at a time writes it, and a disk left unclean is not read until a writable run recovers it. Free extents of at least 1 MiB inside a disk are returned to the host by the next stop. Offline `disk resize` grows only an unattached, clean disk and never shrinks it. | Two writable `up`s race for one new disk: exactly one runs, and the other is refused `disk-in-use`. After the writer's owner is SIGKILLed, a read-only attachment is refused `disk-in-use` while the dead box's claim stands; once `box prune` retires it, the same attachment is refused `disk-unclean` until a writable run ends. `disk rm` and `disk resize` are refused `disk-in-use` while the dead box's claim stands, and `disk resize` is refused `disk-unclean` after `box prune`; after the last box, `disk rm` removes the image file. The writable run that recovers the disk writes a 256 MiB file, deletes it and makes the disk's root mode 0700; after the stop, the image's allocated bytes on the host are at least 240 MiB below where they stood after the delete. Control: a file one box writes is read by the next box that attaches the disk and, after that trim and an offline `disk resize` from `1G` to `2G` (while shrinking back to `1G` is refused `spec`), by the read-only box with a >1.5 GiB ext4 filesystem; the image grew by at least 240 MiB when the file was written. |
+| 11 | **Disks persist and attach exclusively.** A disk outlives its box. One box at a time writes it, and a disk left unclean is not read until a writable run recovers it. Free extents of at least 1 MiB inside a disk are returned to the host by the next stop. Offline `disk resize` grows only an unattached, clean disk and never shrinks it. | Two writable `up`s race for one new disk: exactly one runs, and the other is refused `disk-in-use`. After the writer's owner is SIGKILLed, a read-only attachment is refused `disk-in-use` while the dead box's claim stands; once `box prune` retires it, the same attachment is refused `disk-unclean` until a writable run ends. `disk rm` and `disk resize` are refused `disk-in-use` while the dead box's claim stands, and `disk resize` is refused `disk-unclean` after `box prune`; after the last box, `disk rm` removes the image file. The writable run that recovers the disk writes a 256 MiB file, deletes it and makes the disk's root mode 0700; after the stop, the image's allocated bytes on the host are at least 240 MiB below where they stood after the delete. Control: a file one box writes is read by the next box that attaches the disk and, after that trim and an offline `disk resize` from `1G` to `2G` (while shrinking back to `1G` is refused `spec`), by the read-only box with a >1.5 GiB filesystem; the image grew by at least 240 MiB when the file was written. |
 | 15 | **Cleanup removes only what pinfold made, and never a live project.** `clean` never removes a live project's state or disks, configuration files, the newest image of a project whose state remains, or an image a box uses; `clean --idle` without `--all-projects` requires an explicit project name (never `PINFOLD_PROJECT`) and removes only that project; and `clean --dry-run` removes nothing. | A kept project with a live box and no clients, its image a retired profile's, beside an idle project with a project image and its agent image, a second retired profile's image and an artifact version no pin names. `clean --dry-run` from a state root whose daily pass is due keeps that version. `clean --idle 0s` with only `PINFOLD_PROJECT` set is refused and keeps the idle project's state and disks. `clean --idle 0s` naming the live project keeps the idle project's state, disks and image (its runnable agent image), and the live box's image; `box up` finds both runnable images. Then `clean --idle 0s --all-projects` keeps the live project's: its state directory is unchanged, its disks remain, and a write still reads back through its box. The idle project's configuration file is unchanged. Control: that clean removes the second retired profile's image (`box up` refuses `image-missing`); `clean --idle 0s` naming the idle project removes its state, disks and images and the unpinned version. |
 | 26 | **Credentials stay on the host.** pinfold adds a route's credential at the proxy, on every request to a routed host, followed URLs included, and never puts it in the box; an upstream that returns it can still hand it back (threat model). Optional `methods` and `paths` restrict a route on segment boundaries, strip method-override headers, and refuse raw or single-encoded traversal. A `from` variable's, 1Password reference's or `PINFOLD_ENV_` value reaches the box's environment, never host argv, the runtime's records or a file pinfold writes. | One box with a scoped injecting route (`methods = ["GET"]`, `paths = ["/v1"]`), a scoped Claude login route (`methods = ["POST"]`, `paths = ["/v1"]`) and GitHub and Pi (`openrouter`, `google`) login routes at host fixtures, plus a `from` variable, a 1Password reference (a stand-in `op`) and a `PINFOLD_ENV_` value. A launch whose reference the stand-in refuses exits 125 with none of `op`'s output. Out-of-scope requests to the injecting route (wrong method, `/v10/ok` segment-boundary mismatch, `/v1/../secret`, `/v1/..;/secret`, `/v1/%2e%2e/secret`, `/v1/%2fsecret`) and over TLS to the Claude login route (wrong method, `/v2/messages`) each get 403 logged `route scope` with no upstream request, and `X-HTTP-Method-Override` is stripped on the method-scoped route. The guest sends its own credential fields, in other letter cases and under a `Connection` nomination, through each route, including the generated rewrite of a `git@github.com:` remote and a followed `upload_url`: each fixture receives only the host's credential, and a credential query (`Access_token`) gets 403 `login credential query` with no upstream request. No route credential, plain, hex or as the GitHub Basic value, is in the box's environment, any file it can read, its home disk or the egress log. On the host no secret, plain, hex or as that Basic value, is in any file under the state, config or cache roots or in any process argv; the one exemption is the `from`, reference and `PINFOLD_ENV_` values on the home disk and the box's `/tmp` scratch image, which box work writes. A configuration literal is in its own file and no other. Control: the same requests without the credential query (including `?alt=sse` on Google) and `GET /v1`, `GET /v1/ok`, and `GET /v1/ok?x=/../` on the injecting route succeed; the `from`, reference and `PINFOLD_ENV_` values arrive in the box's environment; the box search and the host sweep each find the box's canary on the home disk, and `ps` one in the session's argv; the session differing only in the refused reference starts; Claude and Pi (`openrouter`, `google`) each complete a fixture exchange through their generated configuration. |
 | 38 | **Every egress decision is recorded, or the box stops.** Each run has its own egress log and launch record. The launch record is the policy applied at start. | The live egress log is padded to one byte below its 128 MiB cap. The next route request stops the owner with `audit-log` and exit 1, and the log's length is unchanged. Control: in a second run of the same name under another allowlist and memory, an allowed and a refused request each appear once in that run's log, and the first run's log and launch record are unchanged. Each run's launch record names the allowlist, routes, cpus and memory it applied, and env names without values. |

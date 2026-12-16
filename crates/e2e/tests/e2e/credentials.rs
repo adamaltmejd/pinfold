@@ -863,12 +863,12 @@ fn credentials_stay_on_the_host() {
     // configuration's literal is found, in its file only, and the box's
     // synced canary on the home disk: the sweep reads disk images.
     // Sabotage (not run, test side): this is the sweep's positive
-    // control. An `extents` that returns no range for an `.ext4` file
+    // control. An `extents` that returns no range for an `.xfs` file
     // leaves the canary unfound; so would a home disk the guest's sync does
     // not reach (not run).
     let home = project.config()["project"]["disks"]["home"]
         .as_str()
-        .map(|name| env.state_home().join(format!("pinfold/disks/{name}.ext4")))
+        .map(|name| env.state_home().join(format!("pinfold/disks/{name}.xfs")))
         .expect("home disk");
     let boxes = env.state_home().join("pinfold/boxes");
     let roots = [
