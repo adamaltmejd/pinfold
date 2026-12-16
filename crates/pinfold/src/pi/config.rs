@@ -50,7 +50,7 @@ fn template(profile: Option<&str>) -> String {
 # CPUs and memory for the box:
 # cpus = {DEFAULT_CPUS}
 # memory = \"{DEFAULT_MEMORY}\"
-# Disk sizes, used only when the disk is created; a disk never grows:
+# Disk sizes, used when the disk is created (grow later with `pinfold disk resize`):
 # home_disk_size = \"{DEFAULT_DISK_SIZE}\"
 # project_disk_size = \"{DEFAULT_DISK_SIZE}\"
 # Variables in the box: a value, {{ from = \"VAR\" }} for the host's VAR, or {{ from = \"op://VAULT/ITEM/FIELD\" }} for 1Password:

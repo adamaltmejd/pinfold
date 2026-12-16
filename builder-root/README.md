@@ -36,9 +36,6 @@ outside dpkg; the build runs both tools in the root.
 Go and the upstream source/vendor tree remain producer inputs outside the root.
 It includes no bootstrap init or transport service.
 
-One finite builder VM queries host-frozen local configs on demand, then builds
-with host-selected read-only OCI inputs. Conversion uses a fresh independent VM.
-
 The manifest separates recipe identity (the os-arch and its source files),
 raw root digest and compressed
 artifact digest. Filesystem bytes are not claimed to be bit-identical
@@ -89,15 +86,7 @@ mkdir -p "$cache"
 install -m 600 "$archive" "$cache/pinfold-builder-darwin-arm64-$digest.tar.gz"
 ```
 
-The CLI copies the offline archive into install staging when present;
-otherwise it downloads the pinned URL over HTTPS into that staging area.
-The archive copy or download is bounded to its pinned 115,863,410 bytes,
-below the shared 512 MiB transfer cap, and checked against its embedded
-size and SHA-256. The CLI streams only `root.ext4` into a fixed 0600 file,
-checks its embedded raw size and SHA-256, and publishes the complete
-`darwin-arm64/` install atomically. Acquisition, verification and installation
-share one 300-second deadline and support cancellation. Every use verifies
-the raw root again. Damaged installed bytes are refused with
-`builder-integrity`; remove the `darwin-arm64/` install to reinstall. Embedded
-digests remain authority if bytes at the public URL change. Completed
-images launch without this bootstrap.
+See [Pinned artifacts](../docs/ARCHITECTURE.md#pinned-artifacts) for how the
+CLI acquires, verifies, and installs the bootstrap; remove `darwin-arm64/` to
+reinstall after `builder-integrity`. Completed images launch without this
+bootstrap.

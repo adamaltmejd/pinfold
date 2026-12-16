@@ -1461,12 +1461,6 @@ cache template (formatted when absent, or directly off APFS).
 `pinfold disk list` reads each filled disk's primary XFS superblock on the host
 to report filesystem used/free bytes and inode usage (advisory while attached
 writable).
-`pinfold disk resize NAME SIZE` grows an unattached, clean disk to `SIZE`
-(`<n>G`, `n >= 1`, no-op when equal); it marks the disk unclean before
-extending the backing file, mounts it in the formatter VM, runs `xfs_growfs -d`
-and unmounts it, syncs the host image, and clears the unclean mark on success. Attached,
-missing or unfilled, unclean, and smaller target sizes are refused as
-`disk-in-use`, `disk-missing`, `disk-unclean`, and `spec`.
 
 - **Attachment:** at `up`, after the claim. One box may attach a disk writable; while it does,
   another `up` naming that disk is refused as `disk-in-use`. Boxes may
@@ -1505,8 +1499,12 @@ one line per disk, with exact byte counts (or `null` for `used`, `free`,
 {"name":NAME,"size":BYTES,"allocated":BYTES,"used":BYTES|null,"free":BYTES|null,"inodes_used":N|null,"inodes_total":N|null,"attached":[{"box":NAME,"readonly":BOOL}],"clean":BOOL}
 ```
 
-`disk resize NAME SIZE` grows an unattached, clean disk offline. With `--json`,
-it prints:
+`disk resize NAME SIZE` grows an unattached, clean disk offline (`<n>G`,
+`n >= 1`, no-op when equal): it marks the disk unclean before extending the
+backing file, mounts it in the formatter VM, runs `xfs_growfs -d` and unmounts
+it, syncs the host image, and clears the unclean mark on success. Attached,
+missing or unfilled, unclean, and smaller target sizes are refused. With
+`--json`, it prints:
 
 ```json
 {"event":"resized","disk":NAME,"old_size":BYTES,"new_size":BYTES}
