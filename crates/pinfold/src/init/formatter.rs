@@ -104,10 +104,7 @@ pub(super) fn format() -> ! {
     }
 }
 
-fn run_tool(
-    program: &str,
-    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
-) -> io::Result<()> {
+fn run_tool(program: &str, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> io::Result<()> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
