@@ -40,7 +40,8 @@ cd "linux-$KERNEL"
 cp "$here/config" .config
 make -s olddefconfig
 # Spec: the config at /proc/config.gz, no vsock loopback (guarantee 1),
-# virtio-fs for shares, balloon/PSI for memory, user namespaces disabled via sysctl.
+# virtio-fs for shares, balloon/PSI for memory, user namespaces disabled via sysctl,
+# XFS for Disks.
 grep -qx 'CONFIG_IKCONFIG_PROC=y' .config
 grep -qx '# CONFIG_VSOCKETS_LOOPBACK is not set' .config
 grep -qx 'CONFIG_VIRTIO_FS=y' .config
@@ -48,6 +49,7 @@ grep -qx 'CONFIG_VIRTIO_BALLOON=y' .config
 grep -qx 'CONFIG_PSI=y' .config
 grep -qx 'CONFIG_USER_NS=y' .config
 grep -qx '# CONFIG_VIRTIO_NET is not set' .config
+grep -qx 'CONFIG_XFS_FS=y' .config
 make -s -j"$(nproc)" "${image##*/}"
 
 cp "$image" "$out/$name"
