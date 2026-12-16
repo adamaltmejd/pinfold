@@ -2,9 +2,9 @@
 
 [[builder]]
 os-arch = "darwin-arm64"
-url = "https://github.com/adamaltmejd/pinfold/releases/download/builder-root-6fe058cbe76be641110bd861408b0441082a9f35f213630089b9b9c75a6fbc71/pinfold-builder-darwin-arm64-6fe058cbe76be641110bd861408b0441082a9f35f213630089b9b9c75a6fbc71.tar.gz"
-archive_sha256 = "6fe058cbe76be641110bd861408b0441082a9f35f213630089b9b9c75a6fbc71"
-archive_bytes = 115570098
-root_sha256 = "5ef2c12b302a6cc6fef055af153690118a9c7dfc65c5f530df667c157fc1177c"
+url = "https://github.com/adamaltmejd/pinfold/releases/download/builder-root-6881a3e5759ef9719cfff5be1c80d3aefa96485c431b364c36d1d2cb041e3fc7/pinfold-builder-darwin-arm64-6881a3e5759ef9719cfff5be1c80d3aefa96485c431b364c36d1d2cb041e3fc7.tar.gz"
+archive_sha256 = "6881a3e5759ef9719cfff5be1c80d3aefa96485c431b364c36d1d2cb041e3fc7"
+archive_bytes = 115863410
+root_sha256 = "1900b2de593c8deae177d9d7a130a0131e315b1ad83084d00064f5eb052d59f0"
 root_bytes = 536870912
-recipe_sha256 = "294635b83735629cce7a743044290db2e1f038f8d5add6ef7570845fc6d2420c"
+recipe_sha256 = "51eba844538dbd43e69654a5af7bca3463a79935e73485cb08ae0e29a387a2b6"
