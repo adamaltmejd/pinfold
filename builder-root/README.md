@@ -6,8 +6,8 @@ from a published prerelease or the verified offline cache.
 
 The `darwin-arm64` bootstrap builds an arm64 Linux guest root natively on
 Linux aarch64.
-Install debootstrap, GnuPG, curl 8.4+, ca-certificates, e2fsprogs, GNU tar
-and Python 3.11.4+ with `tarfile.data_filter`. Build into a new directory:
+Install debootstrap, dpkg, GnuPG, curl 8.4+, ca-certificates, e2fsprogs, GNU
+tar and Python 3.11.4+ with `tarfile.data_filter`. Build into a new directory:
 
 ```sh
 sudo python3 builder-root/build.py darwin-arm64 target/builder-root
@@ -20,7 +20,9 @@ snapshot, signed Release, package index, archive keys, BuildKit asset and
 source commit/archive, committed Go module/vendor controls and Go compiler,
 with the index, BuildKit asset and Go compiler for `darwin-arm64`.
 `packages-darwin-arm64.tsv` fixes every package's name, version, architecture,
-SHA-256 and snapshot path. Downloads are HTTPS-only, at most 512 MiB and five
+SHA-256 and snapshot path; `unpacked-darwin-arm64.tsv` does the same for the
+packages whose files are copied in outside dpkg, and each of those rows must
+match the signed package index. Downloads are HTTPS-only, at most 512 MiB and five
 minutes each. Debootstrap runs against the downloaded file mirror with
 signature verification required, then its installed closure is checked.
 
@@ -28,6 +30,9 @@ The artifact contains only a 512 MiB read-only `root.ext4`.
 It includes Debian minbase,
 CA certificates, e2fsprogs, util-linux and BuildKit's buildctl, buildkitd
 and buildkit-runc, plus the compiled `pinfold-discover` native metadata helper.
+From xfsprogs it takes only `mkfs.xfs` and `xfs_growfs`, with the libinih and
+liburcu libraries they link and each package's copyright file, copied in
+outside dpkg; the build runs both tools in the root.
 Go and the upstream source/vendor tree remain producer inputs outside the root.
 It includes no bootstrap init or transport service.
 

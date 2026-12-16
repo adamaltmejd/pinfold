@@ -2,7 +2,9 @@
 """Build one os-arch's builder/converter bootstrap without an installed builder."""
 
 import hashlib
+import itertools
 import json
+import lzma
 import os
 import re
 import shutil
@@ -17,6 +19,17 @@ LIMIT = 512 * 1024 * 1024
 # Host os-arch -> (Debian and Go architecture, Linux build machine).
 # The guest root matches the host's architecture and is built natively.
 TARGETS = {"linux-x64": ("amd64", "x86_64"), "darwin-arm64": ("arm64", "aarch64")}
+# Files taken from these packages outside dpkg: the formatter's XFS tools and
+# the libraries they link. Installing xfsprogs would also bring Python, ICU
+# and device-mapper for tools pinfold never runs (xfs_scrub, xfs_io).
+UNPACKED = {
+    "xfsprogs": ["usr/sbin/mkfs.xfs", "usr/sbin/xfs_growfs"],
+    "libinih1": ["usr/lib/{triplet}/libinih.so.1", "usr/lib/{triplet}/libinih.so.58"],
+    "liburcu8t64": [
+        "usr/lib/{triplet}/liburcu.so.8",
+        "usr/lib/{triplet}/liburcu.so.8.1.0",
+    ],
+}
 
 
 def run(*args, capture=False, cwd=None, env=None):
@@ -163,17 +176,83 @@ def discovery_helper(pins, go_asset, arch, work, root, expected_source):
     return info, helper_source, [go_archive, source_archive]
 
 
+def index_pins(index, names):
+    """Version, architecture, SHA-256 and path of each named package in `index`."""
+    pins, entry = {}, {}
+    with lzma.open(index, "rt") as lines:
+        for line in itertools.chain(lines, ["\n"]):
+            if line == "\n":
+                if entry.get("Package") in names:
+                    pins[entry["Package"]] = [
+                        entry[key]
+                        for key in ["Version", "Architecture", "SHA256", "Filename"]
+                    ]
+                entry = {}
+            elif not line[0].isspace():
+                key, _, value = line.partition(":")
+                entry[key] = value.strip()
+    return pins
+
+
+def unpack(rows, snapshot, index, triplet, work, root):
+    if sorted(row[0] for row in rows) != sorted(UNPACKED):
+        raise ValueError("unpacked package list differs from UNPACKED")
+    # debootstrap checks its packages against the signed index; these bypass it.
+    listed = index_pins(index, UNPACKED)
+    for name, *pin in rows:
+        if listed.get(name) != pin:
+            raise ValueError(f"{name} pin differs from the signed package index")
+        _, _, sha, path = pin
+        deb = work / "unpacked" / path
+        fetch(f"{snapshot}/{path}", deb, sha)
+        contents = work / "unpacked" / name
+        run("dpkg-deb", "--extract", deb, contents)
+        paths = [entry.format(triplet=triplet) for entry in UNPACKED[name]]
+        for relative in [*paths, f"usr/share/doc/{name}/copyright"]:
+            source, target = contents / relative, root / relative
+            if target.exists() or target.is_symlink():
+                raise ValueError(f"{relative} is already in the root")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_symlink():
+                link = os.readlink(source)
+                # A link may only name a sibling this list also copies.
+                if (
+                    "/" in link
+                    or (Path(relative).parent / link).as_posix() not in paths
+                ):
+                    raise ValueError(f"{relative} links outside the copied files")
+                os.symlink(link, target)
+            elif source.is_file():
+                shutil.copy2(source, target)
+            else:
+                raise ValueError(f"{relative} is not a file in {name}")
+    run("chroot", root, "/sbin/ldconfig")
+    upstream = listed["xfsprogs"][0].split("-")[0]
+    tools = {}
+    for tool in ["mkfs.xfs", "xfs_growfs"]:
+        # Runs the copied binary in the root, so a missing library fails here.
+        tools[tool] = run("chroot", root, f"/usr/sbin/{tool}", "-V", capture=True)
+        if f"version {upstream}" not in tools[tool]:
+            raise ValueError(f"{tool} -V does not report xfsprogs {upstream}")
+    return {
+        "packages": {row[0]: row[1] for row in rows},
+        "tools": {tool: text.strip() for tool, text in tools.items()},
+    }
+
+
 def build(os_arch, out, work):
     arch = TARGETS[os_arch][0]
     pins = json.loads((HERE / "pins.json").read_text())
     target_pins = pins["targets"][os_arch]
     package_list = f"packages-{os_arch}.tsv"
+    unpacked_list = f"unpacked-{os_arch}.tsv"
     sources = {
         name: digest(HERE / name)
         for name in [
             "build.py",
             "pins.json",
             package_list,
+            unpacked_list,
             "debian-archive.asc",
             "discover/main.go",
         ]
@@ -239,6 +318,14 @@ def build(os_arch, out, work):
         raise ValueError(
             f"installed Debian package closure differs from {package_list}"
         )
+    unpacked = unpack(
+        [line.split("\t") for line in (HERE / unpacked_list).read_text().splitlines()],
+        pins["snapshot"],
+        suite / index,
+        f"{TARGETS[os_arch][1]}-linux-gnu",
+        work,
+        root,
+    )
 
     bk = target_pins["buildkit"]
     archive = work / "buildkit.tar.gz"
@@ -307,6 +394,7 @@ def build(os_arch, out, work):
         "sources": sources,
         "pins": pins,
         "debian_packages": len(packages),
+        "unpacked": unpacked,
         "root": root_info,
         "artifact": {
             "name": asset.name,
@@ -319,6 +407,7 @@ def build(os_arch, out, work):
             "python": sys.version,
             "debootstrap": run("dpkg-query", "-W", "debootstrap", capture=True).strip(),
             "e2fsprogs": run("dpkg-query", "-W", "e2fsprogs", capture=True).strip(),
+            "dpkg-deb": run("dpkg-query", "-W", "dpkg", capture=True).strip(),
             "curl": run("curl", "--version", capture=True).splitlines()[0],
             "gpgv": run("gpgv", "--version", capture=True).splitlines()[0],
             "tar": run("tar", "--version", capture=True).splitlines()[0],
@@ -328,7 +417,7 @@ def build(os_arch, out, work):
     (stage / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n"
     )
-    for name in [package_list, "pins.json", "debian-archive.asc"]:
+    for name in [package_list, unpacked_list, "pins.json", "debian-archive.asc"]:
         shutil.copyfile(HERE / name, stage / name)
     for name in ["Release", "Release.gpg"]:
         shutil.copyfile(suite / name, stage / name)
