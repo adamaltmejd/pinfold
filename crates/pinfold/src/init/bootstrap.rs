@@ -1,7 +1,6 @@
 //! Shared PID 1 bootstrap for Linux guest VMs (boxes, builders, converters
 //! and formatters): leaving the initramfs, parsing `BOOT`, mounting the
-//! root overlay and attachments, cgroups, capabilities, vsock helpers, and
-//! the `init format` verb.
+//! root overlay and attachments, cgroups, capabilities, and vsock helpers.
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -226,18 +225,8 @@ pub(super) fn prepare(
                 }
             }
             let (filesystem, data) = match attachment.kind {
-                AttachmentKind::Virtiofs => {
-                    // A share is not a disk: PID 1 neither trims nor opens it.
-                    mount_at(
-                        root,
-                        attachment.guest.as_os_str(),
-                        &attachment.device,
-                        "virtiofs",
-                        flags,
-                        None,
-                    )?;
-                    continue;
-                }
+                // A share is not a disk: PID 1 neither trims nor opens it.
+                AttachmentKind::Virtiofs => ("virtiofs", None),
                 // Not zeroing inode tables keeps the host image growing
                 // only with what the VM writes.
                 AttachmentKind::Ext4 => ("ext4", Some("noinit_itable")),
@@ -251,6 +240,9 @@ pub(super) fn prepare(
                 flags,
                 data,
             )?;
+            if attachment.kind == AttachmentKind::Virtiofs {
+                continue;
+            }
             if attachment.writable {
                 trims.push(super::pid1::open_directory(&target)?);
             }

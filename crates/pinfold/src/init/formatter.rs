@@ -41,7 +41,6 @@ pub(super) fn format() -> ! {
                         .iter()
                         .map(AsRef::<OsStr>::as_ref)
                         .chain([OsStr::new(&request.device)]),
-                    |code| code == Some(0),
                 )?;
                 let target = Path::new("/mnt");
                 mount(
@@ -85,9 +84,7 @@ pub(super) fn format() -> ! {
                     MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
                     None,
                 )?;
-                let grown = run_tool("/usr/sbin/xfs_growfs", ["-d", "/mnt"], |code| {
-                    code == Some(0)
-                });
+                let grown = run_tool("/usr/sbin/xfs_growfs", ["-d", "/mnt"]);
                 nix::unistd::sync();
                 let unmounted = nix::mount::umount(target).map_err(io::Error::from);
                 nix::unistd::sync();
@@ -110,7 +107,6 @@ pub(super) fn format() -> ! {
 fn run_tool(
     program: &str,
     args: impl IntoIterator<Item = impl AsRef<OsStr>>,
-    ok: impl FnOnce(Option<i32>) -> bool,
 ) -> io::Result<()> {
     let mut child = Command::new(program)
         .args(args)
@@ -120,8 +116,7 @@ fn run_tool(
         .spawn()?;
     let stderr = stderr_tail(child.stderr.take().expect("stderr is piped"));
     let status = child.wait()?;
-    nix::unistd::sync();
-    if !ok(status.code()) {
+    if !status.success() {
         // Lossy decoding can grow the bytes; bound the text too.
         let text = String::from_utf8_lossy(&stderr?).into_owned();
         let text = text.trim();
