@@ -834,7 +834,7 @@ async fn run_job(
                 .zip(["vdb", "vdc", "vdd"])
                 .map(|(&guest, device)| boot::Attachment {
                     device: device.into(),
-                    virtiofs: false,
+                    kind: boot::AttachmentKind::Ext4,
                     guest: guest.into(),
                     writable: guest == "/work",
                     deferred: false,

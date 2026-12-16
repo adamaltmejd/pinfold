@@ -127,16 +127,18 @@ pub const UNMOUNT: u8 = b'U';
 pub const TIME: u8 = b'T';
 /// A macOS box's memory stream (Memory), on [`CONTROL_PORT`].
 pub const HEARTBEAT: u8 = b'H';
-/// The formatter's format request, after BOOT: the device to format,
-/// `mkfs.ext4`'s options (count u32, strings), then input u8. With input
-/// the guest mounts the new filesystem, answers READY, accepts one
-/// connection the owner opens to [`CONTROL_PORT`], writes the copy stream
-/// on it onto the filesystem, and syncs and unmounts it.
+/// The formatter's format request, after BOOT: the device to format, the
+/// filesystem u8 (0 ext4; 1 XFS, then the root's uid and gid as u32s), the
+/// mkfs options (count u32, strings), then input u8. The guest mounts the
+/// new filesystem and removes ext4's `lost+found` or gives XFS's root its
+/// owner. With input it answers READY, accepts one connection the owner
+/// opens to [`CONTROL_PORT`], and writes the copy stream on it onto the
+/// filesystem. It then syncs and unmounts it.
 /// Answered CLEAN once the device is synced, or FAILED (text).
 pub const FORMAT: u8 = b'M';
-/// The formatter's offline resize request, after BOOT: the device to check
-/// and resize (`e2fsck -f -p` then `resize2fs`). Answered CLEAN once synced,
-/// or FAILED (text).
+/// The formatter's resize request, after BOOT: the device of an XFS Disk to
+/// mount and grow to the device's size (`xfs_growfs -d`). Answered CLEAN
+/// once unmounted and synced, or FAILED (text).
 pub const RESIZE: u8 = b'Z';
 
 #[derive(Default)]

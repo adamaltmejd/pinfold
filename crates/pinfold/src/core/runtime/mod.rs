@@ -83,7 +83,7 @@ pub struct PidsStat {
     pub limit: Option<u64>,
 }
 
-/// Ext4 filesystem usage read from a disk's primary superblock.
+/// A Disk's filesystem usage, read from its primary XFS superblock.
 #[derive(Debug, Clone, Copy)]
 pub struct DiskUsage {
     pub used: u64,
@@ -100,7 +100,7 @@ pub struct DiskInfo {
     pub size: u64,
     /// The host blocks its image holds, in bytes.
     pub allocated: u64,
-    /// Filesystem usage from the primary ext4 superblock, when readable.
+    /// Filesystem usage from the primary XFS superblock, when readable.
     pub usage: Option<DiskUsage>,
 }
 
@@ -159,7 +159,7 @@ pub(crate) fn vm_alive(record: &ownership::Record) -> io::Result<bool> {
         .disks
         .iter()
         .filter(|disk| !disk.readonly)
-        .filter_map(|disk| Some(root?.join("disks").join(format!("{}.ext4", disk.name))))
+        .filter_map(|disk| Some(root?.join("disks").join(format!("{}.xfs", disk.name))))
         .chain([tmp_image(&record.state_dir)])
         .chain(record.images.iter().cloned());
     for image in images {
@@ -200,15 +200,14 @@ pub(crate) fn tmp_image(state_dir: &Path) -> PathBuf {
 pub fn create_disk(name: &str, bytes: u64) -> io::Result<()> {
     let path = disk_path(name)?;
     fs::create_dir_all(path.parent().expect("a disk path has a directory"))?;
-    let (uid, gid) = (nix::unistd::getuid(), nix::unistd::getgid());
-    let options = [
-        "-E".to_string(),
-        format!("lazy_itable_init=1,lazy_journal_init=1,root_owner={uid}:{gid}"),
-    ];
-    vz::formatter::new_image(&path, bytes, &options, None)
+    let owner = (
+        nix::unistd::getuid().as_raw(),
+        nix::unistd::getgid().as_raw(),
+    );
+    vz::formatter::new_disk(&path, bytes, owner)
 }
 
-/// Run offline `e2fsck` + `resize2fs` on `name` in the formatter VM.
+/// Grow `name`'s filesystem to its image's size in the formatter VM.
 pub fn resize_disk(name: &str) -> io::Result<()> {
     vz::formatter::resize_image(&disk_path(name)?)
 }
@@ -307,7 +306,7 @@ pub fn list_disks() -> io::Result<Vec<DiskInfo>> {
         let Some(name) = path
             .file_name()
             .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_suffix(".ext4"))
+            .and_then(|name| name.strip_suffix(".xfs"))
         else {
             continue;
         };
@@ -316,13 +315,16 @@ pub fn list_disks() -> io::Result<Vec<DiskInfo>> {
             name: name.to_string(),
             size: metadata.len(),
             allocated: metadata.blocks() * 512,
-            usage: ext4_usage(&path),
+            usage: xfs_usage(&path),
         });
     }
     Ok(disks)
 }
 
-fn ext4_usage(path: &Path) -> Option<DiskUsage> {
+/// Usage from the superblock's counters, which are current after an
+/// unmount. Free bytes include what XFS reserves for its metadata at mount,
+/// which the guest's `df` counts as used; the inode total is `df`'s.
+fn xfs_usage(path: &Path) -> Option<DiskUsage> {
     use std::os::unix::fs::{FileExt, OpenOptionsExt};
     let file = fs::OpenOptions::new()
         .read(true)
@@ -332,38 +334,41 @@ fn ext4_usage(path: &Path) -> Option<DiskUsage> {
     if !file.metadata().ok()?.is_file() {
         return None;
     }
-    let mut sb = [0u8; 1024];
-    file.read_exact_at(&mut sb, 1024).ok()?;
-    let u32_at = |offset: usize| u32::from_le_bytes(sb[offset..offset + 4].try_into().unwrap());
-    if u16::from_le_bytes(sb[0x38..0x3A].try_into().unwrap()) != 0xEF53 {
+    // struct xfs_dsb, big-endian, at the start of the image.
+    let mut sb = [0u8; 152];
+    file.read_exact_at(&mut sb, 0).ok()?;
+    let u32_at = |offset: usize| u32::from_be_bytes(sb[offset..offset + 4].try_into().unwrap());
+    let u64_at = |offset: usize| u64::from_be_bytes(sb[offset..offset + 8].try_into().unwrap());
+    // sb_inprogress is set while mkfs.xfs runs.
+    if &sb[0..4] != b"XFSB" || sb[126] != 0 {
         return None;
     }
-    let log_block_size = u32_at(0x18);
-    if log_block_size > 6 {
+    let block_size = u64::from(u32_at(4));
+    let (blocks, log_start, log_blocks) = (u64_at(8), u64_at(48), u64::from(u32_at(96)));
+    let (inodes_per_block_log, max_inode_percent) = (u32::from(sb[123]), u64::from(sb[127]));
+    let (inodes, inodes_free, free_blocks) = (u64_at(128), u64_at(136), u64_at(144));
+    // An internal log is not space the filesystem offers.
+    let total_blocks = blocks.checked_sub(if log_start == 0 { 0 } else { log_blocks })?;
+    if !(512..=65536).contains(&block_size)
+        || free_blocks > total_blocks
+        || inodes_free > inodes
+        || inodes_per_block_log > 16
+    {
         return None;
     }
-    let block_size = 1024u64 << log_block_size;
-    let is_64bit = u32_at(0x60) & 0x80 != 0;
-    let u64_at = |lo, hi| {
-        u64::from(u32_at(lo))
-            | if is_64bit {
-                u64::from(u32_at(hi)) << 32
-            } else {
-                0
-            }
-    };
-    let total_blocks = u64_at(0x04, 0x150);
-    let free_blocks = u64_at(0x0C, 0x158);
-    let inodes_total = u64::from(u32_at(0x00));
-    let inodes_free = u64::from(u32_at(0x10));
-    if free_blocks > total_blocks || inodes_free > inodes_total {
-        return None;
+    // XFS allocates inodes from free space, up to `imaxpct` of the
+    // filesystem, as statfs counts them.
+    let per_block = 1u64 << inodes_per_block_log;
+    let mut inodes_total = inodes.checked_add(free_blocks.checked_mul(per_block)?)?;
+    if max_inode_percent != 0 {
+        let cap = (blocks.checked_mul(max_inode_percent)? / 100).checked_mul(per_block)?;
+        inodes_total = inodes_total.min(cap);
     }
     Some(DiskUsage {
         used: (total_blocks - free_blocks).checked_mul(block_size)?,
         free: free_blocks.checked_mul(block_size)?,
-        inodes_used: inodes_total - inodes_free,
-        inodes_total,
+        inodes_used: inodes - inodes_free,
+        inodes_total: inodes_total.max(inodes),
     })
 }
 
@@ -378,7 +383,7 @@ pub(crate) fn disks_dir() -> io::Result<PathBuf> {
 }
 
 pub(crate) fn disk_path(name: &str) -> io::Result<PathBuf> {
-    Ok(disks_dir()?.join(format!("{name}.ext4")))
+    Ok(disks_dir()?.join(format!("{name}.xfs")))
 }
 
 /// `mkfs.ext4` options and a size in KiB for a read-only image of `dir`:

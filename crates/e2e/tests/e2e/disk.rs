@@ -40,8 +40,8 @@ fn disks_persist_and_attach_exclusively() {
     // Sabotage (not run): in core/disk.rs's `resize`, drop the attachment,
     // unclean, or shrink guard; `disk resize` then succeeds instead of
     // refusing `disk-in-use`, `disk-unclean`, or `spec`.
-    // Sabotage (not run): in init/formatter.rs's `RESIZE`, skip
-    // `resize2fs`; the guest `stat -f` size stays below 1 GiB after resize.
+    // Sabotage (run): in init/formatter.rs's `RESIZE`, skip `xfs_growfs`;
+    // the guest `stat -f` size stays below 1 GiB after resize.
     // The writable recovery run, `disk resize` to 2G, and the read-only run
     // after it are the positive controls; the image's growth by the written
     // file is the reclaim's.
@@ -158,7 +158,7 @@ fn disks_persist_and_attach_exclusively() {
     let image = env
         .state_home()
         .join("pinfold/disks")
-        .join(format!("{disk}.ext4"));
+        .join(format!("{disk}.xfs"));
     let allocated = || fs::metadata(&image).unwrap().blocks() * 512;
     // Blocks a file reuses were already allocated, so both checks allow a
     // sixteenth of slack.
@@ -207,7 +207,7 @@ fn disks_persist_and_attach_exclusively() {
     assert_eq!(fs::metadata(&image).unwrap().len(), 2u64 << 30);
 
     // After the writable run ends with `down`, a read-only one comes up
-    // and reads the file the trim kept and the expanded ext4 filesystem.
+    // and reads the file the trim kept and the expanded filesystem.
     let reading = env.up(&spec(&reader, &disk, true));
     assert_eq!(read(&reader), marker);
     let fs_stat = env.exec(&reader, &["stat", "-f", "-c", "%b %S", "/data"]);
@@ -217,7 +217,7 @@ fn disks_persist_and_attach_exclusively() {
     let block_size: u64 = parts.next().unwrap().parse().unwrap();
     assert!(
         blocks * block_size > (1536u64 << 20),
-        "ext4 filesystem did not grow: {} bytes",
+        "filesystem did not grow: {} bytes",
         blocks * block_size
     );
     drop(reading);

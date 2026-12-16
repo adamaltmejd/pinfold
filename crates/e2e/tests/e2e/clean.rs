@@ -275,11 +275,11 @@ impl<'a> Facts<'a> {
     fn of(env: &TestEnv, project: &'a Project<'a>) -> Facts<'a> {
         let config = project.config();
         let id = config["project"]["name"].as_str().expect("project name");
-        // Disks: a disk is `<state>/pinfold/disks/<name>.ext4`.
+        // Disks: a disk is `<state>/pinfold/disks/<name>.xfs`.
         let disks = ["home", "project"]
             .into_iter()
             .filter_map(|kind| config["project"]["disks"][kind].as_str())
-            .map(|name| env.state_home().join(format!("pinfold/disks/{name}.ext4")))
+            .map(|name| env.state_home().join(format!("pinfold/disks/{name}.xfs")))
             .collect();
         Facts {
             project,

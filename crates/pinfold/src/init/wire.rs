@@ -62,12 +62,44 @@ impl<'a> Fields<'a> {
     }
 }
 
+/// What an attachment is, and so how the guest mounts it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AttachmentKind {
+    /// A host-made ext4 image: an image job's work, input or selected disk.
+    Ext4,
+    /// A Disk.
+    Xfs,
+    /// A virtio-fs share.
+    Virtiofs,
+}
+
+impl AttachmentKind {
+    #[cfg(target_os = "macos")]
+    fn code(self) -> u8 {
+        match self {
+            Self::Ext4 => 0,
+            Self::Xfs => 1,
+            Self::Virtiofs => 2,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn decode(code: u8) -> io::Result<Self> {
+        match code {
+            0 => Ok(Self::Ext4),
+            1 => Ok(Self::Xfs),
+            2 => Ok(Self::Virtiofs),
+            _ => Err(io::Error::other(format!("unknown attachment kind {code}"))),
+        }
+    }
+}
+
 /// One attachment entry in a `BOOT` frame.
 pub(crate) struct BootAttachment {
     /// Host side: block device name (`vdb`) or virtio-fs tag (`m0`).
     /// Guest side after decode: `/dev/<name>` or virtio-fs tag.
     pub(crate) device: String,
-    pub(crate) virtiofs: bool,
+    pub(crate) kind: AttachmentKind,
     pub(crate) guest: PathBuf,
     pub(crate) writable: bool,
     pub(crate) deferred: bool,
@@ -120,7 +152,7 @@ impl BootFrame<'_> {
             put(&mut payload, attachment.guest.as_os_str().as_bytes());
             payload.push(u8::from(attachment.writable));
             payload.push(u8::from(attachment.deferred));
-            payload.push(u8::from(attachment.virtiofs));
+            payload.push(attachment.kind.code());
         }
         payload.extend((self.fills.len() as u32).to_be_bytes());
         for (guest, missing) in self.fills {
@@ -154,15 +186,18 @@ impl BootRequest {
         for _ in 0..fields.u32()? {
             let source = fields.bytes()?.to_vec();
             let guest = guest_path(&mut fields)?;
-            let (writable, deferred, virtiofs) =
-                (fields.u8()? != 0, fields.u8()? != 0, fields.u8()? != 0);
+            let (writable, deferred, kind) = (
+                fields.u8()? != 0,
+                fields.u8()? != 0,
+                AttachmentKind::decode(fields.u8()?)?,
+            );
             attachments.push(BootAttachment {
-                device: if virtiofs {
+                device: if kind == AttachmentKind::Virtiofs {
                     tag(&source)?
                 } else {
                     device(&source)?
                 },
-                virtiofs,
+                kind,
                 guest,
                 writable,
                 deferred,
@@ -198,10 +233,20 @@ impl BootRequest {
     }
 }
 
+/// The filesystem a `FORMAT` request makes.
+#[derive(Clone, Copy)]
+pub(crate) enum Filesystem {
+    /// A host-made image, its root owned by root.
+    Ext4,
+    /// A Disk, its root the given owner's.
+    Xfs { uid: u32, gid: u32 },
+}
+
 /// The `FORMAT` frame's decoded payload (guest side).
 #[cfg(target_os = "linux")]
 pub(crate) struct FormatRequest {
     pub(crate) device: String,
+    pub(crate) filesystem: Filesystem,
     pub(crate) options: Vec<OsString>,
     pub(crate) input: bool,
 }
@@ -210,12 +255,21 @@ pub(crate) struct FormatRequest {
 #[cfg(target_os = "macos")]
 pub(crate) fn encode_format<'a>(
     device: &str,
+    filesystem: Filesystem,
     options: impl IntoIterator<Item = &'a str>,
     input: bool,
 ) -> Vec<u8> {
     let options: Vec<&str> = options.into_iter().collect();
     let mut payload = Vec::new();
     put(&mut payload, device.as_bytes());
+    match filesystem {
+        Filesystem::Ext4 => payload.push(0),
+        Filesystem::Xfs { uid, gid } => {
+            payload.push(1);
+            payload.extend(uid.to_be_bytes());
+            payload.extend(gid.to_be_bytes());
+        }
+    }
     payload.extend((options.len() as u32).to_be_bytes());
     for option in options {
         put(&mut payload, option.as_bytes());
@@ -229,6 +283,14 @@ impl FormatRequest {
     pub(crate) fn decode(payload: &[u8]) -> io::Result<Self> {
         let mut fields = Fields(payload);
         let device = device(fields.bytes()?)?;
+        let filesystem = match fields.u8()? {
+            0 => Filesystem::Ext4,
+            1 => Filesystem::Xfs {
+                uid: fields.u32()?,
+                gid: fields.u32()?,
+            },
+            code => return Err(io::Error::other(format!("unknown filesystem {code}"))),
+        };
         let mut options = Vec::new();
         for _ in 0..fields.u32()? {
             options.push(fields.os()?);
@@ -237,6 +299,7 @@ impl FormatRequest {
         fields.end()?;
         Ok(Self {
             device,
+            filesystem,
             options,
             input,
         })

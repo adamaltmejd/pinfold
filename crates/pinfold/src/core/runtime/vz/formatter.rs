@@ -1,8 +1,9 @@
 //! The formatter (Image preparation): a VM that makes an ext4 image with
 //! the builder root's `mkfs.ext4`, and for an image preparation input
-//! copies a host tree onto it from the copy stream. Its attachments are
-//! exactly the builder root, read-only, and the one empty image it
-//! formats. It has no network device, proxy or workload.
+//! copies a host tree onto it from the copy stream; or makes a Disk with
+//! `mkfs.xfs` and grows one with `xfs_growfs`. Its attachments are exactly
+//! the builder root, read-only, and the one image it formats or grows. It
+//! has no network device, proxy or workload.
 
 use std::ffi::CString;
 use std::fs;
@@ -28,6 +29,9 @@ const MKFS_BASE: [&str; 4] = ["-q", "-F", "-m", "0"];
 /// `mkfs.ext4`'s options for a `/tmp` image. No journal: the contents go
 /// with the box, and one would allocate on every start.
 const TMP_MKFS_OPTIONS: [&str; 2] = ["-O", "^has_journal"];
+/// `mkfs.xfs`'s options for a Disk. `-K` skips discarding the new sparse
+/// image; reflink is named so a changed default cannot drop it.
+const DISK_MKFS_OPTIONS: [&str; 4] = ["-q", "-K", "-m", "reflink=1"];
 
 const COMMAND_LINE: &str = "console=hvc0 reboot=k panic=1 -- init format";
 const MEMORY_MIB: u64 = 256;
@@ -60,7 +64,7 @@ fn run_with_artifacts(
 }
 
 /// Create and format an empty sparse 0600 ext4 image, verifying artifacts first.
-pub(crate) fn new_image(
+fn new_image(
     path: &Path,
     bytes: u64,
     options: &[impl AsRef<str>],
@@ -80,6 +84,41 @@ pub(crate) fn new_image_with(
     artifacts: &Artifacts<'_>,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<()> {
+    let payload = wire::encode_format(
+        "vdb",
+        wire::Filesystem::Ext4,
+        MKFS_BASE
+            .into_iter()
+            .chain(options.iter().map(AsRef::as_ref)),
+        input.is_some(),
+    );
+    format(path, bytes, &payload, input, artifacts, cancel)
+}
+
+/// Create a sparse 0600 Disk image of `bytes` with an XFS filesystem, its
+/// root owned by `uid:gid`.
+pub(crate) fn new_disk(path: &Path, bytes: u64, (uid, gid): (u32, u32)) -> io::Result<()> {
+    let payload = wire::encode_format(
+        "vdb",
+        wire::Filesystem::Xfs { uid, gid },
+        DISK_MKFS_OPTIONS,
+        false,
+    );
+    run_with_artifacts(None, |artifacts| {
+        format(path, bytes, &payload, None, artifacts, None)
+    })
+}
+
+/// Create `path`, size it and run the `FORMAT` request `payload` on it,
+/// removing it on failure.
+fn format(
+    path: &Path,
+    bytes: u64,
+    payload: &[u8],
+    input: Option<&Path>,
+    artifacts: &Artifacts<'_>,
+    cancel: Option<&AtomicBool>,
+) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     cancel.map_or(Ok(()), pipe::check_cancel)?;
     let sized = fs::OpenOptions::new()
@@ -89,21 +128,14 @@ pub(crate) fn new_image_with(
         .custom_flags(nix::libc::O_NOFOLLOW)
         .open(path)?
         .set_len(bytes);
-    let payload = wire::encode_format(
-        "vdb",
-        MKFS_BASE
-            .into_iter()
-            .chain(options.iter().map(AsRef::as_ref)),
-        input.is_some(),
-    );
-    let made = sized.and_then(|()| run_vm(path, artifacts, FORMAT, &payload, input, cancel));
+    let made = sized.and_then(|()| run_vm(path, artifacts, FORMAT, payload, input, cancel));
     if made.is_err() {
         let _ = fs::remove_file(path);
     }
     made
 }
 
-/// Check and grow an existing ext4 image file to its current backing size.
+/// Grow an unattached Disk's XFS filesystem to its image's current size.
 pub(crate) fn resize_image(path: &Path) -> io::Result<()> {
     run_with_artifacts(None, |artifacts| {
         run_vm(

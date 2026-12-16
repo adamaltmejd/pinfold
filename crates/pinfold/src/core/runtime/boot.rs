@@ -47,7 +47,7 @@ pub(crate) struct Drives {
     attachments: Vec<Attachment>,
 }
 
-pub(crate) use wire::{BootAttachment as Attachment, BootFrame};
+pub(crate) use wire::{AttachmentKind, BootAttachment as Attachment, BootFrame};
 
 impl Drives {
     /// Each mount's host directory is attached as a virtio-fs device.
@@ -60,7 +60,7 @@ impl Drives {
             images.push((super::disk_path(&disk.name)?, !disk.readonly));
             attachments.push(Attachment {
                 device: source,
-                virtiofs: false,
+                kind: AttachmentKind::Xfs,
                 guest: crate::core::plan::guest_path(&disk.guest),
                 writable: !disk.readonly,
                 deferred: false,
@@ -73,7 +73,7 @@ impl Drives {
             let guest = crate::core::plan::guest_path(&mount.guest);
             attachments.push(Attachment {
                 device: tag,
-                virtiofs: true,
+                kind: AttachmentKind::Virtiofs,
                 deferred: generated.contains(&guest),
                 guest,
                 writable,
