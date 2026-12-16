@@ -63,18 +63,6 @@ fn run_with_artifacts(
     })
 }
 
-/// Create and format an empty sparse 0600 ext4 image, verifying artifacts first.
-fn new_image(
-    path: &Path,
-    bytes: u64,
-    options: &[impl AsRef<str>],
-    cancel: Option<&AtomicBool>,
-) -> io::Result<()> {
-    run_with_artifacts(cancel, |artifacts| {
-        new_image_with(path, bytes, options, None, artifacts, cancel)
-    })
-}
-
 /// Create and format a sparse 0600 ext4 image using pre-verified `artifacts`.
 pub(crate) fn new_image_with(
     path: &Path,
@@ -276,7 +264,9 @@ pub(crate) fn tmp_image(image: &Path, cancel: Option<&AtomicBool>) -> io::Result
     if template.is_file() {
         return clone(&template, image);
     }
-    new_image(image, TMP_BYTES, &TMP_MKFS_OPTIONS, cancel)?;
+    run_with_artifacts(cancel, |artifacts| {
+        new_image_with(image, TMP_BYTES, &TMP_MKFS_OPTIONS, None, artifacts, cancel)
+    })?;
     let staging = template.with_extension(format!("ext4.{}", std::process::id()));
     publish_template(image, &template, &staging, false)
 }

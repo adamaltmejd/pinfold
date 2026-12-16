@@ -152,13 +152,6 @@ pub(crate) struct Held {
     key: Option<u64>,
 }
 
-impl Held {
-    /// Hold the connection for the VM's life: the owner's own few.
-    pub(crate) fn keep(mut self) {
-        self.key = None;
-    }
-}
-
 impl Drop for Held {
     fn drop(&mut self) {
         let Some(key) = self.key else { return };
@@ -437,8 +430,8 @@ impl Connector {
         port: u32,
         check: impl Fn() -> io::Result<()>,
     ) -> io::Result<UnixStream> {
-        let (stream, held) = self.connect(port, check)?;
-        held.keep();
+        let (stream, mut held) = self.connect(port, check)?;
+        held.key = None;
         stream.set_nonblocking(true)?;
         Ok(stream)
     }
