@@ -24,8 +24,8 @@ fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
     // The init case moves the initramfs every box boots from, so
     // the cache root, and with it the image store, is the test's own.
     let env = TestEnv::own_cache("protected");
-    let built = run(env.command().args(["build", "--profile", "default"]), BUILD);
-    assert_eq!(built.code, 0, "build --profile default: {built:?}");
+    let built = run(env.command().args(["build", "--profile", "base"]), BUILD);
+    assert_eq!(built.code, 0, "build --profile base: {built:?}");
     // A user profile on base's image, which each project selects.
     let profile = env.config_home().join("pinfold/profiles/e2e-profile");
     fs::create_dir_all(&profile).unwrap();
