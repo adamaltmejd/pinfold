@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 LIMIT = 512 * 1024 * 1024
 # Host os-arch -> (Debian and Go architecture, Linux build machine).
 # The guest root matches the host's architecture and is built natively.
-TARGETS = {"linux-x64": ("amd64", "x86_64"), "darwin-arm64": ("arm64", "aarch64")}
+TARGETS = {"darwin-arm64": ("arm64", "aarch64")}
 # Files taken from these packages outside dpkg: the formatter's XFS tools and
 # the libraries they link. Installing xfsprogs would also bring Python, ICU
 # and device-mapper for tools pinfold never runs (xfs_scrub, xfs_io).
@@ -444,7 +444,7 @@ if __name__ == "__main__":
     ):
         sys.exit(
             "usage: sudo python3 builder-root/build.py OS_ARCH NEW_OUTPUT_DIR\n"
-            "linux-x64 builds on Linux x86_64, darwin-arm64 on Linux aarch64"
+            "darwin-arm64 builds on Linux aarch64"
         )
     curl = tuple(map(int, run("curl", "--version", capture=True).split()[1].split(".")))
     if curl < (8, 4, 0):
