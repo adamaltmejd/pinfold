@@ -50,6 +50,8 @@ grep -qx 'CONFIG_PSI=y' .config
 grep -qx 'CONFIG_USER_NS=y' .config
 grep -qx '# CONFIG_VIRTIO_NET is not set' .config
 grep -qx 'CONFIG_XFS_FS=y' .config
+grep -qx 'CONFIG_ZRAM=y' .config
+grep -qx 'CONFIG_ZRAM_DEF_COMP_LZ4=y' .config
 make -s -j"$(nproc)" "${image##*/}"
 
 cp "$image" "$out/$name"
