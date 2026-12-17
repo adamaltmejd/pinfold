@@ -9,8 +9,8 @@ rm -rf "$cache/pinfold/artifacts/init"
 if [ -d "$cache" ]; then
   cache_kb=$(du -sk "$cache" | awk '{print $1}')
   echo "Test artifact cache: $((cache_kb / 1024)) MiB."
-  if [ "$cache_kb" -gt 8388608 ]; then
-    echo 'Test artifact cache exceeds 8 GiB; resetting it.'
+  if [ "$cache_kb" -gt 16777216 ]; then
+    echo 'Test artifact cache exceeds 16 GiB; resetting it.'
     rm -rf "$cache"
   fi
 fi
