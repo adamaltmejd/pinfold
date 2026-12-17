@@ -56,7 +56,7 @@ rules for changing the repository.
 
 The suite is `crates/e2e`: one test per row of the Guarantees table in
 ARCHITECTURE.md. It runs on the self-hosted Mac runner in CI for every
-same-repo pull request, push to main, nightly pin candidate and release tag.
+same-repo pull request, nightly pin candidate and release tag.
 
 - **End-to-end only.** No unit tests, mocks, runtime stubs, or test-only code
   paths or flags in the binary. A test builds the real binary, starts real

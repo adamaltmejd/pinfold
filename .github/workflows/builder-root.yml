@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - builder-root/**
+      - "!builder-root/README.md"
       - .github/workflows/builder-root.yml
   workflow_dispatch:
 
