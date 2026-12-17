@@ -5,12 +5,12 @@
 # into a new directory.
 
 name = "vmm"
-version = "6.18.57+0e6b14ae71da"
+version = "6.18.57+fa84de540b74"
 
 # guest-kernel/'s build, published by the guest-kernel workflow.
 [[asset]]
 os-arch = "darwin-arm64"
-url = "https://github.com/adamaltmejd/pinfold/releases/download/guest-kernel-6.18.57-0e6b14ae71da/Image-6.18.57"
-sha256 = "06d5a1260e6a4ec784f6dbcf42b446294d13a2701c9a987a3dfcabb1207333dd"
+url = "https://github.com/adamaltmejd/pinfold/releases/download/guest-kernel-6.18.57-fa84de540b74/Image-6.18.57"
+sha256 = "d607417c2b4cb99f8396e59f87fa02d02dc410e9b171778edaa47fec8f70ca8f"
 install = "executable"
 as = "Image"
