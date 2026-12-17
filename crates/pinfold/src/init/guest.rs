@@ -78,6 +78,9 @@ pub fn boot() -> ! {
         Ok(prepared) => prepared,
         Err(error) => fail(&mut host, &error),
     };
+    if let Err(error) = enable_zram() {
+        fail(&mut host, &error)
+    }
     // The service reports ready only once this pipe closes, after PID 1
     // has dropped to its two capabilities.
     let (dropped, dropping) = io::pipe().unwrap_or_else(|error| fail(&mut host, &error));
@@ -341,6 +344,12 @@ fn exec_service(request: &BootRequest, host: UnixStream, mut dropped: io::PipeRe
     // EOF once PID 1 holds only its two capabilities, or has died.
     let _ = dropped.read(&mut [0]);
     drop(dropped);
+    if let Err(error) = thread::Builder::new()
+        .name("early-oom".into())
+        .spawn(early_oom)
+    {
+        die(&format!("start early-oom: {error}"))
+    }
     if let Err(error) = write_frame(&mut host, READY, &[]) {
         die(&format!("report ready: {error}"))
     }
@@ -555,29 +564,178 @@ fn context(what: &str, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{what}: {error}"))
 }
 
+fn meminfo_kib(meminfo: &str, name: &str) -> Option<u64> {
+    meminfo.lines().find_map(|line| {
+        let value = line.strip_prefix(name)?.strip_prefix(':')?;
+        value.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()
+    })
+}
+
+fn psi_avg10(pressure: &str, prefix: &str) -> Option<f64> {
+    pressure
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix))?
+        .split(' ')
+        .find_map(|field| field.strip_prefix("avg10="))?
+        .parse::<f64>()
+        .ok()
+}
+
+/// Enable `/dev/zram0` as swap sized to half of guest RAM (LZ4 default in the
+/// pinned kernel). `/sys` is mounted read-only by `bootstrap::prepare`, so it is
+/// remounted writable only while setting `disksize` and always restored.
+fn enable_zram() -> io::Result<()> {
+    use nix::mount::MsFlags;
+    use std::io::Write;
+
+    let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    if page_size < 4096 {
+        return Err(io::Error::other(format!(
+            "unexpected page size {page_size}"
+        )));
+    }
+    let page_size = page_size as usize;
+    let meminfo = fs::read_to_string("/proc/meminfo")?;
+    let total_kib = meminfo_kib(&meminfo, "MemTotal")
+        .ok_or_else(|| io::Error::other("MemTotal absent from /proc/meminfo"))?;
+    let disksize = (total_kib * 1024 / 2) & !(page_size as u64 - 1);
+    if disksize < 2 * page_size as u64 {
+        return Err(io::Error::other("guest memory too small for zram"));
+    }
+
+    let base = MsFlags::MS_REMOUNT | MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC;
+    nix::mount::mount(None::<&str>, "/sys", None::<&str>, base, None::<&str>)
+        .map_err(|error| context("remount /sys writable for zram", error.into()))?;
+    let sized = fs::write("/sys/block/zram0/disksize", disksize.to_string())
+        .map_err(|error| context("write /sys/block/zram0/disksize", error));
+    let ro = nix::mount::mount(
+        None::<&str>,
+        "/sys",
+        None::<&str>,
+        base | MsFlags::MS_RDONLY,
+        None::<&str>,
+    )
+    .map_err(|error| context("remount /sys read-only after zram", error.into()));
+    sized?;
+    ro?;
+
+    // Minimal Linux swap v1 header (<linux/swap.h>) so no mkswap binary is needed.
+    let last_page = u32::try_from(disksize / page_size as u64 - 1)
+        .map_err(|_| io::Error::other("zram disksize exceeds swap v1 page count"))?;
+    let mut header = vec![0u8; page_size];
+    header[1024..1028].copy_from_slice(&1u32.to_ne_bytes());
+    header[1028..1032].copy_from_slice(&last_page.to_ne_bytes());
+    header[page_size - 10..].copy_from_slice(b"SWAPSPACE2");
+    {
+        let mut dev = fs::OpenOptions::new().write(true).open("/dev/zram0")?;
+        dev.write_all(&header)?;
+    }
+    // Safety: `/dev/zram0` is a NUL-terminated path pointing to the initialized swap device.
+    if unsafe { libc::swapon(c"/dev/zram0".as_ptr(), 0) } < 0 {
+        return Err(context("swapon /dev/zram0", io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// Kill the single highest-RSS eligible process in the work cgroup when the
+/// guest is stuck in sustained memory thrash after the balloon has deflated.
+/// Runs inside the unprivileged exec service (`oom_score_adj` -1000) so PID 1
+/// keeps only `CAP_SYS_ADMIN` and `CAP_SYS_TIME`.
+fn early_oom() {
+    const PSI_THRESHOLD: f64 = 50.0;
+    const TRIGGER_TICKS: u32 = 10;
+    const COOLDOWN: Duration = Duration::from_secs(15);
+
+    let self_pid = process::id();
+    let mut high_ticks = 0u32;
+    let mut cooldown_until: Option<Instant> = None;
+
+    loop {
+        thread::sleep(SAMPLE_INTERVAL);
+        if cooldown_until.is_some_and(|until| Instant::now() < until) {
+            high_ticks = 0;
+            continue;
+        }
+        let Ok(meminfo) = fs::read_to_string("/proc/meminfo") else {
+            continue;
+        };
+        let Ok(pressure) = fs::read_to_string("/proc/pressure/memory") else {
+            continue;
+        };
+        let (Some(total), Some(avail), Some(full_avg10)) = (
+            meminfo_kib(&meminfo, "MemTotal"),
+            meminfo_kib(&meminfo, "MemAvailable"),
+            psi_avg10(&pressure, "full "),
+        ) else {
+            continue;
+        };
+        let balloon = meminfo_kib(&meminfo, "Balloon").unwrap_or(0);
+        if balloon == 0 && full_avg10 >= PSI_THRESHOLD && avail.saturating_mul(20) < total {
+            high_ticks += 1;
+        } else {
+            high_ticks = 0;
+            continue;
+        }
+        if high_ticks < TRIGGER_TICKS {
+            continue;
+        }
+        if let Some((pid, mem_kib)) = heaviest_work_process(self_pid) {
+            let comm = fs::read_to_string(format!("/proc/{pid}/comm"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|_| "?".to_string());
+            // Safety: `pid` is a live process in the work cgroup, owned by the box user.
+            if unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } == 0 {
+                let mem_mib = mem_kib / 1024;
+                eprintln!(
+                    "pinfold init: early-oom: killed pid {pid} ({comm}), mem {mem_mib} MiB, psi full avg10={full_avg10:.1}%"
+                );
+                cooldown_until = Some(Instant::now() + COOLDOWN);
+            }
+            high_ticks = 0;
+        }
+    }
+}
+
+fn heaviest_work_process(self_pid: u32) -> Option<(u32, u64)> {
+    let procs = fs::read_to_string(format!("{WORK}/cgroup.procs")).ok()?;
+    let mut best: Option<(u32, u64)> = None;
+    for line in procs.lines() {
+        let Ok(pid) = line.trim().parse::<u32>() else {
+            continue;
+        };
+        if pid <= 1 || pid == self_pid {
+            continue;
+        }
+        let Ok(adj) = fs::read_to_string(format!("/proc/{pid}/oom_score_adj")) else {
+            continue;
+        };
+        if adj.trim().parse::<i32>().ok() == Some(-1000) {
+            continue;
+        }
+        let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status")) else {
+            continue;
+        };
+        let total = meminfo_kib(&status, "VmRSS")
+            .unwrap_or(0)
+            .saturating_add(meminfo_kib(&status, "VmSwap").unwrap_or(0));
+        if total > 0 && best.is_none_or(|(_, best_total)| total > best_total) {
+            best = Some((pid, total));
+        }
+    }
+    best
+}
+
 /// A memory stream sample (Memory): `/proc/meminfo`'s MemAvailable and
 /// Balloon in KiB, and memory PSI's `some avg10` in hundredths of a
 /// percent, each a u64. None when one is unreadable.
 fn memory_sample() -> Option<Vec<u8>> {
     let meminfo = fs::read_to_string("/proc/meminfo").ok()?;
-    let kib = |name: &str| {
-        meminfo.lines().find_map(|line| {
-            let value = line.strip_prefix(name)?.strip_prefix(':')?;
-            value.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()
-        })
-    };
     let pressure = fs::read_to_string("/proc/pressure/memory").ok()?;
-    let avg10 = pressure
-        .lines()
-        .find_map(|line| line.strip_prefix("some "))?
-        .split(' ')
-        .find_map(|field| field.strip_prefix("avg10="))?
-        .parse::<f64>()
-        .ok()?;
+    let avg10 = psi_avg10(&pressure, "some ")?;
     let mut payload = Vec::new();
     for value in [
-        kib("MemAvailable")?,
-        kib("Balloon")?,
+        meminfo_kib(&meminfo, "MemAvailable")?,
+        meminfo_kib(&meminfo, "Balloon")?,
         (avg10 * 100.0) as u64,
     ] {
         payload.extend(value.to_be_bytes());

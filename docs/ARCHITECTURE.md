@@ -710,6 +710,15 @@ size and memory PSI that PID 1 streams each second over the box's vsock
 triggers no shrink until the first full deflate; after it, the next
 pressure spell shrinks the guest back toward its use.
 
+Each box VM initializes `/dev/zram0` as LZ4-compressed swap at half of guest
+RAM during boot (no host disk writes). When the balloon is at 0, `MemAvailable`
+is below 5% of `MemTotal`, and `/proc/pressure/memory` `full avg10` stays at or
+above 50% for 10 consecutive seconds, the exec service sends `SIGKILL` to the
+single process in `/sys/fs/cgroup/work` with the highest `VmRSS` plus `VmSwap`
+whose `oom_score_adj` is not `-1000`, then waits 15 s before killing again. This cuts short memory-thrash
+stalls without adding `CAP_KILL` to PID 1 or killing the exec service or
+sibling processes.
+
 ### Time
 
 A box's wall clock follows the host's. From ready, the box owner sends
