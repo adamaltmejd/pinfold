@@ -22,7 +22,13 @@ Requires macOS 26+ on Apple silicon. No Docker, Podman, or `sudo` is needed—pi
 
 ## Install
 
-Download the `aarch64-apple-darwin` binary and `SHA256SUMS` from [GitHub Releases](https://github.com/adamaltmejd/pinfold/releases), verify, and install:
+With [Homebrew](https://brew.sh):
+
+```sh
+brew install adamaltmejd/tap/pinfold
+```
+
+Or download the `aarch64-apple-darwin` binary and `SHA256SUMS` from [GitHub Releases](https://github.com/adamaltmejd/pinfold/releases), verify, and install:
 
 ```sh
 shasum -a 256 -c --ignore-missing SHA256SUMS
@@ -36,7 +42,7 @@ The binary is ad-hoc signed, not notarized. Clear quarantine after a browser dow
 xattr -d com.apple.quarantine ~/.local/bin/pinfold
 ```
 
-Upgrade later with `pinfold update` (`--check` checks without installing; stop running boxes first).
+Upgrade later with `brew upgrade pinfold` (or `pinfold update` for manual installs; `--check` checks without installing—stop running boxes first).
 
 ## Quickstart
 
