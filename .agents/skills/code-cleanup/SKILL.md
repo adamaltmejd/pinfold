@@ -23,7 +23,7 @@ git log --oneline "$last"..HEAD | wc -l
 git diff --shortstat "$last"..HEAD
 git diff --shortstat "$last"..HEAD -- crates
 wc -l $(git ls-files '*.rs') | sort -rn | head -5
-wc -l docs/ARCHITECTURE.md
+wc -l -c docs/ARCHITECTURE.md docs/guarantees.md docs/spec/*.md
 ```
 
 Count written tickets opened by this pass in its report. Record the suite's
@@ -41,16 +41,14 @@ These answer without judgment. Run them first.
   warning is a finding.
 - **Trace tables.** Three, built with `rg`, kept in the scratchpad, by
   one subagent on the docs' tier (the work is lookup, not judgment): every key
-  `pi/config.rs` reads, to its line under `## Configuration`, to the test
-  that sets it; every verb and flag `cli/` (`cli.rs` and `cli/*.rs`) parses, to its line under `## CLI`, to a test; every
-  guarantee row, to its test. A row with a gap
+  `pi/config.rs` reads, to its line under `## Configuration` (`docs/spec/projects.md`), to the test
+  that sets it; every verb and flag `cli/` (`cli.rs` and `cli/*.rs`) parses, to its line under `## CLI` (`docs/spec/projects.md`) or its owning spec, to a test; every
+  guarantee row in `docs/guarantees.md`, to its test. A row with a gap
   is a finding: code without a spec line is yagni, and a spec line without
   a test is either an untested guarantee or a line to cut.
-- **Deferrals.** `rg -n -i 'TODO|FIXME|XXX|revisit' crates share` and the
-  `## Open questions` list in ARCHITECTURE.md. A TODO is a violation
+- **Deferrals.** `rg -n -i 'TODO|FIXME|XXX|revisit' crates share`. A TODO is a violation
   (follow-up work is a ticket). A revisit trigger that has fired, or one
-  that names no trigger, is a finding. An open question the suite now
-  answers is closed in the spec pass.
+  that names no trigger, is a finding.
 
 ## 2. Read, one agent per module, in parallel
 
@@ -67,12 +65,12 @@ the tier below that (in Claude, Sonnet), never the smallest. Modules:
 `core/clean` with `core/image` and `core/artifacts`, `dirs` and `init/`,
 `pi/` (including `pi/config.rs` and `pi/session/`),
 `crates/e2e/src/lib.rs`, and the spec
-(ARCHITECTURE.md, `profile/`). The test files are the
+(docs/ARCHITECTURE.md, `docs/guarantees.md`, `docs/spec/*.md`, `profile/`). The test files are the
 `test-audit` skill's: run its sweep in the same message and merge its
 list into step 3.
 
 Each prompt carries: the module's file paths; an instruction to read
-ARCHITECTURE.md and AGENTS.md first and the module's files whole; the
+`docs/ARCHITECTURE.md`, its relevant `docs/spec/*.md` file(s), and `AGENTS.md` first and the module's files whole; the
 step 1 findings that touch it; and the rest of this section verbatim,
 from "The agent hunts" to the closing `Lean already.` The agent hunts
 what the spec does not ask for, what the platform already does, and what
@@ -149,7 +147,7 @@ Then sort each into one of three piles.
   touches a control, removes a feature, or deletes a guarantee row. These
   are spec changes. Put them in one list with the spec line each would
   change and the reason, and stop there until he answers. A yes lands as
-  an ARCHITECTURE.md edit in the same commit as the deletion.
+  a spec file edit in the same commit as the deletion.
 - **Rejected.** Everything else, each with the condition that would re-admit
   it. This list goes in the report; it is what stops the same finding
   returning next pass.

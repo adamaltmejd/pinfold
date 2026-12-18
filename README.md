@@ -127,7 +127,7 @@ Blocked requests return `403` with a `Proxy-Status: pinfold` header (`curl -v` s
   ]
   ```
 
-  Writable shares let the box modify host files and Git history. Keep them narrow—see [Threat model](docs/ARCHITECTURE.md#threat-model).
+  Writable shares let the box modify host files and Git history. Keep them narrow—see [Threat model](docs/spec/threat-model.md).
 
 ## Configuration and profiles
 
@@ -150,7 +150,7 @@ pinfold profile new mine
 pinfold build --profile mine
 ```
 
-Custom profiles live in `~/.config/pinfold/profiles/<name>/` (add packages in `Containerfile`, default `$HOME` files in `home/`, and an optional `home.sh` setup script). Rebuild when agents need updating with `pinfold build myproj`. See [Configuration](docs/ARCHITECTURE.md#configuration) and [Profiles](docs/ARCHITECTURE.md#profiles) for all keys and precedence rules.
+Custom profiles live in `~/.config/pinfold/profiles/<name>/` (add packages in `Containerfile`, default `$HOME` files in `home/`, and an optional `home.sh` setup script). Rebuild when agents need updating with `pinfold build myproj`. See [Configuration](docs/spec/projects.md#configuration) and [Profiles](docs/spec/images.md#profiles) for all keys and precedence rules.
 
 ## Common commands
 
@@ -190,6 +190,6 @@ pinfold disk rm pin-myproj-project
   install -m 0755 target/release/pinfold ~/.local/bin/pinfold
   ```
 - **Delegating from another agent:** See [skills/pinfold-delegate/SKILL.md](skills/pinfold-delegate/SKILL.md). Keep the box running (`pinfold start NAME`) if you plan to `pinfold cp` outputs after a command exits.
-- **Rex terminal integration:** If you install the Linux Rex server in your profile and run `pinfold start NAME` inside the Mac Rex app (with Remote Control off), pinfold relays the guest session into Rex, where clicking a `localhost` URL forwards it to your Mac browser. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#pi-layer).
+- **Rex terminal integration:** If you install the Linux Rex server in your profile and run `pinfold start NAME` inside the Mac Rex app (with Remote Control off), pinfold relays the guest session into Rex, where clicking a `localhost` URL forwards it to your Mac browser. See [docs/spec/projects.md#rex-relay](docs/spec/projects.md#rex-relay).
 - **Fake-IP DNS proxies:** The proxy blocks destinations in `198.18.0.0/15`. If you use a host fake-IP proxy (such as Surge or Clash), disable fake-IP for pinfold's hosts.
 - **State and specification:** Disks and runtime state live under `~/.local/state/pinfold` (requires APFS). For the full specification—including the programmatic `pinfold box` / `pinfold image` interface, disk internals, memory management, threat model, and guarantees—see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

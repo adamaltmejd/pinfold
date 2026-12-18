@@ -14,7 +14,7 @@ use crate::core::profile::Profile;
 use crate::dirs;
 use crate::formatting::terminal_text;
 
-/// The built-in defaults (ARCHITECTURE.md, Configuration).
+/// The built-in defaults (docs/spec/projects.md, Configuration).
 pub(crate) const DEFAULT_PROFILE: &str = "default";
 const DEFAULT_CPUS: u32 = 4;
 const DEFAULT_MEMORY: &str = "8G";
