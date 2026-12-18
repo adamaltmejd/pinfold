@@ -1,4 +1,13 @@
-# pinfold
+<p align="center">
+  <img src="docs/logo.png" alt="pinfold logo: a wind-up sheep typing on a laptop inside a stone pen" width="220" />
+</p>
+
+<h1 align="center">pinfold</h1>
+
+<p align="center">
+  <strong>Keep coding agents safely in the fold.</strong><br />
+  <em>pin·fold</em> (n.) — a walled enclosure for stray animals; a pound.
+</p>
 
 Run coding agents—such as Claude Code, Codex, and Pi—inside isolated Linux micro-VMs on Apple silicon Macs. Give an agent autonomy without handing it your Mac's files, SSH keys, API keys, or unrestricted internet.
 
@@ -179,6 +188,17 @@ pinfold stop myproj
 pinfold disk rm pin-myproj-home
 pinfold disk rm pin-myproj-project
 ```
+
+## How it compares
+
+| | **pinfold** | **[Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) (`sbx`)** | **[wrap](https://github.com/tobi/wrap)** | **Claude Code / Codex built-in** |
+|---|---|---|---|---|
+| **Platforms** | macOS 26+ (Apple silicon) | macOS 14+ (Apple silicon), Windows 11, Linux (KVM), cloud | Linux (macOS WIP) | macOS, Linux, Windows |
+| **Isolation** | Linux micro-VM (`Virtualization.framework`); single binary | Linux micro-VM (`Hypervisor.framework` / WHP / KVM); standalone CLI | Arch Linux micro-VM | OS-level process sandbox (Seatbelt, bubblewrap/Landlock, restricted tokens); shares host kernel |
+| **Workspace default** | Isolated sparse APFS disks; `cp` or explicit `mounts` for host files | Direct read-write mount (optional `--clone` or mountless) | Direct mount of current directory at `/home/user/workspace` | Direct host directory (writes restricted to workspace) |
+| **Network** | Loopback-only guest; per-box allowlisting host proxy | Configurable deny/allowlist firewall | Default-deny with hostname allowlist | Disabled or allowlisted for sandboxed commands |
+| **Secrets** | Host-side injection via login/proxy routes (env vars or `op://`) | Host-side proxy injects API keys | Host-side header injection with scoped pseudo-tokens | No VM boundary; relies on host/env hygiene |
+| **Pick it when…** | You want a single open-source macOS binary with isolated project disks and `Containerfile` profiles | You need a private Docker daemon inside the sandbox, cross-platform, or cloud | You want `cd repo && wrap` on Arch with Linux support | You want zero VM boot overhead and native host tools |
 
 ## Advanced
 
