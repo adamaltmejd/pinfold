@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Repin repository dependencies and tools (ARCHITECTURE.md, Pinned artifacts).
+"""Repin repository dependencies and tools (docs/spec/operations.md, Pinned artifacts).
 
 Policy:
 - The host helper, Rust and Cargo pins move only with a

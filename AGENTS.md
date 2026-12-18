@@ -1,21 +1,24 @@
 # pinfold
 
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) is the spec, and it is binding.
-`docs/archive/` is dated history, not a spec. This file holds the working
-rules for changing the repository.
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
+[docs/guarantees.md](docs/guarantees.md), and `docs/spec/*.md` are the spec, and
+they are binding. `docs/archive/` and `docs/investigations/` are dated history
+and evidence, not a spec. This file holds the working rules for changing the
+repository.
 
 ## Rules
 
-- Implement the spec. A design change updates ARCHITECTURE.md in the same
-  commit. Follow-up work is a written ticket, not a TODO in code.
-- Living docs (README.md, ARCHITECTURE.md, this file) state the current
-  contract only, tersely. Evidence, measurements and rationale go to a new
-  dated file, `docs/archive/YYYY-MM-DD-topic.md`. Archive files are never
-  updated to track the present.
+- Implement the spec. A design change updates the relevant spec file in the
+  same commit. Follow-up work is a written ticket, not a TODO in code.
+- Living docs (README.md, the spec files, this file) state the current
+  contract tersely, along with brief motivation for design decisions and
+  controls. Evidence, measurements, and dated history go to a new dated file,
+  `docs/archive/YYYY-MM-DD-topic.md`. Archive files are never updated to track
+  the present.
 - Build the smallest thing that meets the spec. No speculative abstractions,
   compatibility paths, or speedups that haven't been measured to matter.
   Delete rather than keep.
-- The controls in ARCHITECTURE.md (Always applied, the proxy rules, the
+- The controls in the spec (Always applied, the proxy rules, the
   threat model's controls) are exact. Weakening one is a spec change, never an
   implementation detail.
 - Security lives in the pinfold binary. Nothing in an image, the profile or
@@ -37,11 +40,11 @@ rules for changing the repository.
   `test-audit`'s sweep: a whole-tree read for yagni, duplication, wrong-altitude fixes,
   unmeasured cost and assertion blocks under the bar, landed one commit
   per module, or recorded as a written ticket when a module needs rework; then the
-  operator's spec pass over ARCHITECTURE.md and
-  README.md (cut restatement and rationale, reconcile the guarantees
-  table with the tests). The pass
+  operator's spec pass over the spec files (`docs/ARCHITECTURE.md`,
+  `docs/guarantees.md`, `docs/spec/*.md`) and `README.md` (cut restatement and
+  history, reconcile `docs/guarantees.md` with the tests). The pass
   reports the release's delete/add ratio, the largest source file,
-  ARCHITECTURE.md's line count and how many findings became written
+  total spec line and byte counts, and how many findings became written
   tickets, in a dated `docs/archive` file.
   Patch releases and nightly dependency and toolchain pin releases
   inherit that audit from the latest minor or major release. No unreleased
@@ -55,7 +58,8 @@ rules for changing the repository.
 ## Tests
 
 The suite is `crates/e2e`: one test per row of the Guarantees table in
-ARCHITECTURE.md. It runs on the self-hosted Mac runner in CI for every
+`docs/guarantees.md` (indexed in `docs/ARCHITECTURE.md`). It runs on the
+self-hosted Mac runner in CI for every
 same-repo pull request, nightly pin candidate and release tag.
 
 - **End-to-end only.** No unit tests, mocks, runtime stubs, or test-only code
@@ -64,7 +68,7 @@ same-repo pull request, nightly pin candidate and release tag.
   egress log) or acts from inside through `pinfold box exec`. The e2e crate
   never imports pinfold's internals; its only seams are a user's: the CLI,
   env vars, pinfold's host configuration, and the box spec.
-- **A fixed list.** One test per guarantee in ARCHITECTURE.md, named for it
+- **A fixed list.** One test per guarantee in `docs/guarantees.md`, named for it
   (`box_has_no_network_but_loopback`, not `test_network_3`). A new test needs a new
   guarantee. A bug is a scenario its guarantee was missing: the fix extends
   that test and adds none. A critical bug no guarantee covers is a missing

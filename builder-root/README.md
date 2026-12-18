@@ -86,7 +86,7 @@ mkdir -p "$cache"
 install -m 600 "$archive" "$cache/pinfold-builder-darwin-arm64-$digest.tar.gz"
 ```
 
-See [Pinned artifacts](../docs/ARCHITECTURE.md#pinned-artifacts) for how the
+See [Pinned artifacts](../docs/spec/operations.md#pinned-artifacts) for how the
 CLI acquires, verifies, and installs the bootstrap; remove `darwin-arm64/` to
 reinstall after `builder-integrity`. Completed images launch without this
 bootstrap.
