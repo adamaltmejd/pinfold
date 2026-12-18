@@ -70,6 +70,7 @@ pub(super) async fn confirm_first_run(
     command: Option<&str>,
     signals: &mut Signals,
 ) -> io::Result<Option<String>> {
+    forward_diagnostics("Welcome to the fold.", signals).await?;
     let Some(profile) = setup_profile(signals).await? else {
         return Ok(None);
     };
