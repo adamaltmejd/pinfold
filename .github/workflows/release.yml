@@ -164,3 +164,39 @@ jobs:
           gh release create "v$VERSION" \
             --notes-from-tag \
             dist/pinfold-* dist/SHA256SUMS
+
+      - name: Checkout Homebrew tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: adamaltmejd/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Update Homebrew formula
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          sha="$(awk -v f="pinfold-${VERSION}-aarch64-apple-darwin" '$2 == f { print $1 }' dist/SHA256SUMS)"
+          if [ -z "$sha" ]; then
+            echo "missing checksum for pinfold-${VERSION}-aarch64-apple-darwin" >&2
+            exit 1
+          fi
+          formula=homebrew-tap/Formula/pinfold.rb
+          sed -i \
+            -e "s|releases/download/v[^/]*/pinfold-[^\"/]*-aarch64-apple-darwin|releases/download/v${VERSION}/pinfold-${VERSION}-aarch64-apple-darwin|" \
+            -e "s|^  version \".*\"$|  version \"${VERSION}\"|" \
+            -e "s|^  sha256 \".*\"$|  sha256 \"${sha}\"|" \
+            "$formula"
+          grep -Fq "version \"${VERSION}\"" "$formula"
+          grep -Fq "sha256 \"${sha}\"" "$formula"
+          cd homebrew-tap
+          if git diff --quiet Formula/pinfold.rb; then
+            echo "Formula/pinfold.rb already at ${VERSION}"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Formula/pinfold.rb
+          git commit -m "pinfold ${VERSION}"
+          git pull --rebase origin main
+          git push origin main
