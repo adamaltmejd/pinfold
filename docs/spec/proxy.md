@@ -1,3 +1,5 @@
+# Egress proxy
+
 Per-box egress proxy: listener, allowlist validation, DNS/IP refusals, HTTP/1.1 framing, TLS interception, routes, and audit log. Back to [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 ## Overview and listener

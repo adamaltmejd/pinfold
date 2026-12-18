@@ -76,7 +76,7 @@ Refusal or EOF before confirmation exits `125` without creating the file. If ano
 
 Precedence: **environment > project `pinfold.toml` > selected profile `pinfold.toml` > built-in defaults**.
 
-Each key takes the highest layer that sets it, including lists (`allow = []` allows nothing). Exceptions and rules:
+Each key takes the highest layer that sets it; a list replaces the ones below it (`allow = []` allows nothing). Exceptions and rules:
 
 - **`extra_allow`:** Project file only. Appends deduplicated entries to the selected profile's `allow` (empty when unset). Combining `allow` and `extra_allow` in the project file refuses as `spec`. A set `PINFOLD_ALLOW` still replaces the resulting list.
 - **`env`:** Merges name by name across layers, so a name set by a lower layer cannot be unset above it. A configured `HOME` is ignored (the project box sets it, like always-applied names) and omitted from `config --json`.
@@ -165,8 +165,8 @@ Resolution follows symlinked ancestors, including missing suffixes. `-- CMD` and
 | `pinfold update [--check]` | Check for a release, or download and install it | [operations.md](operations.md#updates) |
 | `pinfold config [NAME] [--json]` | Selected project settings and image | [Configuration](#configuration) |
 | `pinfold config edit [NAME]` | Create project config if missing and open in `$VISUAL` or `$EDITOR` | [Configuration](#configuration) |
-| `pinfold events [NAME] [--limit N] [--after CURSOR] [--follow] [--json]` | Egress events for the project's running or latest box | [proxy.md](proxy.md) |
-| `pinfold stat [NAME] [--json]` | Memory, PIDs, and OOM kills for the project's running box | [runtime.md](runtime.md) |
+| `pinfold events [NAME] [--limit N] [--after CURSOR] [--follow] [--json]` | Egress events for the project's running or latest box | [box.md](box.md#run-records) |
+| `pinfold stat [NAME] [--json]` | Memory, PIDs, and OOM kills for the project's running box | [box.md](box.md#process-interface) |
 | `pinfold box …` | Boxes from a box spec | [box.md](box.md) |
 | `pinfold image build\|rm NAME … [--json]` | Build or retire a caller image | [images.md](images.md#caller-images-image-build-and-image-rm) |
 
@@ -178,7 +178,7 @@ Resolution follows symlinked ancestors, including missing suffixes. `-- CMD` and
 - **UTF-8:** Arguments must be UTF-8.
 - **Output and escaping:** Report commands use human output unless `--json` is requested, even when stdout is redirected. The box protocol and guest stdio retain their own output contracts. Host paths and box text in human reports and diagnostics are control-character escaped; JSON uses normal serialization.
 - **`SIGPIPE`:** When stdout's reader closes early, `box`, `disk`, `image`, `clean`, `build`, and `update` finish their work quietly with their own exit status. Other commands, and every command's help, die of `SIGPIPE` (or exit `141` where blocked) without a diagnostic.
-- **Exit codes:** Project infrastructure failures exit `125` (distinct from generic `1` command/build failures).
+- **`start` and `stop`:** Take at most a project name; neither prints to stdout on success. A project infrastructure failure exits `125`.
 
 ### `list` and `doctor`
 

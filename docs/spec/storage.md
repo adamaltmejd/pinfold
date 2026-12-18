@@ -1,3 +1,5 @@
+# Storage
+
 Mounts, share admission, XFS disks, the disk CLI, and guest-to-host copy-stream validation. Back to [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 ## Mounts and share admission
@@ -24,7 +26,7 @@ Mounts, share admission, XFS disks, the disk CLI, and guest-to-host copy-stream 
 
 ### Format, templates, and durability
 
-- Each disk is an XFS image with reflink at `~/.local/state/pinfold/disks/<name>.xfs`, mode `0600`, formatted with `mkfs.xfs -m reflink=1` in the formatter VM. It has no labels and no owner beyond its attachments, and belongs to one state root (another root naming the same disk gets its own).
+- Each disk is an XFS image with reflink at `~/.local/state/pinfold/disks/<name>.xfs`, mode `0600`, formatted with `mkfs.xfs -m reflink=1` in the formatter VM. It has no labels and no owner beyond its attachments; its file, its attachments, and its records belong to one state root (another root naming the same disk gets its own).
 - Each start's `/tmp` is an APFS clone of a 64 GiB template in the state root. Each 24 GiB build or converter work disk is an APFS clone of its builder cache template (formatted when absent, or directly off APFS).
 - `pinfold disk list` reads each filled disk's primary XFS superblock on the host to report filesystem used/free bytes and inode usage (advisory while attached writable).
 - The next `up` naming a disk pinfold created whose box never reached `ready` treats it as absent, removes it, and recreates it.
@@ -50,7 +52,7 @@ Free extents of at least 1 MiB are returned to the host on the next stop pinfold
 
 `disk` prints human-readable output by default (sizes in B, KiB, MiB, and GiB as appropriate). A trailing `--json` selects structured output.
 
-### `disk list`
+### `disk list [--json]`
 
 Shows each disk's allocated storage, capacity, clean state, attachments, and recorded project name (for project disks when recorded in project state; none for caller-created disks or a disk whose project state is gone).
 
@@ -60,7 +62,7 @@ Shows each disk's allocated storage, capacity, clean state, attachments, and rec
 {"name":NAME,"size":BYTES,"allocated":BYTES,"used":BYTES|null,"free":BYTES|null,"inodes_used":N|null,"inodes_total":N|null,"attached":[{"box":NAME,"readonly":BOOL}],"clean":BOOL}
 ```
 
-### `disk resize NAME SIZE`
+### `disk resize NAME SIZE [--json]`
 
 Grows an unattached, clean disk offline (`<n>G`, `n >= 1`, no-op when equal):
 
@@ -75,7 +77,7 @@ Attached, missing or unfilled, unclean, and smaller target sizes are refused. Wi
 {"event":"refused","disk":NAME,"reason":"disk-in-use"|"disk-missing"|"disk-unclean"|"spec","detail":TEXT}
 ```
 
-### `disk rm`
+### `disk rm NAME|--all [--json]`
 
 - `disk rm NAME` removes a disk no box attaches and exits 0 if absent; an attached disk refuses as `disk-in-use`, exit 1.
 - `disk rm --all` snapshots the managed disks in this state root and attempts each ordinary removal. Attached disks stay intact; failures do not stop other removals, and any failure exits 1. Disks created after the snapshot are outside that pass; removal is not atomic across disks.
@@ -88,7 +90,7 @@ With `--json`:
 {"event":"failed","disk":NAME,"detail":TEXT}
 ```
 
-### `disk export NAME DEST [--image IMAGE]`
+### `disk export NAME DEST [--image IMAGE] [--json]`
 
 Copies a stopped disk's files into a new host directory (explicitly requested untrusted bytes):
 
@@ -104,7 +106,7 @@ Copies a stopped disk's files into a new host directory (explicitly requested un
 
 ## Copy-stream validation
 
-Canonical untrusted guest-to-host transfer contract used by `disk export`, `box cp` (box-to-host), and the formatter.
+Canonical untrusted guest-to-host transfer contract used by `disk export` and `box cp` (box-to-host). (The formatter uses the same stream format host→guest; see [images.md](images.md#roles-and-lifecycle).)
 
 | Limit | Value |
 |---|---|
@@ -112,7 +114,7 @@ Canonical untrusted guest-to-host transfer contract used by `disk export`, `box 
 | Path or symlink target | 4,096 bytes |
 | Path/target metadata total | 16 MiB |
 | File contents (per file and total) | 64 GiB |
-| Deadline | 300 s after box startup |
+| Deadline (`disk export` only) | 300 s after box startup |
 
 - **Rejection:** invalid framing, truncation, duplicate paths, ancestor or host-name collisions, special files, and traversal fail.
 - **Symlinks:** copied as links, never followed on the host.
@@ -127,5 +129,5 @@ Copies a file, symlink, or directory recursively between the host and a running 
 - `-` on the host side streams a single regular file from stdin or to stdout.
 - Copying into an existing directory places the source inside it.
 - Existing destinations refuse with `destination-exists` unless `--force` (`-f`) is given (unlike `disk export`, which never overwrites `DEST`).
-- Box-to-host copies validate the untrusted guest stream under the rules above without following symlinks on the host.
+- Box-to-host copies validate the untrusted guest stream under the path, entry, size, symlink, mode, and staging rules above (without `disk export`'s 300 s post-startup deadline) and never follow symlinks on the host.
 - On an absent box, `box cp` exits 3 with `pinfold box cp: no box named ...`, like `exec`.

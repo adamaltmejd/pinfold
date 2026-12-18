@@ -1,3 +1,5 @@
+# Login routes
+
 Agent login routes: shared credential-isolation rules, generated configuration mounts, and provider contracts. Back to [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 ## Shared login-route rules

@@ -1,7 +1,8 @@
 # Guarantees
 
-Each guarantee maps 1:1 to a test in `crates/e2e/tests/e2e/*.rs`. Row numbers
-are stable (gaps are cut rows); each test's sabotage lives in its comment. See
+Each guarantee maps 1:1 to a test in `crates/e2e/tests/e2e/*.rs`, with its
+positive control in the same run. Row numbers are stable (gaps are cut rows);
+each test's sabotage lives in its comment. See
 [ARCHITECTURE.md](ARCHITECTURE.md) and `AGENTS.md` for testing policy.
 
 <a id="g1"></a>
@@ -123,7 +124,8 @@ are stable (gaps are cut rows); each test's sabotage lives in its comment. See
     and makes the disk's root mode `0700`; after the stop, the image's allocated
     bytes on the host are at least 240 MiB below where they stood after the
     delete.
-  - Shrinking back from `2G` to `1G` is refused `spec`.
+  - After that trim and an offline `disk resize` from `1G` to `2G`, shrinking
+    back from `2G` to `1G` is refused `spec`.
   - After the last box, `disk rm` removes the image file.
 - **Positive control:**
   - A file one box writes is read by the next box that attaches the disk.
@@ -190,8 +192,8 @@ are stable (gaps are cut rows); each test's sabotage lives in its comment. See
     `Connection` nomination, through each route, including the generated rewrite
     of a `git@github.com:` remote and a followed `upload_url`: each fixture
     receives only the host's credential.
-  - A credential query (`Access_token`) gets `403` logged
-    `login credential query` with no upstream request.
+  - A credential query (`Access_token`) gets `403` `login credential query` with
+    no upstream request.
   - No route credential (plain, hex, or as the GitHub Basic value) appears in
     the box's environment, any file it can read, its home disk, or the egress
     log.
@@ -234,7 +236,8 @@ are stable (gaps are cut rows); each test's sabotage lives in its comment. See
 
 - **Test:** `crates/e2e/tests/e2e/build.rs::image_work_stays_in_its_own_vm`
 - **Contract:** A build's `RUN` steps have no network but the build's proxy,
-  which refuses the egress proxy's refused addresses.
+  which refuses the egress proxy's refused addresses
+  ([spec/proxy.md#dns-and-ip-refusals](spec/proxy.md#dns-and-ip-refusals)).
 - **Scenario:**
   - In one build, a `RUN` step's direct connection to a public address,
     bypassing the proxy, fails.

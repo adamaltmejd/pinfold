@@ -157,11 +157,11 @@ Removes every pinfold box on the host whose `up` is gone and no VM holds. Report
 - **`memory`**: whole number followed by `M` or `G`, at least `256M`; anything else is refused as `spec`, naming it.
 - **`cpus`**: positive integer (floats excluded); anything else is refused as `spec`, naming it.
 - **Unknown keys**: an unknown key at any level of the spec is refused as `spec`, naming the key; pinfold never applies a spec partially.
-- **Egress spec validation**: see [proxy.md](proxy.md) for full proxy rules. In brief: string route values must be `host:port` (port `1`–`65535`); `egress.allow` entries ending in `.` are refused as `spec`; suffix entries `.X` are refused as `spec` when `X` is a public suffix or has one below it in the pinned Public Suffix List (counting `*.` or `!` as the name after it; exact names unchecked; `xn--` labels refused the same way).
+- **Egress spec validation**: see [proxy.md](proxy.md#allowlist-and-route-validation) for `host:port`, trailing-`.`, and Public Suffix List rules.
 
 ## Secret resolution (`from` and `op://`)
 
-- `env` is exact apart from always-applied values ([threat-model.md](threat-model.md)); nothing is inherited from the caller.
+- `env` is exact apart from always-applied values ([ARCHITECTURE.md#always-applied](../ARCHITECTURE.md#always-applied)); nothing is inherited from the caller.
 - An env name must match `[A-Za-z_][A-Za-z0-9_]*`; any other name is refused as `spec`, naming it. A literal value containing NUL is refused as `spec`, naming only the variable.
 - `{ "from": "NAME" }` reads the caller's environment variable; `{ "from": "op://VAULT/ITEM/FIELD" }` reads from 1Password.
 - A `from` name (in `env`, an injecting header, or a login route) that is empty or contains `=` or NUL is never read and is refused as `spec`, naming only its key.
@@ -191,7 +191,7 @@ See [storage.md](storage.md) for disk admission and lifecycle, [projects.md#prot
 - **Ownership**: guest `chown` changes nothing on the host; every file created in a share is owned by the host user.
 - **Git safety**: a share destination that Git would interpret as a `safe.directory` pattern or otherwise not literally (including a trailing `/*`) is refused as `spec`.
 - **Nesting and duplicates**: a mount or disk whose destination lies below any mount's destination is refused as `spec`, so PID 1 creates and follows nothing inside a live host tree. Other nesting (inside a disk) applies regardless of spec order. Two entries at the same lexical guest path (`.` and `..` resolved) are refused as `spec` before preparation.
-- **Generated mounts**: login routes generate read-only configuration at `/etc/claude-code/managed-settings.json` (Claude), `/etc/codex/config.toml` (Codex), and `$HOME/.pi/agent/extensions/pinfold-login/index.ts` (Pi); a box with a routed host also gets its CA bundle ([proxy.md](proxy.md)). Each containing directory is one mount; Pi mounts only that named subdirectory so sibling extensions remain. Pi routes require an absolute plain `HOME` on a writable disk, including explicit images without profiles. Generated mount paths (after lexical normalization) may not overlap each other or a caller mount, contain a disk destination, or sit below a read-only disk.
+- **Generated mounts**: login routes alone generate read-only configuration at `/etc/claude-code/managed-settings.json` (Claude), `/etc/codex/config.toml` (Codex), and `$HOME/.pi/agent/extensions/pinfold-login/index.ts` (Pi); a box with a routed host also gets its CA bundle ([proxy.md](proxy.md)). Each containing directory is one mount; Pi mounts only that named subdirectory so sibling extensions remain. Pi routes require an absolute plain `HOME` on a writable disk, including explicit images without profiles. Generated mount paths (after lexical normalization) may not overlap each other or a caller mount, contain a disk destination, or sit below a read-only disk.
 - **13-device cap**: a box attaches at most `13` disks and mounts combined, including pinfold's own (`/tmp` and each generated configuration directory); more are refused as `spec`. pinfold also counts a VM's devices before starting it.
 - **Disk references**:
   - `name`: validated like a profile name, named once per spec (`pin-` rejected above).
