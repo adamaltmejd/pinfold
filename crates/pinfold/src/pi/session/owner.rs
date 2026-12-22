@@ -141,7 +141,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                     None => std::future::pending().await,
                 }
             }, if control.is_some() && accept_open => {
-                let _ = queue_accepted(accepted, &mut accept_open, &mut startup_tasks, &events).await;
+                let _ = queue_accepted(accepted, &mut accept_open, &mut startup_tasks, &events);
             },
         }}
         };
@@ -453,7 +453,6 @@ async fn serve(
                     &mut control.tasks,
                     &control.events,
                 )
-                .await
                 {
                     break Err(error);
                 }
@@ -561,8 +560,7 @@ async fn wait_phase<T>(
                     &mut control.accept_open,
                     &mut control.tasks,
                     &control.events,
-                )
-                .await;
+                );
             },
         }
     }
@@ -592,7 +590,7 @@ async fn teardown(
     (down, reason)
 }
 
-async fn queue_accepted(
+fn queue_accepted(
     accepted: io::Result<(UnixStream, std::os::unix::net::SocketAddr)>,
     accept_open: &mut bool,
     tasks: &mut tokio::task::JoinSet<()>,
@@ -609,10 +607,7 @@ async fn queue_accepted(
             *accept_open = false;
             Err(error)
         }
-        Err(_) => {
-            tokio::task::yield_now().await;
-            Ok(())
-        }
+        Err(_) => Ok(()),
     }
 }
 
@@ -683,8 +678,7 @@ fn spawn_drain(
                         &mut control.accept_open,
                         &mut control.tasks,
                         &control.events,
-                    )
-                    .await;
+                    );
                 },
             }
         }

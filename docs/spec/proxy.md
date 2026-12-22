@@ -24,7 +24,7 @@ Egress is default deny. Only allowlisted hosts and routed hosts are reachable. W
 ### Lookup budget and dialing
 
 - Host name lookup has a 10 s deadline.
-- At most 64 lookups may be outstanding per process; a full budget fails as a lookup timeout does.
+- At most 192 lookups may be outstanding per process; a full budget fails as a lookup timeout does.
 - Cancellation discards a result without dialing. An abandoned lookup holds nothing of pinfold's: no credential, socket, lock, or policy reference. (A lookup still in the system resolver is the sole exception to joining workers before completed teardown.)
 - Resolve once, then dial the checked addresses in order: 10 s per address, 30 s total.
 
@@ -70,7 +70,9 @@ An IPv6 address embedding an IPv4 address (IPv4-mapped, IPv4-compatible, NAT64 `
   - HTTP/1.0 `Expect` is ignored.
 - **Interim `1xx` responses:** on route responses, up to 8 interim `1xx` response blocks other than `101` are held until the final status line arrives and skipped for the logged status.
 - **Limits and timeouts:**
-  - The proxy enforces a connection cap (`connection cap`) and a header timeout (`header timeout`).
+  - The guest relay holds at most 96 connections to the proxy. Further clients wait in its listen backlog, and are not refused, until one closes: up to the 5 minute timeouts below when every relay is idle or its client never reads. Apple's VM process holds one descriptor per vsock connection and crashes at about 256, a limit observed and not documented by Apple, so the relay leaves room for execs, disks, and shares.
+  - The proxy serves at most 192 connections and refuses more (`connection cap`). That bounds the owner against box work that opens vsock itself; clients of the relay normally stay below it.
+  - The proxy enforces a header timeout (`header timeout`).
   - A tunnel is idle and closed only when neither direction carries bytes for 5 minutes; its log line names `idle timeout`.
   - A write blocked for 5 minutes closes the connection even when the other direction is active; its log line names `write timeout` unless either direction ended idle, which names `idle timeout`.
   - A fatal relay error closes both directions.

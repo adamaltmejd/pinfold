@@ -336,9 +336,7 @@ async fn serve(
                         connections.spawn(relay(client, child, ended.clone()));
                     }
                 }
-                Ok(_) => {}
-                // An accept error such as EMFILE would otherwise repeat at once.
-                Err(_) => sleep(Duration::from_millis(100)).await,
+                Ok(_) | Err(_) => {}
             },
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
         }

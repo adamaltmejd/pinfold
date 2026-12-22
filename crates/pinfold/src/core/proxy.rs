@@ -31,7 +31,7 @@ use self::rules::{Allow, Rules, Upstream, check_scope, login_removals};
 use crate::core::login;
 use crate::core::plan::{Egress, Values};
 use crate::core::{ca, network, now, runs};
-use crate::init::Deadline;
+use crate::init::{Deadline, MAX_RELAYS};
 
 pub use self::http::hop_by_hop;
 pub use self::rules::{NO_PROXY, bypassed};
@@ -47,7 +47,9 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 /// bytes in either direction, before the proxy closes it.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
-const MAX_CONNECTIONS: usize = 64;
+/// The owner's own bound, since box work can open vsock itself. Twice the
+/// guest's, so a full set of new relays fits beside one still closing here.
+const MAX_CONNECTIONS: usize = 2 * MAX_RELAYS;
 
 /// A proxy's listener, request workers and in-memory credentials.
 pub struct Server {
