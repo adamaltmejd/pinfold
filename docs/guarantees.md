@@ -137,11 +137,12 @@ each test's sabotage lives in its comment. See
 ### G15 — Cleanup removes only what pinfold made, and never a live project
 
 - **Test:** `crates/e2e/tests/e2e/clean.rs::cleanup_removes_only_pinfolds_garbage`
-- **Contract:** `clean` never removes a live project's state or disks,
-  configuration files, the newest image of a project whose state remains, or an
-  image a box uses; `clean --idle` without `--all-projects` requires an explicit
-  project name (never `PINFOLD_PROJECT`) and removes only that project; and
-  `clean --dry-run` removes nothing.
+- **Contract:** `clean` never removes the state or disks of a live project or
+  of one whose recorded last run or disks' last write is within the `--idle`
+  age, configuration files, the newest image of a project whose state remains,
+  or an image a box uses; `clean --idle` without `--all-projects` requires an
+  explicit project name (never `PINFOLD_PROJECT`) and removes only that project;
+  and `clean --dry-run` removes nothing.
 - **Scenario:**
   - Setup: a kept project with a live box and no clients (its image a retired
     profile's), beside an idle project with a project image and its agent image,
@@ -153,14 +154,18 @@ each test's sabotage lives in its comment. See
   - `clean --idle 0s` naming the live project keeps the idle project's state,
     disks, and runnable agent image, and the live box's image; `box up` finds
     both runnable images.
+  - `clean --idle 1d` naming the idle project keeps its state and disks when its
+    box started long ago and stopped just now, and when only a disk's last write
+    is recent.
   - `clean --idle 0s --all-projects` keeps the live project's state directory
     unchanged and its disks intact, and a write still reads back through its
     box. The idle project's configuration file is unchanged.
 - **Positive control:**
   - That clean removes the second retired profile's image (`box up` refuses
     `image-missing`).
-  - `clean --idle 0s` naming the idle project removes its state, disks, and
-    images, and the unpinned version.
+  - `clean --idle 1d` naming the idle project, once its record and disks are
+    all dated long ago, removes its state, disks, and images, and the unpinned
+    version.
 
 <a id="g26"></a>
 ### G26 — Credentials stay on the host

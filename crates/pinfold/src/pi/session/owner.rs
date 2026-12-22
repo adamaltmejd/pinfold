@@ -578,6 +578,8 @@ async fn teardown(
     drain_done: watch::Sender<Option<bool>>,
 ) -> (io::Result<()>, String) {
     relay.close().await;
+    // While the box still holds the project lock, which keeps `clean` out.
+    let _ = state::record_run(&locator.project);
     let down = box_.down(terminal).await;
     let reason = if box_.audit_failed() {
         "audit-log".into()
