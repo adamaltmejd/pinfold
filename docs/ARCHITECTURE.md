@@ -161,7 +161,7 @@ a pinned arm64 Linux kernel. Preflight refuses startup as `runtime` on older
 macOS (`macos`), without `com.apple.security.virtualization` (`entitlement`), or
 with a state root off APFS (`apfs`); inventory and cleanup still work on older
 macOS. Cancellation reaps helpers and joins workers before teardown (DNS lookups
-have a 10 s deadline, 64 in-flight cap per process; unmount has a 30 s deadline);
+have a 10 s deadline, 192 in-flight cap per process; unmount has a 30 s deadline);
 see [spec/runtime.md](spec/runtime.md).
 
 CLI subcommands live with their subsystem spec;

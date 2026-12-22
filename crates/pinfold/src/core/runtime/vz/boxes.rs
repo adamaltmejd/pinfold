@@ -587,6 +587,8 @@ fn serve_broker(listener: UnixListener, connector: &Connector, stop: Arc<AtomicB
                 listener.accept()
             };
             let Ok((client, _)) = accepted else {
+                // An error such as EMFILE would otherwise repeat at once.
+                thread::sleep(HEARTBEAT_INTERVAL);
                 continue;
             };
             let Ok(ending) = client.try_clone() else {

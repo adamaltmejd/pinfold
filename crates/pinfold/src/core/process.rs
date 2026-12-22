@@ -420,6 +420,8 @@ impl Listener {
         })
     }
 
+    /// An error, such as EMFILE, returns after a pause: a caller that
+    /// retries would otherwise spin.
     pub(crate) async fn accept(
         &self,
     ) -> io::Result<(tokio::net::UnixStream, std::os::unix::net::SocketAddr)> {
@@ -430,7 +432,13 @@ impl Listener {
                 socket.get_ref().accept()
             }) {
                 Ok(accepted) => {
-                    let (socket, address) = accepted?;
+                    let (socket, address) = match accepted {
+                        Ok(accepted) => accepted,
+                        Err(error) => {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            return Err(error);
+                        }
+                    };
                     socket.set_nonblocking(true)?;
                     return Ok((tokio::net::UnixStream::from_std(socket)?, address));
                 }

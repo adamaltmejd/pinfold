@@ -12,6 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -431,17 +432,46 @@ pub(super) fn receive_into(
     }
 }
 
+/// One of the [`super::MAX_RELAYS`] relays, free again when dropped.
+struct RelaySlot(Arc<(Mutex<usize>, Condvar)>);
+
+impl RelaySlot {
+    /// Wait until a relay may start.
+    fn take(live: &Arc<(Mutex<usize>, Condvar)>) -> Self {
+        let full = |count: &mut usize| *count >= super::MAX_RELAYS;
+        let count = live.0.lock().unwrap();
+        *live.1.wait_while(count, full).unwrap() += 1;
+        Self(Arc::clone(live))
+    }
+}
+
+impl Drop for RelaySlot {
+    fn drop(&mut self) {
+        *self.0.0.lock().unwrap() -= 1;
+        self.0.1.notify_one();
+    }
+}
+
 /// Relay each client `listener` accepts to a new `connect()` stream, each
-/// on its own thread.
+/// on its own thread. Past [`super::MAX_RELAYS`] clients wait in the
+/// listen backlog.
 pub(super) fn serve_relay(listener: TcpListener) -> io::Result<()> {
+    // std's backlog of 128 would drop the SYNs of a larger burst. A second
+    // listen raises it to the kernel's somaxconn.
+    nix::sys::socket::listen(&listener, nix::sys::socket::Backlog::new(-1)?)?;
     thread::Builder::new().spawn(move || {
+        let live = Arc::default();
         loop {
+            let slot = RelaySlot::take(&live);
             let Ok((client, _)) = listener.accept() else {
                 back_off();
                 continue;
             };
-            let _ = thread::Builder::new()
-                .spawn(move || relay(client, super::bootstrap::vsock_connect(super::PROXY_PORT)?));
+            // A thread that cannot start drops the client and the slot.
+            let _ = thread::Builder::new().spawn(move || {
+                let _slot = slot;
+                relay(client, super::bootstrap::vsock_connect(super::PROXY_PORT)?)
+            });
         }
     })?;
     Ok(())

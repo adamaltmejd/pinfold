@@ -117,6 +117,11 @@ pub const EXEC_PORT: u32 = 1024;
 pub const CONTROL_PORT: u32 = 1025;
 /// The host port of a box's or a build's proxy.
 pub const PROXY_PORT: u32 = 3128;
+/// The most relays a guest holds open to [`PROXY_PORT`]; further clients
+/// wait. Apple's VM process holds one descriptor per vsock connection and
+/// crashes at its limit of 256, which execs and disks share
+/// (docs/archive/2026-12-22-vsock-burst-crash.md).
+pub const MAX_RELAYS: usize = 96;
 pub const BOOT: u8 = b'B';
 pub const CLEAN: u8 = b'C';
 pub const READY: u8 = b'R';
