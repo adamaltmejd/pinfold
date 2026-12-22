@@ -13,7 +13,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use nix::fcntl::Flock;
+use nix::fcntl::{Flock, FlockArg};
 
 use crate::core::r#box::RefusalReason;
 use crate::core::ownership::{self, Attachment, Claim};
@@ -209,8 +209,8 @@ pub fn claim(
             }
             // Marked first, so a crash anywhere in the fill leaves the mark.
             mark(&disk.name, UNFILLED)?;
-            if existing.contains(&disk.name) {
-                runtime::remove_disk(&disk.name)?;
+            if existing.contains(&disk.name) && !runtime::remove_disk(&disk.name)? {
+                return Err(io::Error::other(held(&disk.name)));
             }
             runtime::create_disk(&disk.name, disk.bytes())?;
             // A new disk carries no earlier start's mark.
@@ -455,24 +455,32 @@ pub fn send_seeds(home: &Path, seeds: &[Seed], out: &mut dyn Write) -> io::Resul
     out.flush()
 }
 
-/// What `disk rm` did.
+/// What `disk rm` did. `InUse` says by what.
 pub enum Removal {
     Removed { existed: bool },
     InUse(String),
 }
 
-/// Remove a disk no box attaches.
+pub(crate) fn attached(name: &str, holder: &str) -> String {
+    format!("box {holder:?} attaches disk {name:?}")
+}
+
+pub(crate) fn held(name: &str) -> String {
+    format!("a running VM holds disk {name:?}")
+}
+
+/// Remove a disk no box attaches and no VM holds.
 pub fn remove(name: &str) -> io::Result<Removal> {
     let _lock = ownership::disk_lock(name)?;
     if let Some((holder, _)) = complete_attachments(None)?
         .remove(name)
         .and_then(|boxes| boxes.into_iter().next())
     {
-        return Ok(Removal::InUse(holder));
+        return Ok(Removal::InUse(attached(name, &holder)));
     }
     let existed = runtime::list_disks()?.iter().any(|disk| disk.name == name);
-    if existed {
-        runtime::remove_disk(name)?;
+    if existed && !runtime::remove_disk(name)? {
+        return Ok(Removal::InUse(held(name)));
     }
     unmark(name, UNCLEAN)?;
     unmark(name, UNFILLED)?;
@@ -495,7 +503,7 @@ pub fn resize(name: &str, target_bytes: u64) -> io::Result<Resize> {
         .remove(name)
         .and_then(|boxes| boxes.into_iter().next())
     {
-        return Ok(Resize::InUse(holder));
+        return Ok(Resize::InUse(attached(name, &holder)));
     }
     let path = runtime::disk_path(name)?;
     let file = match fs::OpenOptions::new()
@@ -512,6 +520,9 @@ pub fn resize(name: &str, target_bytes: u64) -> io::Result<Resize> {
     if !metadata.is_file() || unfilled(name)? {
         return Ok(Resize::Missing);
     }
+    let Some(file) = ownership::try_flock(file, FlockArg::LockExclusiveNonblock)? else {
+        return Ok(Resize::InUse(held(name)));
+    };
     if unclean(name)? {
         return Ok(Resize::Unclean);
     }

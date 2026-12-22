@@ -80,6 +80,7 @@ Attached, missing or unfilled, unclean, and smaller target sizes are refused. Wi
 ### `disk rm NAME|--all [--json]`
 
 - `disk rm NAME` removes a disk no box attaches and exits 0 if absent; an attached disk refuses as `disk-in-use`, exit 1.
+- **Image lock:** `disk rm`, `disk resize`, and `clean --idle` also try a nonblocking exclusive lock on the image before changing it, and refuse as `disk-in-use` while a VM holds it, writable or read-only ([runtime.md](runtime.md#vm-liveness)). Claims can be lost, or another pinfold version's; the VM's own lock cannot.
 - `disk rm --all` snapshots the managed disks in this state root and attempts each ordinary removal. Attached disks stay intact; failures do not stop other removals, and any failure exits 1. Disks created after the snapshot are outside that pass; removal is not atomic across disks.
 
 With `--json`:

@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 use e2e::{BoxUp, COMMAND, TestEnv, base_image, box_name, hold_maintenance, json_lines, run};
@@ -27,6 +27,35 @@ fn refusal(started: Result<BoxUp, Value>) -> String {
     };
     assert_eq!(line["event"], "refused", "{line}");
     line["reason"].as_str().unwrap_or_default().to_string()
+}
+
+/// Rename the regular files of the running box's claim away. Returns each
+/// file's old and new path.
+fn hide_claim(env: &TestEnv, name: &str) -> Vec<(PathBuf, PathBuf)> {
+    let uid = fs::metadata(env.root()).unwrap().uid();
+    let files: Vec<PathBuf> = fs::read_dir(format!("/private/tmp/pinfold-{uid}"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| fs::symlink_metadata(path).is_ok_and(|file| file.is_file()))
+        .collect();
+    let owner = files
+        .iter()
+        .find(|path| {
+            fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .is_some_and(|record| record["name"] == name)
+        })
+        .unwrap_or_else(|| panic!("no claim names {name}"));
+    let mut hidden = Vec::new();
+    for file in files.iter().filter(|p| p.file_stem() == owner.file_stem()) {
+        // Not `.owner` last: that suffix is what lists a claim.
+        let to = file.with_added_extension("e2e-hidden");
+        fs::rename(file, &to).unwrap();
+        hidden.push((file.clone(), to));
+    }
+    assert!(hidden.len() > 1, "lock and record: {hidden:?}");
+    hidden
 }
 
 #[test]
@@ -187,6 +216,32 @@ fn disks_persist_and_attach_exclusively() {
         allocated()
     };
 
+    // A running box's claim files gone, as a host cleaner leaves them: its
+    // disk is still in use, attached writable or read-only.
+    // Sabotage (run by hand): in core/runtime/mod.rs's `remove_disk` and
+    // core/disk.rs's `resize`, ignore a refused image lock. `disk rm` then
+    // removes the running box's disk. With a shared probe instead, it
+    // removes the read-only box's.
+    let refused_unclaimed = |name: &str| {
+        // Another test's prune would sweep the box's sockets meanwhile.
+        let _hold = hold_maintenance();
+        let hidden = hide_claim(&env, name);
+        for (code, lines) in [rm(&env), resize(&env, "3G")] {
+            assert_eq!(code, 1, "{lines:?}");
+            assert_eq!(
+                (&lines[0]["event"], &lines[0]["reason"]),
+                (&json!("refused"), &json!("disk-in-use")),
+                "{}",
+                lines[0]
+            );
+        }
+        assert!(image.exists(), "{} was removed", image.display());
+        for (from, to) in hidden {
+            fs::rename(to, from).unwrap();
+        }
+    };
+    refused_unclaimed(&first);
+
     drop(recovery);
     let stopped = allocated();
     assert!(stopped + MOVED <= deleted, "{deleted} -> {stopped}");
@@ -220,6 +275,7 @@ fn disks_persist_and_attach_exclusively() {
         "filesystem did not grow: {} bytes",
         blocks * block_size
     );
+    refused_unclaimed(&reader);
     drop(reading);
     assert!(
         image.exists(),

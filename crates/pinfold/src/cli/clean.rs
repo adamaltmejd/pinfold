@@ -246,9 +246,9 @@ pub(super) struct CleanPlan {
 struct IdleProject {
     id: String,
     dir: PathBuf,
-    /// Its disks a live box attaches, each with one holder: they stay, and
-    /// keep its state.
-    attached: Vec<(String, String)>,
+    /// What uses each of its disks a live box attaches or a VM holds: they
+    /// stay, and keep its state.
+    attached: Vec<String>,
 }
 
 /// `--idle`: the age in seconds, and which projects it may select.
@@ -317,7 +317,8 @@ impl CleanPlan {
                         .find(|(holder, _)| !dead.contains(holder.as_str()))
                 });
                 match holder {
-                    Some((holder, _)) => kept.push((name, holder.clone())),
+                    Some((holder, _)) => kept.push(disk::attached(&name, holder)),
+                    None if runtime::disk_held(&name)? => kept.push(disk::held(&name)),
                     None => idle_disks += 1,
                 }
             }
@@ -408,12 +409,8 @@ impl CleanPlan {
                     "  {} idle project's state: {name}",
                     if dry_run { "would keep" } else { "keeps" }
                 );
-                for (name, holder) in &project.attached {
-                    println!(
-                        "    disk {} is attached to box {}",
-                        terminal_text(name),
-                        terminal_text(holder)
-                    );
+                for detail in &project.attached {
+                    println!("    {detail}");
                 }
             }
         }
@@ -469,13 +466,9 @@ impl CleanPlan {
                             Ok(disk::Removal::Removed { existed }) => {
                                 removed += usize::from(existed)
                             }
-                            Ok(disk::Removal::InUse(holder)) => {
+                            Ok(disk::Removal::InUse(detail)) => {
                                 kept = true;
-                                println!(
-                                    "pinfold clean: disk {} is attached to box {}; kept, with its project's state",
-                                    terminal_text(name),
-                                    terminal_text(&holder)
-                                );
+                                println!("pinfold clean: {detail}; kept, with its project's state");
                             }
                             Err(error) => {
                                 kept = true;

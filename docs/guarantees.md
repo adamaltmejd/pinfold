@@ -108,9 +108,11 @@ each test's sabotage lives in its comment. See
 
 - **Test:** `crates/e2e/tests/e2e/disk.rs::disks_persist_and_attach_exclusively`
 - **Contract:** A disk outlives its box. One box at a time writes it, and a disk
-  left unclean is not read until a writable run recovers it. Free extents of at
-  least 1 MiB inside a disk are returned to the host by the next stop. Offline
-  `disk resize` grows only an unattached, clean disk and never shrinks it.
+  left unclean is not read until a writable run recovers it. A disk a running
+  VM holds is never removed or resized, whatever the claims say. Free extents
+  of at least 1 MiB inside a disk are returned to the host by the next stop.
+  Offline `disk resize` grows only an unattached, clean disk and never shrinks
+  it.
 - **Scenario:**
   - Two writable `up`s race for one new disk: exactly one runs, and the other is
     refused `disk-in-use`.
@@ -120,6 +122,9 @@ each test's sabotage lives in its comment. See
     `disk-unclean` until a writable run ends.
   - `disk rm` and `disk resize` are refused `disk-in-use` while the dead box's
     claim stands, and `disk resize` is refused `disk-unclean` after `box prune`.
+  - With a running box's lock and owner record gone, `disk rm` and `disk resize`
+    of its disk, attached writable or read-only, are still refused
+    `disk-in-use`, and the image stays.
   - The writable run that recovers the disk writes a 256 MiB file, deletes it,
     and makes the disk's root mode `0700`; after the stop, the image's allocated
     bytes on the host are at least 240 MiB below where they stood after the
