@@ -506,9 +506,10 @@ pub fn project_stat(project_flag: Option<&str>, args: &[String]) -> io::Result<i
         opt_size(stats.memory.peak),
     );
     println!(
-        "PIDs:      {} / {}",
+        "PIDs:      {} / {} (rejected {})",
         opt_count(stats.pids.current),
         opt_count(stats.pids.limit),
+        opt_count(stats.pids.rejected),
     );
     println!("OOM kills: {}", opt_count(stats.oom_kills));
     Ok(0)

@@ -101,7 +101,7 @@ struct State {
 }
 
 struct Relay {
-    socket: HostSocket,
+    socket: Arc<HostSocket>,
     stop: watch::Sender<bool>,
     accept: tokio::task::JoinHandle<()>,
 }
@@ -226,8 +226,9 @@ impl State {
                 return status;
             }
         };
+        let socket = Arc::new(socket);
         let (stop, stopped) = watch::channel(false);
-        let accept = tokio::spawn(serve(listener, dial, server, stopped));
+        let accept = tokio::spawn(serve(listener, Arc::clone(&socket), dial, server, stopped));
         self.relay = Some(Relay {
             socket,
             stop,
@@ -317,6 +318,7 @@ async fn remote_control_off() -> bool {
 /// on stop or when the server exec exits; a later start sets it up again.
 async fn serve(
     listener: Listener,
+    socket: Arc<HostSocket>,
     mut dial: Command,
     mut server: Child,
     mut stopped: watch::Receiver<bool>,
@@ -342,6 +344,7 @@ async fn serve(
         }
     }
     drop(listener);
+    let _ = socket.remove();
     let _ = end.send(true);
     while connections.join_next().await.is_some() {}
     let _ = server.kill().await;

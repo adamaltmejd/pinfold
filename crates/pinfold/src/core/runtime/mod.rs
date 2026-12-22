@@ -76,11 +76,12 @@ pub struct MemoryStat {
     pub limit: u64,
 }
 
-/// One box's pids use and limit.
+/// One box's pids use, limit, and rejected forks.
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct PidsStat {
     pub current: Option<u64>,
     pub limit: Option<u64>,
+    pub rejected: Option<u64>,
 }
 
 /// A Disk's filesystem usage, read from its primary XFS superblock.
@@ -255,7 +256,7 @@ pub fn stat(name: &str) -> io::Result<BoxStat> {
     let record = record(name)?;
     let sockets = sockets::Sockets::open(&record.generation)?;
     let memory = record.described.and_then(|described| described.memory);
-    let [current, peak, pids, pids_max, oom_kills] = vsock::stat(&sockets)?;
+    let [current, peak, pids, pids_max, oom_kills, pids_rejected] = vsock::stat(&sockets)?;
     Ok(BoxStat {
         name: name.to_string(),
         oom_kills,
@@ -267,6 +268,7 @@ pub fn stat(name: &str) -> io::Result<BoxStat> {
         pids: PidsStat {
             current: pids,
             limit: pids_max,
+            rejected: pids_rejected,
         },
     })
 }

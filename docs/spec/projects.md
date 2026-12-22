@@ -56,7 +56,7 @@ The owner binds `<host directory>/<name>.rex`, a host-only `0600` socket outside
 
 Repeated and concurrent starts share one server exec and one socket. If Remote Control is on or unreadable at either read, nothing is set up, any existing relay is closed, and `start` prints one `rex-remote-control` line. A failed setup prints one `rex-relay-failed` line. Without `rex` in the box, outside Rex, or without terminals, `start` prints nothing more.
 
-The relay closes and its socket is removed before teardown. Owner death ends every connection and leaves a socket that refuses connections, which the next owner or `stop` removes. The relay never starts or selects a box, and pinfold never drives the Rex app. See [threat-model.md](threat-model.md) for what the relay exposes.
+The relay closes and its socket is removed when the guest server exits or before teardown. Owner death ends every connection and leaves a socket that refuses connections, which the next owner or `stop` removes. The relay never starts or selects a box, and pinfold never drives the Rex app. See [threat-model.md](threat-model.md) for what the relay exposes.
 
 ## Configuration
 

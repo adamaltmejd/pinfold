@@ -85,10 +85,10 @@ Copies a file, symlink, or directory recursively between the host and a running 
 Prints one JSON object with every key present:
 
 ```json
-{"box":NAME,"oom_kills":N|null,"memory":{"current":BYTES|null,"peak":BYTES|null,"limit":BYTES},"pids":{"current":N|null,"limit":N|null}}
+{"box":NAME,"oom_kills":N|null,"memory":{"current":BYTES|null,"peak":BYTES|null,"limit":BYTES},"pids":{"current":N|null,"limit":N|null,"rejected":N|null}}
 ```
 
-Every field except `memory.limit` comes from the guest kernel via init and is `null` only when init cannot read that counter. `memory.limit` is `memory` and is never `null`. `oom_kills` is monotonic for the box's life (callers keep their own baseline); an OOM-killed command exits `137` and `oom_kills` rises. On an absent box, exits `3` with `pinfold box stat: no box named ...`.
+Every field except `memory.limit` comes from the guest kernel via init and is `null` only when init cannot read that counter. `memory.limit` is `memory` and is never `null`. `oom_kills` and `pids.rejected` are monotonic for the box's life (callers keep their own baseline); an OOM-killed command exits `137` and `oom_kills` rises, and a fork rejected by the pids cap raises `pids.rejected`. On an absent box, exits `3` with `pinfold box stat: no box named ...`.
 
 ### `box down`
 

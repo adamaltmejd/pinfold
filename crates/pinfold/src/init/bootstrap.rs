@@ -24,7 +24,7 @@ use super::{BOOT, BOOT_PORT, CONTROL_PORT};
 
 const HOST_CID: u32 = libc::VMADDR_CID_HOST;
 /// The work cgroup's pids cap.
-const PIDS_MAX: u32 = 2048;
+pub(super) const PIDS_MAX: u32 = 8192;
 pub(super) const WORK: &str = "/sys/fs/cgroup/work";
 
 /// Where PID 1 builds the box's tree before `pivot_root`. The initramfs

@@ -27,8 +27,9 @@
 //!   CREDIT (stream kind, consumed u32) replenishes each 64 KiB stream window.
 //!   The guest sends STDOUT, STDERR and EXIT (i32); output may follow EXIT for
 //!   up to one second. STAT is answered STAT with the
-//!   work cgroup's memory current and peak, pids current and max, and OOM
-//!   kills, each a present u8 and a u64.
+//!   work cgroup's memory current and peak, the user cgroup's pids current,
+//!   max and rejected fork count, and the work cgroup's OOM kills, each a
+//!   present u8 and a u64.
 //! - Control (host dials guest [`CONTROL_PORT`], PID 1): UNMOUNT kills the
 //!   work cgroup, syncs and trims each writable attachment and unmounts
 //!   every attachment, answered CLEAN or FAILED (text). TIME (u64
@@ -58,7 +59,9 @@ use nix::poll::{PollFd, PollFlags, PollTimeout};
 use nix::sys::signal::{SigHandler, Signal};
 use nix::unistd::ForkResult;
 
-use super::bootstrap::{WORK, accept_host, drop_to_user, prepare, start, stop_work, vsock_listen};
+use super::bootstrap::{
+    PIDS_MAX, WORK, accept_host, drop_to_user, prepare, start, stop_work, vsock_listen,
+};
 use super::exec_wire::{ENV, EXEC, FAILED, FrameWriter, STDERR, read_frame, write_frame};
 use super::sys::{drop_bounding, pidfd_open, set_capabilities};
 use super::wire::{BootRequest, Fields};
@@ -66,6 +69,12 @@ use super::{CLEAN, ENV_SET, EXEC_PORT, HEARTBEAT, READY, STAT, TIME, UNMOUNT};
 
 const CAP_SYS_ADMIN: u32 = 21;
 const CAP_SYS_TIME: u32 = 25;
+
+/// Dedicated cgroup headroom for the exec service and proxy relay so a
+/// workload hitting `PIDS_MAX` in [`USER_CGROUP`] cannot starve them.
+const SERVICE_PIDS_MAX: u32 = 512;
+const SERVICE_CGROUP: &str = "/sys/fs/cgroup/work/service";
+const USER_CGROUP: &str = "/sys/fs/cgroup/work/user";
 
 /// Run as PID 1 of a box VM. Any failure before ready ends PID 1,
 /// which ends the VM.
@@ -78,6 +87,9 @@ pub fn boot() -> ! {
         Ok(prepared) => prepared,
         Err(error) => fail(&mut host, &error),
     };
+    if let Err(error) = setup_cgroups(request.uid, request.gid) {
+        fail(&mut host, &error)
+    }
     if let Err(error) = enable_zram() {
         fail(&mut host, &error)
     }
@@ -366,9 +378,34 @@ fn exec_service(request: &BootRequest, host: UnixStream, mut dropped: io::PipeRe
     }
 }
 
-/// Join the work cgroup, out of the OOM killer's reach, then [`drop_to_user`].
+/// Split `/sys/fs/cgroup/work` into root-owned `service` (exec service and
+/// proxy relay) and `user` (all exec'd commands). Only `work/cgroup.procs` and
+/// `user/cgroup.procs` are chowned to the box user so the unprivileged exec
+/// service can migrate spawned commands into `user`, while `user` cannot
+/// migrate back into `service` (root-owned) or `work` (non-leaf, EBUSY).
+fn setup_cgroups(uid: u32, gid: u32) -> io::Result<()> {
+    use nix::unistd::{Gid, Uid, chown};
+    fs::write(
+        format!("{WORK}/pids.max"),
+        (PIDS_MAX + SERVICE_PIDS_MAX).to_string(),
+    )?;
+    fs::write(format!("{WORK}/cgroup.subtree_control"), "+pids +memory")?;
+    fs::create_dir(SERVICE_CGROUP)?;
+    fs::create_dir(USER_CGROUP)?;
+    fs::write(
+        format!("{SERVICE_CGROUP}/pids.max"),
+        SERVICE_PIDS_MAX.to_string(),
+    )?;
+    fs::write(format!("{USER_CGROUP}/pids.max"), PIDS_MAX.to_string())?;
+    let (uid, gid) = (Some(Uid::from_raw(uid)), Some(Gid::from_raw(gid)));
+    chown(format!("{WORK}/cgroup.procs").as_str(), uid, gid)?;
+    chown(format!("{USER_CGROUP}/cgroup.procs").as_str(), uid, gid)?;
+    Ok(())
+}
+
+/// Join the service cgroup, out of the OOM killer's reach, then [`drop_to_user`].
 fn become_box_user(uid: u32, gid: u32) -> io::Result<()> {
-    fs::write(format!("{WORK}/cgroup.procs"), "0")?;
+    fs::write(format!("{SERVICE_CGROUP}/cgroup.procs"), "0")?;
     // The modern ABI sets the inherited unprivileged floor. The deprecated
     // ABI keeps the service immune without lowering that floor (#199).
     fs::write("/proc/self/oom_score_adj", "-999")?;
@@ -497,6 +534,19 @@ fn exec(connection: UnixStream, payload: &[u8], vars: Vec<(OsString, OsString)>)
     // Safety: the closure makes only async-signal-safe calls.
     unsafe {
         command.pre_exec(move || {
+            let file = libc::open(
+                c"/sys/fs/cgroup/work/user/cgroup.procs".as_ptr(),
+                libc::O_WRONLY | libc::O_CLOEXEC,
+            );
+            if file < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let written = libc::write(file, b"0".as_ptr().cast(), 1);
+            let error = io::Error::last_os_error();
+            libc::close(file);
+            if written != 1 {
+                return Err(error);
+            }
             if libc::setsid() < 0 || (tty && libc::ioctl(0, libc::TIOCSCTTY, 0) < 0) {
                 return Err(io::Error::last_os_error());
             }
@@ -697,7 +747,7 @@ fn early_oom() {
 }
 
 fn heaviest_work_process(self_pid: u32) -> Option<(u32, u64)> {
-    let procs = fs::read_to_string(format!("{WORK}/cgroup.procs")).ok()?;
+    let procs = fs::read_to_string(format!("{USER_CGROUP}/cgroup.procs")).ok()?;
     let mut best: Option<(u32, u64)> = None;
     for line in procs.lines() {
         let Ok(pid) = line.trim().parse::<u32>() else {
@@ -743,23 +793,27 @@ fn memory_sample() -> Option<Vec<u8>> {
     Some(payload)
 }
 
-/// The work cgroup's memory, pids and OOM kills, from the guest kernel.
+/// The work cgroup's memory and OOM kills, and the user cgroup's pids stats,
+/// from the guest kernel.
 fn stat() -> Vec<u8> {
-    let read = |name: &str| fs::read_to_string(format!("{WORK}/{name}")).ok();
-    let number = |name: &str| read(name).and_then(|value| value.trim().parse::<u64>().ok());
-    let oom_kills = read("memory.events").and_then(|events| {
-        events
-            .lines()
-            .find_map(|line| line.strip_prefix("oom_kill "))
-            .and_then(|count| count.trim().parse().ok())
-    });
+    let read = |dir: &str, name: &str| fs::read_to_string(format!("{dir}/{name}")).ok();
+    let number = |dir: &str, name: &str| read(dir, name).and_then(|v| v.trim().parse::<u64>().ok());
+    let event = |dir: &str, file: &str, key: &str| {
+        read(dir, file).and_then(|events| {
+            events
+                .lines()
+                .find_map(|line| line.strip_prefix(key))
+                .and_then(|count| count.trim().parse().ok())
+        })
+    };
     let mut payload = Vec::new();
     for value in [
-        number("memory.current"),
-        number("memory.peak"),
-        number("pids.current"),
-        number("pids.max"),
-        oom_kills,
+        number(WORK, "memory.current"),
+        number(WORK, "memory.peak"),
+        number(USER_CGROUP, "pids.current"),
+        number(USER_CGROUP, "pids.max"),
+        event(WORK, "memory.events", "oom_kill "),
+        event(USER_CGROUP, "pids.events", "max "),
     ] {
         payload.push(u8::from(value.is_some()));
         payload.extend(value.unwrap_or(0).to_be_bytes());

@@ -138,8 +138,9 @@ for the complete list):
 - **Guest PID 1:** sets `no_new_privs` on itself first and `user.max_user_namespaces`
   to `0`, requiring an effective value of `0` before readiness; failing to set
   either, or an unreadable or nonzero value, fails startup. Forks the exec service as host uid with every
-  capability set empty inside a root-owned work cgroup holding the pids cap that
-  box work cannot leave. Keeps only `CAP_SYS_ADMIN` and `CAP_SYS_TIME`; thereafter
+  capability set empty inside a root-owned work cgroup split into `service` and
+  `user` child cgroups, each with its own pids cap, so box work cannot leave
+  `user` or starve the exec service. Keeps only `CAP_SYS_ADMIN` and `CAP_SYS_TIME`; thereafter
   only reaps, answers [Lifecycle step 7](spec/runtime.md#lifecycle)'s unmount, sets the clock, and holds the
   memory stream, handling no workload bytes.
 - **Shutdown:** PID 1 never powers the VM off. After init answers the unmount,

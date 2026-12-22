@@ -73,16 +73,16 @@ pub fn set_env(
     answer(&mut transport, ENV_SET).map(drop)
 }
 
-/// The work cgroup's memory current and peak, pids current and max, and
-/// OOM kills.
-pub fn stat(guest: &Sockets) -> io::Result<[Option<u64>; 5]> {
+/// The work cgroup's memory current and peak, the user cgroup's pids current
+/// and max, OOM kills, and rejected forks.
+pub fn stat(guest: &Sockets) -> io::Result<[Option<u64>; 6]> {
     let deadline = Instant::now() + EXEC_DEADLINE;
     let mut stream = guest.connect(deadline, None)?;
     stream.set_read_timeout(Some(EXEC_DEADLINE))?;
     write_frame(&mut stream, STAT, &[])?;
     let payload = answer(&mut stream, STAT)?;
-    let mut values = [None; 5];
-    let (fields @ [_, _, _, _, _], []) = payload.as_chunks::<9>() else {
+    let mut values = [None; 6];
+    let (fields @ [_, _, _, _, _, _], []) = payload.as_chunks::<9>() else {
         return Err(io::Error::other("the box's STAT has the wrong length"));
     };
     for (value, field) in values.iter_mut().zip(fields) {

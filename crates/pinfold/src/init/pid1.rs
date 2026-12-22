@@ -459,7 +459,7 @@ fn relay(client: TcpStream, mut server: UnixStream) -> io::Result<()> {
     const WRITE_TIMEOUT: Duration = Duration::from_secs(300);
     let mut client_reader = client.try_clone()?;
     let server_writer = server.try_clone()?;
-    let up = thread::spawn(move || {
+    let up = thread::Builder::new().spawn(move || {
         let mut writer = Deadline(server_writer.as_fd(), WRITE_TIMEOUT);
         if io::copy(&mut client_reader, &mut writer).is_err() {
             let _ = client_reader.shutdown(Shutdown::Both);
@@ -467,7 +467,7 @@ fn relay(client: TcpStream, mut server: UnixStream) -> io::Result<()> {
         } else {
             let _ = server_writer.shutdown(Shutdown::Write);
         }
-    });
+    })?;
     let _ = io::copy(&mut server, &mut Deadline(client.as_fd(), WRITE_TIMEOUT));
     let _ = client.shutdown(Shutdown::Both);
     let _ = server.shutdown(Shutdown::Both);
