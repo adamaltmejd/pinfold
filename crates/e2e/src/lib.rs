@@ -552,9 +552,10 @@ impl Drop for Client {
     }
 }
 
-/// Send each line `stdout` prints, from a thread of its own.
+/// Send each line `stdout` prints, from a thread of its own. It reads on
+/// only as lines are received, so a test can be a slow reader.
 fn forward_lines(stdout: impl Read + Send + 'static) -> Receiver<String> {
-    let (send, lines) = mpsc::channel();
+    let (send, lines) = mpsc::sync_channel(0);
     thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if send.send(line).is_err() {

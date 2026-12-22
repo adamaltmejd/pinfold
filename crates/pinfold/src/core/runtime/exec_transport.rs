@@ -135,7 +135,8 @@ fn relay(
                             return Err(io::Error::other("duplicate exit"));
                         }
                         completed = Some(i32::from_be_bytes(payload.try_into().unwrap()));
-                        deadline = Some(Instant::now() + Duration::from_secs(1));
+                        // The box ends the connection once it has sent the output.
+                        deadline = None;
                         input_open = false;
                         input.clear();
                         stdin.close();
@@ -149,11 +150,9 @@ fn relay(
                 }
             }
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                return completed.ok_or_else(|| {
-                    send_failure.take().unwrap_or_else(|| {
-                        io::Error::other("the box ended the exec before it exited")
-                    })
-                });
+                return Err(send_failure.take().unwrap_or_else(|| {
+                    io::Error::other("the box ended the exec before it exited")
+                }));
             }
             if context.cancel.map_or(Ok(()), check_cancel).is_err() {
                 return completed
@@ -238,7 +237,9 @@ fn relay(
                 stdin.close();
                 writer = FrameWriter::default();
                 send_failure = Some(error);
-                deadline.get_or_insert_with(|| Instant::now() + Duration::from_secs(1));
+                if completed.is_none() {
+                    deadline = Some(Instant::now() + Duration::from_secs(1));
+                }
             }
             let watch = |on: bool, fd: RawFd, events| libc::pollfd {
                 fd: if on { fd } else { -1 },
