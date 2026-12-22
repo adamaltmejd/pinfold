@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -13,12 +13,12 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
-use nix::fcntl::{AtFlags, OFlag, openat};
+use nix::fcntl::{AtFlags, OFlag, openat, readlinkat};
 use nix::libc;
 use nix::sys::signal::{Signal, kill};
 use nix::sys::stat::{Mode, fstatat, mkdirat};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
-use nix::unistd::{Pid, UnlinkatFlags, unlinkat};
+use nix::unistd::{Pid, Uid, UnlinkatFlags, symlinkat, unlinkat};
 
 /// A generation directory's sockets: control (`c.sock`) and exec vsock (`v.sock`).
 const CONTROL: &str = "c.sock";
@@ -75,29 +75,31 @@ fn mkdir_at(parent: &File, value: &OsStr) -> io::Result<()> {
     Ok(mkdirat(parent, name(value)?.as_c_str(), Mode::S_IRWXU)?)
 }
 
-fn check(file: &File, directory: bool) -> io::Result<()> {
-    let metadata = file.metadata().map_err(failure)?;
-    let kind = if directory {
-        metadata.is_dir()
-    } else {
-        metadata.is_file()
-    };
-    let mode = if directory { 0o700 } else { 0o600 };
-    if !kind || metadata.uid() != nix::unistd::getuid().as_raw() || metadata.mode() & 0o7777 != mode
+fn check(directory: &File) -> io::Result<()> {
+    let metadata = directory.metadata().map_err(failure)?;
+    if !metadata.is_dir()
+        || metadata.uid() != nix::unistd::getuid().as_raw()
+        || metadata.mode() & 0o7777 != 0o700
     {
-        return Err(failure("unsafe socket directory or generation marker"));
+        return Err(failure("unsafe socket or claims directory"));
     }
     Ok(())
 }
 
-/// Open every component without following a link. Ancestors may be public;
 pub(crate) fn host() -> io::Result<(PathBuf, File)> {
     open_host(true)?.ok_or_else(|| failure("host socket directory disappeared"))
 }
 
 pub(crate) fn open_host(create: bool) -> io::Result<Option<(PathBuf, File)>> {
     let path = crate::core::ownership::host_dir()?;
-    let parent = path.parent().expect("host directory has a parent");
+    let directory = open_private(&path, create, Uid::from_raw(0))?;
+    Ok(directory.map(|directory| (path, directory)))
+}
+
+/// Open the user's private directory `path` without following a link in any
+/// component. Its parent is `owner`'s; other users write it only if sticky.
+pub(crate) fn open_private(path: &Path, create: bool, owner: Uid) -> io::Result<Option<File>> {
+    let parent = path.parent().expect("a private directory has a parent");
     let mut base = File::open("/")?;
     for component in parent.components() {
         if let Component::Normal(value) = component {
@@ -105,10 +107,12 @@ pub(crate) fn open_host(create: bool) -> io::Result<Option<(PathBuf, File)>> {
         }
     }
     let metadata = base.metadata().map_err(failure)?;
-    if metadata.uid() != 0 || (metadata.mode() & 0o022 != 0 && metadata.mode() & 0o1000 == 0) {
-        return Err(failure("unsafe host socket parent"));
+    if metadata.uid() != owner.as_raw()
+        || (metadata.mode() & 0o022 != 0 && metadata.mode() & 0o1000 == 0)
+    {
+        return Err(failure("unsafe parent of a private directory"));
     }
-    let leaf = path.file_name().expect("host directory has a name");
+    let leaf = path.file_name().expect("a private directory has a name");
     if create
         && let Err(error) = mkdir_at(&base, leaf)
         && error.kind() != io::ErrorKind::AlreadyExists
@@ -120,8 +124,8 @@ pub(crate) fn open_host(create: bool) -> io::Result<Option<(PathBuf, File)>> {
         Err(error) => return Err(failure(error)),
         Ok(directory) => directory,
     };
-    check(&directory, true)?;
-    Ok(Some((path, directory)))
+    check(&directory)?;
+    Ok(Some(directory))
 }
 
 fn generation_name(generation: &str) -> io::Result<String> {
@@ -138,17 +142,10 @@ impl Sockets {
         let staging = format!(".r-{generation}");
         mkdir_at(&host, OsStr::new(&staging)).map_err(failure)?;
         let directory = directory_at(&host, OsStr::new(&staging)).map_err(failure)?;
-        check(&directory, true)?;
-        let mut marker = open_at(
-            &directory,
-            OsStr::new("generation"),
-            OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL,
-            Mode::from_bits_truncate(0o600),
-        )
-        .map_err(failure)?;
-        marker.write_all(generation.as_bytes()).map_err(failure)?;
-        marker.sync_all().map_err(failure)?;
-        check(&marker, false)?;
+        check(&directory)?;
+        // A link's text, never followed: macOS deletes old regular files here.
+        symlinkat(generation, &directory, c"generation")
+            .map_err(|error| failure(io::Error::from(error)))?;
         // A shortened-generation collision is never reused or replaced.
         if let Err(error) = rename_at(&host, OsStr::new(&staging), OsStr::new(&leaf)) {
             let _ = remove_directory(&host, OsStr::new(&staging), generation);
@@ -179,8 +176,8 @@ impl Sockets {
     }
 
     pub fn validate(&self) -> io::Result<()> {
-        check(&self.host, true)?;
-        check(&self.directory, true)?;
+        check(&self.host)?;
+        check(&self.directory)?;
         check_identity(&self.host, self.path.file_name().unwrap(), &self.directory)?;
         if read_generation(&self.directory)?.as_deref() != Some(self.generation.as_bytes()) {
             return Err(failure("socket generation differs"));
@@ -360,23 +357,11 @@ fn check_identity(parent: &File, leaf: &OsStr, expected: &File) -> io::Result<()
 }
 
 fn read_generation(directory: &File) -> io::Result<Option<Vec<u8>>> {
-    let mut marker = match open_at(
-        directory,
-        OsStr::new("generation"),
-        OFlag::O_RDONLY | OFlag::O_NONBLOCK,
-        Mode::empty(),
-    ) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(failure(error)),
-        Ok(marker) => marker,
-    };
-    check(&marker, false)?;
-    let mut bytes = Vec::new();
-    (&mut marker)
-        .take(65)
-        .read_to_end(&mut bytes)
-        .map_err(failure)?;
-    Ok(Some(bytes))
+    match readlinkat(directory, c"generation") {
+        Err(Errno::ENOENT) => Ok(None),
+        Err(error) => Err(failure(io::Error::from(error))),
+        Ok(marker) => Ok(Some(marker.into_encoded_bytes())),
+    }
 }
 
 fn recoverable(
@@ -385,17 +370,16 @@ fn recoverable(
     generation: &str,
     full_name: bool,
 ) -> io::Result<Option<File>> {
-    check(host, true)?;
+    check(host)?;
     let directory = match directory_at(host, leaf) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(failure(error)),
         Ok(directory) => directory,
     };
-    check(&directory, true)?;
+    check(&directory)?;
     match read_generation(&directory)? {
         Some(marker) if marker == generation.as_bytes() => {}
         None if full_name => {}
-        Some(marker) if full_name && marker.len() < 64 => {}
         _ => return Err(failure("socket generation is unverifiable")),
     }
     check_entries(&directory, ENTRIES)?;
@@ -497,7 +481,7 @@ fn socket_at_until(
     deadline: Option<Instant>,
 ) -> io::Result<File> {
     let helper_deadline = deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(10));
-    check(directory, true)?;
+    check(directory)?;
     if leaf.as_bytes().contains(&b'/') || leaf.as_bytes() == b"." || leaf.as_bytes() == b".." {
         return Err(failure("socket leaf is not a component"));
     }

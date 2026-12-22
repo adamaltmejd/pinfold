@@ -5,6 +5,7 @@
 //! generation's vsock socket relays other processes' exec connections.
 
 use std::collections::BTreeMap;
+use std::ffi::CStr;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::AsFd;
@@ -106,12 +107,16 @@ pub fn describe() -> &'static str {
 
 /// The box runtime's version (the macOS version).
 pub fn version() -> io::Result<String> {
+    sysctl_text(c"kern.osproductversion")
+}
+
+pub(crate) fn sysctl_text(name: &CStr) -> io::Result<String> {
     let mut bytes = [0u8; 64];
     let mut length = bytes.len();
     // SAFETY: the buffer and its length are valid for the call.
     let result = unsafe {
         nix::libc::sysctlbyname(
-            c"kern.osproductversion".as_ptr(),
+            name.as_ptr(),
             bytes.as_mut_ptr().cast(),
             &mut length,
             std::ptr::null_mut(),

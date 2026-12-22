@@ -24,6 +24,7 @@ use nix::fcntl::FlockArg;
 use crate::core::ownership;
 
 /// What `box up` holds for its box: the VM it drives through VZ.
+pub(crate) use vz::boxes::sysctl_text;
 pub use vz::boxes::{Box as Child, Prepared, describe, down, preflight, prepare, version};
 
 /// How a requested stop left the VM (Transport).

@@ -5,6 +5,7 @@
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread;
 
 use e2e::{BoxUp, COMMAND, TestEnv, base_image, box_name, hold_maintenance, json_lines, run};
@@ -31,9 +32,14 @@ fn refusal(started: Result<BoxUp, Value>) -> String {
 
 /// Rename the regular files of the running box's claim away. Returns each
 /// file's old and new path.
-fn hide_claim(env: &TestEnv, name: &str) -> Vec<(PathBuf, PathBuf)> {
-    let uid = fs::metadata(env.root()).unwrap().uid();
-    let files: Vec<PathBuf> = fs::read_dir(format!("/private/tmp/pinfold-{uid}"))
+fn hide_claim(name: &str) -> Vec<(PathBuf, PathBuf)> {
+    let host = |tool: &str, args: &[&str]| {
+        let out = run(Command::new(tool).args(args), COMMAND).ok(tool);
+        PathBuf::from(out.trim())
+    };
+    let user = host("getconf", &["DARWIN_USER_DIR"]);
+    let boot = host("sysctl", &["-n", "kern.bootsessionuuid"]);
+    let files: Vec<PathBuf> = fs::read_dir(user.join("pinfold").join(boot))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| fs::symlink_metadata(path).is_ok_and(|file| file.is_file()))
@@ -216,8 +222,8 @@ fn disks_persist_and_attach_exclusively() {
         allocated()
     };
 
-    // A running box's claim files gone, as a host cleaner leaves them: its
-    // disk is still in use, attached writable or read-only.
+    // A running box's claim files gone, as a host cleaner would leave them:
+    // its disk is still in use, attached writable or read-only.
     // Sabotage (run by hand): in core/runtime/mod.rs's `remove_disk` and
     // core/disk.rs's `resize`, ignore a refused image lock. `disk rm` then
     // removes the running box's disk. With a shared probe instead, it
@@ -225,7 +231,7 @@ fn disks_persist_and_attach_exclusively() {
     let refused_unclaimed = |name: &str| {
         // Another test's prune would sweep the box's sockets meanwhile.
         let _hold = hold_maintenance();
-        let hidden = hide_claim(&env, name);
+        let hidden = hide_claim(name);
         for (code, lines) in [rm(&env), resize(&env, "3G")] {
             assert_eq!(code, 1, "{lines:?}");
             assert_eq!(

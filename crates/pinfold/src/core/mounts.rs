@@ -45,6 +45,7 @@ pub(crate) fn protected_paths(
         dirs::cache_dir()?,
         dirs::artifacts_dir()?,
         super::ownership::host_dir()?,
+        super::ownership::claims_root()?,
     ];
     // `artifacts/init` and any directory below it may be a symlink
     // resolving elsewhere. Its top always resolves, even as a stray file;

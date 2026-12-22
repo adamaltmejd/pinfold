@@ -614,11 +614,22 @@ fn lock(suffix: &str, mode: FlockArg) -> io::Result<Flock<File>> {
     Flock::lock(ownership::open_lock(&key(suffix)?)?, mode).map_err(|(_, error)| error.into())
 }
 
-/// Whether an image has a live reader. The catalog lock prevents new snapshots
-/// while a removal uses this answer.
+/// Whether an image has a live reader: a lease, or a VM, which holds a shared
+/// lock on its root whatever pinfold version started it. The catalog lock
+/// prevents new snapshots while a removal uses this answer.
 pub fn leased(id: &str) -> io::Result<bool> {
-    digest_hex(id)?;
-    Ok(ownership::try_lock(&key(id)?, FlockArg::LockExclusiveNonblock)?.is_none())
+    if ownership::try_lock(&key(id)?, FlockArg::LockExclusiveNonblock)?.is_none() {
+        return Ok(true);
+    }
+    for entry in dirs::entries(&image_dir(id)?)? {
+        if entry.path().extension().is_some_and(|e| e == "ext4") {
+            let root = File::open(entry.path())?;
+            if ownership::try_flock(root, FlockArg::LockExclusiveNonblock)?.is_none() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn read_catalog() -> io::Result<Catalog> {
