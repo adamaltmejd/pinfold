@@ -107,7 +107,8 @@ each test's sabotage lives in its comment. See
 ### G11 — Disks persist and attach exclusively
 
 - **Test:** `crates/e2e/tests/e2e/disk.rs::disks_persist_and_attach_exclusively`
-- **Contract:** A disk outlives its box. One box at a time writes it, and a disk
+- **Contract:** A disk outlives its box, and keeps every completed write when box
+  work kills the box's own exec service. One box at a time writes it, and a disk
   left unclean is not read until a writable run recovers it. A disk a running
   VM holds is never removed or resized, whatever the claims say. Free extents
   of at least 1 MiB inside a disk are returned to the host by the next stop.
@@ -125,10 +126,12 @@ each test's sabotage lives in its comment. See
   - With a running box's lock and owner record gone, `disk rm` and `disk resize`
     of its disk, attached writable or read-only, are still refused
     `disk-in-use`, and the image stays.
-  - The writable run that recovers the disk writes a 256 MiB file, deletes it,
-    and makes the disk's root mode `0700`; after the stop, the image's allocated
-    bytes on the host are at least 240 MiB below where they stood after the
-    delete.
+  - The writable run that recovers the disk appends to a file without a sync and
+    kills every process it can signal, which ends the box as `exited`. The next
+    writable run reads the append.
+  - That next run writes a 256 MiB file, deletes it, and makes the disk's root
+    mode `0700`; after the stop, the image's allocated bytes on the host are at
+    least 240 MiB below where they stood after the delete.
   - After that trim and an offline `disk resize` from `1G` to `2G`, shrinking
     back from `2G` to `1G` is refused `spec`.
   - After the last box, `disk rm` removes the image file.

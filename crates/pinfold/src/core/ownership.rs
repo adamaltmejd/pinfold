@@ -344,6 +344,8 @@ pub struct Claim {
     sockets: Option<Sockets>,
     control: Option<StartupControl>,
     running: bool,
+    /// Teardown left a writable disk unclean; [`Claim::finish`] answers so.
+    pub unclean: bool,
 }
 
 impl Claim {
@@ -366,6 +368,7 @@ impl Claim {
             sockets: None,
             control: None,
             running: false,
+            unclean: false,
         }))
     }
 
@@ -521,7 +524,11 @@ impl Claim {
             crate::core::runs::write_teardown_failure(&record.generation);
         }
         if let Some(mut request) = request {
-            let answer: &[u8] = if completed { b"done\n" } else { b"failed\n" };
+            let answer: &[u8] = match (completed, self.unclean) {
+                (true, false) => b"done\n",
+                (true, true) => b"unclean\n",
+                (false, _) => b"failed\n",
+            };
             let _ = tokio::time::timeout(REQUEST_TIMEOUT, request.write_all(answer)).await;
         }
         cleanup
@@ -608,30 +615,39 @@ impl Drop for Claim {
     }
 }
 
+/// An owner's answer to [`request_stop`].
+pub(crate) enum StopAnswer {
+    /// The observed generation has no owner.
+    Gone,
+    /// The owner completed teardown.
+    Done,
+    /// The owner completed teardown and left a writable disk unclean.
+    Unclean,
+}
+
 /// Ask only the generation observed before connecting. A replacement's
 /// listener refuses the old token instead of stopping its own box.
-/// Return true only when the owner acknowledges completed teardown.
 pub(crate) fn request_stop(
     name: &str,
     observed: Option<&Record>,
     deadline: Instant,
-) -> io::Result<bool> {
+) -> io::Result<StopAnswer> {
     // An unpublished claim is absent to this request. Adopting a record
     // later could target a replacement after an old owner removed its record.
     let Some(observed) = observed else {
-        return Ok(false);
+        return Ok(StopAnswer::Gone);
     };
     loop {
         if try_name_lock(name)?.is_some() {
-            return Ok(false);
+            return Ok(StopAnswer::Gone);
         }
         if record(name)?.is_none_or(|current| current.generation != observed.generation) {
-            return Ok(false);
+            return Ok(StopAnswer::Gone);
         }
         let connected = sockets::connect_shutdown(&socket_leaf(name), deadline);
         match connected {
             Ok(mut stream) => {
-                let exchange: io::Result<bool> = (|| {
+                let exchange: io::Result<StopAnswer> = (|| {
                     stream.set_nonblocking(true)?;
                     crate::core::pipe::write_all(
                         &mut stream,
@@ -641,8 +657,9 @@ pub(crate) fn request_stop(
                         "box teardown",
                     )?;
                     match stop_reply(&mut stream, deadline)?.as_slice() {
-                        b"done\n" => Ok(true),
-                        b"gone\n" => Ok(false),
+                        b"done\n" => Ok(StopAnswer::Done),
+                        b"unclean\n" => Ok(StopAnswer::Unclean),
+                        b"gone\n" => Ok(StopAnswer::Gone),
                         b"failed\n" => Err(io::Error::other("box teardown failed")),
                         _ => Err(io::Error::other("invalid box teardown reply")),
                     }
@@ -662,7 +679,7 @@ pub(crate) fn request_stop(
                         if record(name)?
                             .is_none_or(|current| current.generation != observed.generation)
                         {
-                            return Ok(false);
+                            return Ok(StopAnswer::Gone);
                         }
                         return Err(error);
                     }

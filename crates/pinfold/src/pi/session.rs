@@ -91,14 +91,10 @@ impl Lease {
             Some(Ok(Reply::Ended {
                 generation,
                 reason,
-                teardown_ok,
+                teardown,
             })) if generation == self.generation => {
                 self.reason = Some(reason);
-                if teardown_ok {
-                    Ok(())
-                } else {
-                    Err(io::Error::other("teardown-failed"))
-                }
+                teardown.result()
             }
             Some(Ok(Reply::Left {})) if leaving => Ok(()),
             Some(Ok(other)) => Err(reply_error(other)),

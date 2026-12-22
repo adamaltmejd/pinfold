@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+use crate::core::r#box::DISKS_UNCLEAN;
 use crate::pi::session_snapshot::{OpValues, Roots, Snapshot};
 
 const MAX_FRAME: usize = 16 * 1024 * 1024;
@@ -81,6 +82,26 @@ impl Request {
     }
 }
 
+/// How an owner's teardown ended.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Teardown {
+    Clean,
+    /// Complete, with a writable disk left unclean.
+    Unclean,
+    Failed,
+}
+
+impl Teardown {
+    pub(crate) fn result(self) -> io::Result<()> {
+        match self {
+            Self::Clean => Ok(()),
+            Self::Unclean => Err(io::Error::other(DISKS_UNCLEAN)),
+            Self::Failed => Err(io::Error::other("teardown-failed")),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "verb", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum Reply {
@@ -104,12 +125,12 @@ pub(crate) enum Reply {
     },
     Stopped {
         generation: String,
-        teardown_ok: bool,
+        teardown: Teardown,
     },
     Ended {
         generation: String,
         reason: String,
-        teardown_ok: bool,
+        teardown: Teardown,
     },
     Error {
         reason: String,

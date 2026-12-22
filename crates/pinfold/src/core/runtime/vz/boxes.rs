@@ -394,12 +394,14 @@ impl Box {
         if let Some(clock) = self.clock.take() {
             clock.stop().await;
         }
-        let clean = self.ended.borrow().is_none() && {
+        let ended = self.ended.borrow().is_some();
+        let unmounted = if ended {
+            Err(io::Error::other("the VM ended first"))
+        } else {
             let connector = self.connector.clone();
-            matches!(
-                tokio::task::spawn_blocking(move || vsock::unmount(&connector)).await,
-                Ok(Ok(()))
-            )
+            tokio::task::spawn_blocking(move || vsock::unmount(&connector))
+                .await
+                .unwrap_or_else(|error| Err(io::Error::other(error)))
         };
         if let Some((stop, broker)) = self.broker.take() {
             stop.store(true, Ordering::Release);
@@ -414,10 +416,10 @@ impl Box {
         };
         stopped
             .and_then(|exited| worker.map(|()| exited))
-            .map(|exited| match exited {
-                _ if clean => Stopped::Clean,
-                Some(detail) => Stopped::Exited(detail),
-                None => Stopped::Unclean,
+            .map(|exited| match (unmounted, exited) {
+                (Ok(()), _) => Stopped::Clean,
+                (Err(_), Some(detail)) => Stopped::Exited(detail),
+                (Err(error), None) => Stopped::Unclean(error.to_string()),
             })
     }
 }

@@ -31,8 +31,8 @@ pub use vz::boxes::{Box as Child, Prepared, describe, down, preflight, prepare, 
 pub enum Stopped {
     /// The guest synced and unmounted the box's disks.
     Clean,
-    /// The unmount failed or went unanswered.
-    Unclean,
+    /// The unmount failed or went unanswered: why.
+    Unclean(String),
     /// The VM ended on its own before the unmount reply: the `exited`
     /// detail.
     Exited(String),
