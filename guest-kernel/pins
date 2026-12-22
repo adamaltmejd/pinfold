@@ -1,5 +1,5 @@
 # pinfold's arm64 Linux guest kernel. Sourced by build.sh and the guest-kernel
 # workflow; a change here or in ./config needs a new guest-kernel release.
-KERNEL=6.18.57
+KERNEL=6.18.70
 # linux-$KERNEL.tar.xz on cdn.kernel.org
-KERNEL_SHA256=5bd9acdc82ec5efc3790ae840e5aaa40dfde7efff261cf6dde902dc570acf98c
+KERNEL_SHA256=92226180b2aebb92a50e71842f84d94d032ac5bbca38adbb9fd975ddeba4c31c
