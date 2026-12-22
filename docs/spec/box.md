@@ -97,7 +97,8 @@ Asks the box's owner to tear down over a host-only control socket, addressing th
 - An absent, empty, or flag-like name (other than `--help` and `-h`, which print help) exits `0`, prints nothing, and leaves live boxes alone.
 - The owner acknowledges completion after teardown. `down` waits `40 s` (unmount's `30 s` plus `10 s`). A timed-out request fails without releasing ownership or removing a live owner's state.
 - Orphan removal and `prune` acquire the lifetime lock and recheck the generation before removing anything so an old observation cannot remove a replacement.
-- The checked per-user lock directory is `/private/tmp/pinfold-<uid>`. Persistent lock files are never unlinked.
+- **Claims directory:** `pinfold/<boot session>` below the per-user directory `getconf DARWIN_USER_DIR` names holds locks, owner records, and project locators. It depends on no `TMPDIR`, `HOME`, or XDG variable, and macOS never cleans it; under `/tmp` it deletes regular files over three days old. Persistent lock files are not unlinked while their boot lasts.
+- **Reboot:** a claim from an earlier boot is dead and holds nothing. The first command to take a lock after a boot removes earlier boots' claims and their boxes' state directories, `/tmp` images included, before anything new is claimed. Disks and their unclean marks stay. A state directory that cannot be removed is reported once and left.
 
 ### `box list`
 

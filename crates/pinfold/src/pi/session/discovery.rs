@@ -35,7 +35,7 @@ pub(super) fn launch_key(project: &str) -> String {
 }
 
 fn locator_path(project: &str) -> io::Result<PathBuf> {
-    Ok(sockets::host()?.0.join(format!("{}.project", key(project))))
+    Ok(ownership::claims_dir()?.join(format!("{}.project", key(project))))
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -62,7 +62,7 @@ impl Locator {
 
     pub(super) fn publish(&self) -> io::Result<()> {
         crate::core::write_atomic(&locator_path(&self.project)?, &serde_json::to_vec(self)?)?;
-        sockets::host()?.1.sync_all()
+        File::open(ownership::claims_dir()?)?.sync_all()
     }
 
     pub(super) fn remove(&self) -> io::Result<()> {
@@ -73,15 +73,16 @@ impl Locator {
             return Err(unavailable());
         }
         fs::remove_file(locator_path(&self.project)?)?;
-        sockets::host()?.1.sync_all()
+        File::open(ownership::claims_dir()?)?.sync_all()
     }
 }
 
 pub(super) fn read_locator(project: &str) -> io::Result<Option<Locator>> {
-    let Some((host, _)) = sockets::open_host(false)? else {
+    let Some((claims, _)) = ownership::claims(false)? else {
         return Ok(None);
     };
-    let Some(locator) = read_locator_file(&host.join(format!("{}.project", key(project))))? else {
+    let Some(locator) = read_locator_file(&claims.join(format!("{}.project", key(project))))?
+    else {
         return Ok(None);
     };
     locator.validate(project)?;
@@ -116,11 +117,11 @@ fn read_locator_file(path: &Path) -> io::Result<Option<Locator>> {
 /// The host's live project owners, by project name, read from their locators
 /// and name locks. Starts nothing.
 pub(crate) fn running_owners() -> io::Result<Vec<Locator>> {
-    let Some((host, _)) = sockets::open_host(false)? else {
+    let Some((claims, _)) = ownership::claims(false)? else {
         return Ok(Vec::new());
     };
     let mut owners = Vec::new();
-    for entry in crate::dirs::entries(&host)? {
+    for entry in crate::dirs::entries(&claims)? {
         let path = entry.path();
         if path.extension().is_none_or(|e| e != "project") {
             continue;

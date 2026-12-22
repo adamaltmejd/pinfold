@@ -129,7 +129,7 @@ Protected paths are:
 - the project's configuration directory, `pinfold.toml`, `Containerfile`, and `home.sh`
 - the selected profile's directory and `base`'s directory, plus their `pinfold.toml`, `Containerfile`, `home`, `share`, `agents`, `agents/Containerfile`, and `home.sh`
 - `artifacts/`, `artifacts/init`, and the supplied init's own directory below it
-- the lock directory
+- the host socket directory and the claims directory
 
 Resolution follows symlinked ancestors, including missing suffixes. `-- CMD` and `start` check protected paths at box start. `config edit`, `build`, and `doctor` skip folders so a refused one can be edited out. Project clients perform admission checks before automatic maintenance or notices.
 

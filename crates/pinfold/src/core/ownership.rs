@@ -1,8 +1,10 @@
 //! Host-only locks and generation-targeted box shutdown.
 
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -12,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
-use crate::core::process::Listener as UnixListener;
+use crate::core::process::{Listener as UnixListener, diagnostic};
 
 use crate::core::pipe::remaining;
 use crate::core::runtime::sockets::{self, Sockets};
@@ -22,9 +24,83 @@ pub const GENERATION_LABEL: &str = "dev.pinfold.generation";
 pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// The host sockets' directory. TMPDIR, HOME and XDG variables define
+/// neither it nor the claims' one. macOS deletes old regular files under
+/// `/tmp`, so it holds only sockets.
 pub fn host_dir() -> io::Result<PathBuf> {
-    // TMPDIR, HOME and XDG variables do not define the runtime's owner.
     Ok(fs::canonicalize("/tmp")?.join(format!("pinfold-{}", nix::unistd::getuid())))
+}
+
+/// Every boot's claims, below the per-user directory macOS never cleans.
+pub(crate) fn claims_root() -> io::Result<PathBuf> {
+    let mut bytes = [0u8; nix::libc::PATH_MAX as usize];
+    // SAFETY: the buffer and its length are valid for the call.
+    let length = unsafe {
+        nix::libc::confstr(
+            nix::libc::_CS_DARWIN_USER_DIR,
+            bytes.as_mut_ptr().cast(),
+            bytes.len(),
+        )
+    };
+    if length == 0 || length > bytes.len() {
+        return Err(io::Error::other("no per-user directory for claims"));
+    }
+    let user = Path::new(OsStr::from_bytes(&bytes[..length - 1]));
+    Ok(fs::canonicalize(user)?.join("pinfold"))
+}
+
+/// This boot's locks, owner records and project locators: a claim dies
+/// with the boot that made it.
+pub(crate) fn claims_dir() -> io::Result<PathBuf> {
+    let boot = crate::core::runtime::sysctl_text(c"kern.bootsessionuuid")?;
+    if boot.is_empty() || !boot.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err(io::Error::other(format!("unusable boot session {boot:?}")));
+    }
+    Ok(claims_root()?.join(boot))
+}
+
+/// This boot's checked claims directory. Its first creation retires every
+/// earlier boot's, so once it exists no dead record can name a live state
+/// directory.
+pub(crate) fn claims(create: bool) -> io::Result<Option<(PathBuf, File)>> {
+    let path = claims_dir()?;
+    let root = path.parent().expect("a boot's claims have a parent");
+    let user = nix::unistd::getuid();
+    let Some(held) = sockets::open_private(root, create, user)? else {
+        return Ok(None);
+    };
+    if let Some(directory) = sockets::open_private(&path, false, user)? {
+        return Ok(Some((path, directory)));
+    }
+    if !create {
+        return Ok(None);
+    }
+    let _held = Flock::lock(held, FlockArg::LockExclusive).map_err(|(_, error)| error)?;
+    for entry in crate::dirs::entries(root)? {
+        // Another process may have won the lock and created it.
+        if entry.path() != path {
+            retire_boot(&entry.path())?;
+        }
+    }
+    Ok(sockets::open_private(&path, true, user)?.map(|directory| (path, directory)))
+}
+
+/// Remove an earlier boot's claims and its boxes' state directories, which
+/// hold their `/tmp` images. A state directory that will not go is reported
+/// and left; a claims directory that will not go is an error, and refuses the
+/// start. A build job's state stays for the next build to reuse.
+fn retire_boot(directory: &Path) -> io::Result<()> {
+    // What is no directory of records is only removed.
+    for record in record_results_in(directory).unwrap_or_default() {
+        let removed = record.and_then(|record| match record.images.is_empty() {
+            true => absent_ok(fs::remove_dir_all(&record.state_dir)),
+            false => Ok(()),
+        });
+        if let Err(error) = removed {
+            diagnostic(format_args!("claim from an earlier boot: {error}"));
+        }
+    }
+    crate::core::clean::remove_paths(vec![directory.to_path_buf()])
 }
 
 /// Refuse a host ownership `what` of the wrong kind, another user's, or
@@ -37,13 +113,12 @@ fn check_private(metadata: &fs::Metadata, kind: bool, what: &str) -> io::Result<
 }
 
 fn path(key: &str, suffix: &str) -> io::Result<PathBuf> {
-    // Even with macOS's /private/tmp prefix this stays below 104 bytes.
-    Ok(host_dir()?.join(format!("{}.{suffix}", sha256_hex(key))))
+    Ok(claims_dir()?.join(format!("{}.{suffix}", sha256_hex(key))))
 }
 
 /// Return an unlocked stable file. Callers may impose their own deadline.
 pub fn open_lock(key: &str) -> io::Result<File> {
-    sockets::host()?;
+    claims(true)?;
     let file = File::options()
         .read(true)
         .write(true)
@@ -80,7 +155,7 @@ pub fn name_alive(name: &str) -> io::Result<bool> {
 }
 
 pub(crate) fn lock_alive(key: &str) -> io::Result<bool> {
-    let metadata = match fs::symlink_metadata(host_dir()?) {
+    let metadata = match fs::symlink_metadata(claims_dir()?) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
@@ -222,7 +297,7 @@ fn publish(record: &Record) -> io::Result<()> {
         &path(&format!("box:{}", record.name), "owner")?,
         &serde_json::to_vec(record)?,
     )?;
-    File::open(host_dir()?)?.sync_all()
+    File::open(claims_dir()?)?.sync_all()
 }
 
 fn mark_retiring(record: &mut Record) -> io::Result<()> {
@@ -253,7 +328,7 @@ pub fn remove_record(name: &str, generation: &str) -> io::Result<()> {
         absent_ok(fs::remove_dir_all(&record.state_dir))?;
         sockets::HostSocket::remove_left(&socket_leaf(name))?;
         absent_ok(fs::remove_file(path(&format!("box:{name}"), "owner")?))?;
-        File::open(host_dir()?)?.sync_all()?;
+        File::open(claims_dir()?)?.sync_all()?;
         cleanup?;
     }
     Ok(())
@@ -662,8 +737,12 @@ pub fn readable_records(context: &str) -> io::Result<Vec<Record>> {
 
 /// Maintenance can report a bad record and still examine independent claims.
 pub fn record_results() -> io::Result<Vec<io::Result<Record>>> {
+    record_results_in(&claims_dir()?)
+}
+
+fn record_results_in(directory: &Path) -> io::Result<Vec<io::Result<Record>>> {
     let mut records = Vec::new();
-    for entry in crate::dirs::entries(&host_dir()?)? {
+    for entry in crate::dirs::entries(directory)? {
         let path = entry.path();
         if path
             .extension()
