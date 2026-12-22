@@ -43,7 +43,8 @@ The caller keeps `up`'s stdin open for the life of the box; closing it triggers 
 ```
 
 - `REASON` is `stdin-closed`, `signal` (`SIGTERM`, `SIGINT`, or an accepted `box down`), `audit-log` (an egress log append failed or would exceed its cap, or the proxy stopped serving), or `exited` (the VM ended on its own; `detail` carries `restarted`, `stopped`, or `error`, see [runtime.md](runtime.md)).
-- Exit code: `0` for `stdin-closed` and `signal`; `1` for `exited` and `audit-log`.
+- **Unclean stop:** when a requested stop's unmount fails or goes unanswered with a writable disk attached, `up` says on stderr that the disks were not unmounted cleanly and recent writes may be missing. `detail` carries that text and the cause, unless the reason is `exited`.
+- Exit code: `0` for `stdin-closed` and `signal`; `1` for `exited`, `audit-log`, and an unclean stop.
 - `box` is `null` if a signal ended `up` before the spec parsed; `run_id` is `null` if ended before `ready`.
 
 On refusal, `up` prints one line instead of `ready` and exits `1`:
@@ -96,6 +97,7 @@ Asks the box's owner to tear down over a host-only control socket, addressing th
 
 - An absent, empty, or flag-like name (other than `--help` and `-h`, which print help) exits `0`, prints nothing, and leaves live boxes alone.
 - The owner acknowledges completion after teardown. `down` waits `40 s` (unmount's `30 s` plus `10 s`). A timed-out request fails without releasing ownership or removing a live owner's state.
+- When the stop `down` itself began was unclean ([`box up`](#box-up)), the box is gone, and `down` says so on stderr and exits `1`. A `down` that arrives after a signal or stdin's end began the stop learns only that the box is gone, and exits `0`.
 - Orphan removal and `prune` acquire the lifetime lock and recheck the generation before removing anything so an old observation cannot remove a replacement.
 - **Claims directory:** `pinfold/<boot session>` below the per-user directory `getconf DARWIN_USER_DIR` names holds locks, owner records, and project locators. It depends on no `TMPDIR`, `HOME`, or XDG variable, and macOS never cleans it; under `/tmp` it deletes regular files over three days old. Persistent lock files are not unlinked while their boot lasts.
 - **Reboot:** a claim from an earlier boot is dead and holds nothing. The first command to take a lock after a boot removes earlier boots' claims and their boxes' state directories, `/tmp` images included, before anything new is claimed. Disks and their unclean marks stay. A state directory that cannot be removed is reported once and left.
@@ -227,7 +229,7 @@ The terminal record (`terminal.json`) is written once, after teardown, before th
 {"run_id":ID,"time":RFC3339,"reason":REASON,"detail":TEXT|null}
 ```
 
-- `reason` and `detail` match the `down` line. A project owner records `sessions-ended` with `null` detail after its last unkept lease ends. Session argv, output, and statuses are not retained.
+- `reason` and `detail` match the `down` line. A project owner records `sessions-ended` after its last unkept lease ends, with `null` detail unless the stop was unclean. Session argv, output, and statuses are not retained.
 - Owner death and orphan pruning create no terminal record.
 - A failed teardown attempt writes a separate `teardown.json` with run id, time, and reason `teardown-failed`; it does not assert runtime removal or authorize disk recovery.
 - **Write failures**: no record write failure except an audit failure ([proxy.md](proxy.md)) stops a running box. A launch-record write failure fails the start with `failed`, naming it. A terminal-record write failure is reported on stderr without changing `down`, its reason, or the exit code. A run-record write never delays or alters an audit append.

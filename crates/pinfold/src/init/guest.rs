@@ -142,8 +142,8 @@ const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 /// steps it (Time).
 const CLOCK_SLACK: Duration = Duration::from_secs(1);
 
-/// PID 1 after boot: answer UNMOUNT and TIME, hold the memory stream, and end the
-/// VM if the exec service ends before an unmount.
+/// PID 1 after boot: answer UNMOUNT and TIME, hold the memory stream, and
+/// unmount and end the VM if the exec service ends before an unmount.
 fn serve_control(
     request: &BootRequest,
     control: &OwnedFd,
@@ -151,6 +151,8 @@ fn serve_control(
     mut trims: Vec<OwnedFd>,
 ) -> ! {
     let mut unmounted = None;
+    // The service ended and no stop has asked for the unmount's result.
+    let mut ending = false;
     let mut heartbeat: Option<(UnixStream, FrameWriter)> = None;
     let mut sampled = Instant::now();
     loop {
@@ -170,6 +172,7 @@ fn serve_control(
             }
         }
         let timeout = match heartbeat {
+            _ if ending => PollTimeout::ZERO,
             Some(_) => PollTimeout::try_from(
                 (sampled + SAMPLE_INTERVAL).saturating_duration_since(Instant::now()),
             )
@@ -199,7 +202,12 @@ fn serve_control(
             (ready(0), beat, service_ended)
         };
         if service_ended {
-            die("the exec service ended")
+            // Box work can kill the service; its writes must still reach the
+            // disks. A stop sent meanwhile gets the result.
+            let result = unmount(request, std::mem::take(&mut trims), false);
+            unmounted = Some(result.map_err(|error| error.to_string()));
+            ending = true;
+            continue;
         }
         if beat
             && let Some((stream, _)) = heartbeat.as_mut()
@@ -214,6 +222,9 @@ fn serve_control(
             heartbeat = None;
         }
         if !accept {
+            if ending {
+                die("the exec service ended")
+            }
             continue;
         }
         let Some(mut connection) = accept_host(control) else {
@@ -229,11 +240,16 @@ fn serve_control(
                 continue;
             }
             Ok((TIME, payload)) => set_clock(&payload).map_err(|error| error.to_string()),
-            Ok((UNMOUNT, _)) => unmounted
-                .get_or_insert_with(|| {
-                    unmount(request, std::mem::take(&mut trims)).map_err(|error| error.to_string())
-                })
-                .clone(),
+            Ok((UNMOUNT, _)) => {
+                // The owner stops the VM once answered.
+                ending = false;
+                unmounted
+                    .get_or_insert_with(|| {
+                        unmount(request, std::mem::take(&mut trims), true)
+                            .map_err(|error| error.to_string())
+                    })
+                    .clone()
+            }
             Ok((kind, _)) => Err(format!("unknown control frame {kind}")),
             Err(error) => Err(error.to_string()),
         };
@@ -268,14 +284,14 @@ fn set_clock(payload: &[u8]) -> io::Result<()> {
 }
 
 /// End box work, so nothing keeps a disk busy, then sync each writable
-/// disk and unmount every attachment, the nested ones first. Trimming each
-/// writable disk first returns its freed blocks to the host as holes in
-/// the image.
-fn unmount(request: &BootRequest, trims: Vec<OwnedFd>) -> io::Result<()> {
+/// disk and unmount every attachment, the nested ones first. With `reclaim`,
+/// trimming each writable disk first returns its freed blocks to the host
+/// as holes in the image.
+fn unmount(request: &BootRequest, trims: Vec<OwnedFd>, reclaim: bool) -> io::Result<()> {
     // The host waits 30 s for the answer. Trims start only in the first
     // 20, so the unmounts keep the rest.
     let started = Instant::now();
-    stop_work(Some(started + Duration::from_secs(10)))?;
+    let stopped = stop_work(Some(started + Duration::from_secs(10)));
     // Not a global sync: that would also write back `/tmp`'s dirty pages,
     // which can take the whole deadline. One disk's failure still leaves
     // the others synced and unmounted, so the host keeps their writes.
@@ -287,7 +303,9 @@ fn unmount(request: &BootRequest, trims: Vec<OwnedFd>) -> io::Result<()> {
             synced = Err(io::Error::from(error));
         }
     }
-    for disk in &trims {
+    // Work that did not end keeps its disks busy.
+    stopped?;
+    for disk in trims.iter().filter(|_| reclaim) {
         trim(disk, started + Duration::from_secs(20));
     }
     // A held descriptor would make its unmount EBUSY.

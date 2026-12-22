@@ -45,7 +45,7 @@ fn up(args: &[String]) -> io::Result<i32> {
         let mut signals = Signals::new()?;
         let plan = tokio::select! {
             biased;
-            _ = signals.recv() => return Ok(down(None, None, Shutdown::Signal)),
+            _ = signals.recv() => return Ok(down(None, None, Shutdown::Signal, None)),
             plan = tokio::task::spawn_blocking(|| {
                 Plan::from_reader(io::stdin())
             }) => match plan.map_err(io::Error::other)? {
@@ -58,7 +58,7 @@ fn up(args: &[String]) -> io::Result<i32> {
                 Ok(box_) => box_,
                 Err(UpError::Refused(refusal)) => return Ok(refused_box(&refusal)),
                 Err(UpError::Signal | UpError::Control) => {
-                    return Ok(down(Some(&plan.name), None, Shutdown::Signal));
+                    return Ok(down(Some(&plan.name), None, Shutdown::Signal, None));
                 }
                 Err(UpError::Other(error)) => return Err(error),
             };
@@ -93,7 +93,12 @@ fn up(args: &[String]) -> io::Result<i32> {
                 return Err(error);
             }
             let shutdown = box_.hold(&mut signals).await?;
-            Ok(down(Some(&plan.name), Some(&box_.run_id), shutdown))
+            Ok(down(
+                Some(&plan.name),
+                Some(&box_.run_id),
+                shutdown,
+                box_.unclean(),
+            ))
         }
         .await;
         match box_result {
@@ -121,20 +126,25 @@ fn up(args: &[String]) -> io::Result<i32> {
 }
 
 /// `name` is null when a signal ends `up` before its spec parses, and
-/// `run_id` when `up` ends before ready.
-fn down(name: Option<&str>, run_id: Option<&str>, shutdown: Shutdown) -> i32 {
+/// `run_id` when `up` ends before ready. `unclean` is [`Box::unclean`]'s.
+fn down(
+    name: Option<&str>,
+    run_id: Option<&str>,
+    shutdown: Shutdown,
+    unclean: Option<&str>,
+) -> i32 {
     let mut line = serde_json::json!({
         "event": "down",
         "box": name,
         "run_id": run_id,
         "reason": shutdown.as_str(),
     });
-    if let Some(detail) = shutdown.detail() {
+    if let Some(detail) = shutdown.detail().or(unclean.map(str::to_owned)) {
         line["detail"] = detail.into();
     }
     let code = match shutdown {
         Shutdown::BoxExited(_) | Shutdown::AuditLog => 1,
-        Shutdown::StdinEof | Shutdown::Signal => 0,
+        Shutdown::StdinEof | Shutdown::Signal => i32::from(unclean.is_some()),
     };
     println!("{line}");
     code

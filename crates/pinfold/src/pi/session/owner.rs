@@ -21,7 +21,7 @@ use crate::core::runtime;
 use crate::core::{ownership, runs};
 use crate::formatting::terminal_text;
 use crate::pi::session_snapshot::Snapshot;
-use crate::pi::session_wire::{self as wire, Intent, Reply, Request};
+use crate::pi::session_wire::{self as wire, Intent, Reply, Request, Teardown};
 use crate::pi::{rex, state};
 
 pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
@@ -175,11 +175,11 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                     if clean { locator.remove()?; }
                     Ok(clean)
                 });
-                let teardown_ok = matches!(cleanup, Ok(true));
+                let teardown = if matches!(cleanup, Ok(true)) { Teardown::Clean } else { Teardown::Failed };
                 startup_tasks.abort_all();
                 while startup_tasks.join_next().await.is_some() {}
                 if let Some((generation, _)) = control.as_ref() {
-                    notify_stopped(&mut stop_waiters, &mut received, &project, generation, teardown_ok).await;
+                    notify_stopped(&mut stop_waiters, &mut received, &project, generation, teardown).await;
                 }
                 cleanup?;
                 use crate::core::r#box::UpError;
@@ -275,7 +275,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                     reason.as_str()
                 }
             });
-            let (down, reason_name) = teardown(
+            let (down, ended, reason_name) = teardown(
                 box_,
                 &locator,
                 &run_id,
@@ -291,7 +291,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 Reply::Ended {
                     generation: run_id.clone(),
                     reason: reason_name,
-                    teardown_ok: down.is_ok(),
+                    teardown: ended,
                 },
             )
             .await;
@@ -485,7 +485,7 @@ async fn serve(
             Ok(terminal) => (Some(terminal), None),
             Err(error) => (None, Some(error)),
         };
-        let (down, reason) = teardown(
+        let (down, ended, reason) = teardown(
             box_,
             locator,
             &generation,
@@ -495,21 +495,21 @@ async fn serve(
             drain_done,
         )
         .await;
-        let ended = || Reply::Ended {
+        let reply = || Reply::Ended {
             generation: generation.clone(),
             reason: reason.clone(),
-            teardown_ok: down.is_ok(),
+            teardown: ended,
         };
         if let Some(mut writer) = final_leave {
-            let reply = if down.is_ok() && reason == "sessions-ended" {
+            let reply = if ended == Teardown::Clean && reason == "sessions-ended" {
                 Reply::Left {}
             } else {
-                ended()
+                reply()
             };
             let _ = wire::write::<Reply>(&mut writer, reply).await;
         }
         for (_, mut writer) in leases {
-            let _ = wire::write::<Reply>(&mut writer, ended()).await;
+            let _ = wire::write::<Reply>(&mut writer, reply()).await;
         }
         down.and_then(|()| serving_error.map_or(Ok(0), Err))
     };
@@ -573,8 +573,8 @@ async fn teardown(
     terminal: Option<runs::Terminal>,
     initial_reason: &str,
     relay: rex::Rex,
-    drain_done: watch::Sender<Option<bool>>,
-) -> (io::Result<()>, String) {
+    drain_done: watch::Sender<Option<Teardown>>,
+) -> (io::Result<()>, Teardown, String) {
     relay.close().await;
     // While the box still holds the project lock, which keeps `clean` out.
     let _ = state::record_run(&locator.project);
@@ -588,8 +588,13 @@ async fn teardown(
     if down.is_err() {
         runs::write_teardown_failure(generation);
     }
-    let _ = drain_done.send(Some(down.is_ok()));
-    (down, reason)
+    let ended = match (&down, box_.unclean()) {
+        (Err(_), _) => Teardown::Failed,
+        (Ok(()), Some(_)) => Teardown::Unclean,
+        (Ok(()), None) => Teardown::Clean,
+    };
+    let _ = drain_done.send(Some(ended));
+    (down, ended, reason)
 }
 
 fn queue_accepted(
@@ -661,8 +666,8 @@ fn spawn_drain(
     mut stop_waiters: Vec<UnixStream>,
     project: String,
     generation: String,
-) -> (watch::Sender<Option<bool>>, tokio::task::JoinHandle<()>) {
-    let (drain_done, mut draining) = watch::channel(None::<bool>);
+) -> (watch::Sender<Option<Teardown>>, tokio::task::JoinHandle<()>) {
+    let (drain_done, mut draining) = watch::channel(None::<Teardown>);
     let drain = tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -684,7 +689,7 @@ fn spawn_drain(
                 },
             }
         }
-        let teardown_ok = draining.borrow().unwrap_or(false);
+        let teardown = draining.borrow().unwrap_or(Teardown::Failed);
         control.tasks.abort_all();
         while control.tasks.join_next().await.is_some() {}
         notify_stopped(
@@ -692,7 +697,7 @@ fn spawn_drain(
             &mut control.received,
             &project,
             &generation,
-            teardown_ok,
+            teardown,
         )
         .await;
     });
@@ -747,7 +752,7 @@ async fn notify_stopped(
     received: &mut mpsc::Receiver<Event>,
     project: &str,
     generation: &str,
-    teardown_ok: bool,
+    teardown: Teardown,
 ) {
     while let Ok(event) = received.try_recv() {
         if let Event::Request { stream, request } = event {
@@ -759,7 +764,7 @@ async fn notify_stopped(
             &mut waiter,
             Reply::Stopped {
                 generation: generation.into(),
-                teardown_ok,
+                teardown,
             },
         )
         .await;

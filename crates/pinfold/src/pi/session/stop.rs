@@ -10,7 +10,7 @@ use super::control::{connect, control_work, timed_out, unavailable, wait_name, w
 use super::discovery::{Locator, read_locator, remove_matching_locator};
 use crate::core::r#box::Signals;
 use crate::core::{clean, ownership};
-use crate::pi::session_wire::{self as wire, Reply, Request};
+use crate::pi::session_wire::{self as wire, Reply, Request, Teardown};
 
 pub(super) async fn stop_target(
     project: String,
@@ -19,7 +19,7 @@ pub(super) async fn stop_target(
     deadline: Instant,
 ) -> io::Result<bool> {
     let mut accepted = false;
-    loop {
+    let teardown = loop {
         if let Some(lock) = ownership::try_name_lock(&observed.name)? {
             return finish_stopped_orphan(&project, &observed, lock, signals, Some(deadline)).await;
         }
@@ -48,7 +48,7 @@ pub(super) async fn stop_target(
                         generation: observed.generation.clone(),
                     }) => sent,
                 };
-                let exchange: io::Result<()> = match send {
+                let exchange: io::Result<Teardown> = match send {
                     Ok(()) => loop {
                         let reply = tokio::select! {
                             biased;
@@ -64,12 +64,12 @@ pub(super) async fn stop_target(
                             }
                             Ok(Reply::Stopped {
                                 generation,
-                                teardown_ok,
+                                teardown,
                             }) if generation == observed.generation => {
-                                break if teardown_ok {
-                                    Ok(())
-                                } else {
+                                break if teardown == Teardown::Failed {
                                     Err(io::Error::other("box teardown failed"))
+                                } else {
+                                    Ok(teardown)
                                 };
                             }
                             Ok(_) => {
@@ -81,7 +81,7 @@ pub(super) async fn stop_target(
                     Err(error) => Err(error),
                 };
                 match exchange {
-                    Ok(()) => break,
+                    Ok(teardown) => break teardown,
                     Err(error)
                         if !accepted
                             && matches!(
@@ -120,13 +120,13 @@ pub(super) async fn stop_target(
             Err(_) => {}
         }
         wait_tick(signals, Some(deadline)).await?;
-    }
+    };
     wait_name(&observed.name, signals, None).await?;
     let Some(lock) = ownership::try_name_lock(&observed.name)? else {
         return Err(unavailable());
     };
     let _ = finish_stopped_orphan(&project, &observed, lock, signals, None).await?;
-    Ok(true)
+    teardown.result().map(|()| true)
 }
 
 async fn finish_stopped_orphan(

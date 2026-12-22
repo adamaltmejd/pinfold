@@ -10,6 +10,7 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 
 use crate::core::clean;
 use crate::core::disk::Seeding;
+use crate::core::ownership::StopAnswer;
 use crate::core::plan::{Disk, Env, Mount, MountKind, Plan, Route, Values, guest_path, valid_name};
 use crate::core::profile::{Profile, Seed};
 use crate::core::runs::{self, Terminal};
@@ -47,9 +48,16 @@ pub struct Box {
     /// The `exited` detail when the VM ended on its own during `down`,
     /// before the unmount reply: it overrides the caller's reason.
     exited: Option<String>,
+    /// Set by a completed `down` whose unmount failed or went unanswered with
+    /// a writable disk attached: [`DISKS_UNCLEAN`] and why.
+    unclean: Option<String>,
     terminal_attempted: bool,
     down: bool,
 }
+
+/// What a stop reports when its unmount failed or went unanswered.
+pub const DISKS_UNCLEAN: &str =
+    "the disks were not unmounted cleanly; recent writes may be missing";
 
 /// What stopped the box.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -617,6 +625,7 @@ impl Box {
             _endpoint: progress.endpoint,
             audit_done: progress.audit_done,
             exited: None,
+            unclean: None,
             terminal_attempted: false,
             down: false,
             child: progress.child.expect("a started box has a runtime child"),
@@ -680,6 +689,11 @@ impl Box {
         self.audit_done == Some(true)
     }
 
+    /// After `down`: that its unmount failed or went unanswered, and why.
+    pub fn unclean(&self) -> Option<&str> {
+        self.unclean.as_deref()
+    }
+
     /// The end that overrides the caller's: an audit failure, then a VM
     /// that ended on its own during `down`.
     fn overriding(&mut self) -> Option<Shutdown> {
@@ -694,7 +708,9 @@ impl Box {
     /// record, then delete its state directory and acknowledge `box down`.
     /// `None` writes no terminal record unless the egress audit failed. A
     /// VM that ended on its own before the unmount reply records `exited`
-    /// over the caller's reason (Transport).
+    /// over the caller's reason (Transport). A failed or
+    /// unanswered unmount is reported on stderr and in [`Box::unclean`], not
+    /// as an error.
     pub async fn down(&mut self, terminal: Option<Terminal>) -> io::Result<()> {
         if self.down {
             return Ok(());
@@ -708,7 +724,25 @@ impl Box {
         {
             self.exited = Some(detail.clone());
         }
-        let terminal = self.overriding().map(|end| end.terminal()).or(terminal);
+        let stopping = (terminal.as_ref()).is_some_and(|terminal| terminal.reason != "exited");
+        self.unclean = match &removed {
+            _ if self.disks.iter().all(|disk| disk.readonly) => None,
+            Ok(Stopped::Unclean(why)) => Some(format!("{DISKS_UNCLEAN}: {why}")),
+            // The VM ended under a stop; one that ended before it is `exited`.
+            Ok(Stopped::Exited(_)) if stopping => Some(DISKS_UNCLEAN.to_string()),
+            _ => None,
+        };
+        if let Some(unclean) = &self.unclean {
+            crate::core::process::diagnostic(unclean);
+        }
+        let terminal = self
+            .overriding()
+            .map(|end| end.terminal())
+            .or(terminal)
+            .map(|terminal| Terminal {
+                detail: terminal.detail.or_else(|| self.unclean.clone()),
+                ..terminal
+            });
         let result = removed
             .and_then(|stopped| workers.map(|()| stopped))
             .and_then(|stopped| {
@@ -724,6 +758,7 @@ impl Box {
             self.terminal_attempted = true;
             runs::write_terminal(&self.run_id, &terminal);
         }
+        self.ownership.unclean = self.unclean.is_some();
         let cleanup = self.ownership.finish(result.is_ok()).await;
         let result = result.and(cleanup);
         self.down = result.is_ok();
@@ -759,8 +794,10 @@ pub fn down(name: &str) -> io::Result<()> {
     let wait = ownership::STOP_TIMEOUT + runtime::vsock::UNMOUNT_TIMEOUT;
     let stopped =
         ownership::request_stop(name, observed.as_ref(), std::time::Instant::now() + wait);
-    if matches!(stopped, Ok(true)) {
-        return Ok(());
+    match stopped {
+        Ok(StopAnswer::Done) => return Ok(()),
+        Ok(StopAnswer::Unclean) => return Err(io::Error::other(DISKS_UNCLEAN)),
+        Ok(StopAnswer::Gone) | Err(_) => {}
     }
     if let Some(lock) = ownership::try_name_lock(name)? {
         return remove_orphan(lock);

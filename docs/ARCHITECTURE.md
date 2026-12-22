@@ -141,8 +141,8 @@ for the complete list):
   capability set empty inside a root-owned work cgroup split into `service` and
   `user` child cgroups, each with its own pids cap, so box work cannot leave
   `user` or starve the exec service. Keeps only `CAP_SYS_ADMIN` and `CAP_SYS_TIME`; thereafter
-  only reaps, answers [Lifecycle step 7](spec/runtime.md#lifecycle)'s unmount, sets the clock, and holds the
-  memory stream, handling no workload bytes.
+  only reaps, answers [Lifecycle step 7](spec/runtime.md#lifecycle)'s unmount (or runs it when the
+  exec service ends), sets the clock, and holds the memory stream, handling no workload bytes.
 - **Shutdown:** PID 1 never powers the VM off. After init answers the unmount,
   the owner stops the VM through VZ.
 - **Secret placement:** no secret value in a kernel command line, VM configuration,

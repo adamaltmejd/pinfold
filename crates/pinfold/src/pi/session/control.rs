@@ -127,12 +127,14 @@ pub(super) fn reply_error(reply: Reply) -> io::Error {
         Reply::Ended {
             generation,
             reason,
-            teardown_ok,
-        } => io::Error::other(format!(
-            "{}{}",
-            ended_line(&reason, &generation),
-            if teardown_ok { "" } else { "; teardown-failed" }
-        )),
+            teardown,
+        } => {
+            let ended = ended_line(&reason, &generation);
+            match teardown.result() {
+                Ok(()) => io::Error::other(ended),
+                Err(error) => io::Error::other(format!("{ended}; {error}")),
+            }
+        }
         _ => unavailable(),
     }
 }

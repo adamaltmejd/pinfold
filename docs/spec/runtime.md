@@ -26,7 +26,7 @@ Cancellation reaps preparation helpers and joins startup, proxy, and diagnostic 
 4. **Boot**: boot the VM under `pinfold init` with each mount as a virtio-fs device (`readonly` mounted read-only) and a new `/tmp` scratch image ([ARCHITECTURE.md#always-applied](../ARCHITECTURE.md#always-applied)).
 5. **Guest init**: `pinfold init` mounts the disks, then relays `127.0.0.1:3128` to the vsock port and reports ready (its exec service handles relay, exec, and the ready report). PID 1 creates each mount point without following a symlink: a symlink along its path (from the image or left on a disk by a box) fails startup and PID 1 creates nothing through it; host admission does not inspect the image tree. Disks attach only at boot; nothing attaches or detaches one later. PID 1 then puts box work in the always-applied state ([ARCHITECTURE.md#always-applied](../ARCHITECTURE.md#always-applied)). Before ready, the box copies the profile's missing home seeds as the box user.
 6. **Proxy env**: when `egress` is present, `exec` work runs with `HTTPS_PROXY` and `http_proxy` set to `http://127.0.0.1:3128`, and `NO_PROXY` and `no_proxy` set to `localhost,127.0.0.1,::1`.
-7. **Teardown**: init ends box work via the work cgroup's `cgroup.kill`, trims each writable disk, and syncs and unmounts the disks (`30 s` absolute deadline). The owner stops and removes the box, records the disks clean and releases them, and deletes the socket.
+7. **Teardown**: init ends box work via the work cgroup's `cgroup.kill`, trims each writable disk, and syncs and unmounts the disks (`30 s` absolute deadline). It syncs them even when box work does not end within `10 s`, which fails the unmount. The owner stops and removes the box, records the disks clean and releases them, and deletes the socket.
 
 The box owner runs steps 1–5, holds the proxy, and runs step 7 on shutdown. Public `box exec` and project commands are admitted only after steps 1–5 complete.
 
@@ -48,6 +48,7 @@ The owner handles VZ state callbacks and memory-stream end on one serial queue:
 
 - An unrequested stop reported by VZ ends the box as `exited`, detail `stopped`.
 - A stream end before a successful unmount reply is classified by the VM's VZ state: stopped → reason `exited`, detail `stopped`; errored → reason `exited`, detail `error`; running → `restarted` (the owner then stops it); anything else → reason `exited`, detail `error`.
+- If the exec service ends, which box work can cause, init runs step 7's unmount without the trim, so completed writes reach the disks. It then answers a stop sent meanwhile with the unmount's result; without one it ends the VM, and the box ends as `restarted`.
 - An event handled before the boot handshake completes follows `failed` ([box.md](box.md)); a later one may be `exited` after `ready`.
 - An end classified before a successful unmount reply is the run's `down` reason and terminal record even during a requested stop. Only an audit failure takes precedence, including in client notifications and during teardown.
 

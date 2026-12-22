@@ -179,7 +179,20 @@ fn disks_persist_and_attach_exclusively() {
     drop(hold);
     drop(dead);
 
-    // Control: the next box to attach the disk reads the writer's file.
+    // Box work has the exec service's user, so it can kill the service; its
+    // writes, not synced, still reach the disk before the VM ends.
+    // Sabotage (run): in init's `serve_control`, drop the `unmount` before
+    // the service's end ends PID 1. The append is then missing.
+    let killed = env.up(&spec(&first, &disk, false));
+    env.exec(
+        &first,
+        &["sh", "-c", "echo unsynced >> /data/marker && kill -9 -1"],
+    );
+    let (line, _) = killed.ended();
+    assert_eq!(line["reason"], "exited", "{line}");
+    let marker = format!("{marker}\nunsynced");
+
+    // Control: the next box to attach the disk reads both boxes' writes.
     let read = |name: &str| {
         let out = env.exec(name, &["cat", "/data/marker"]);
         assert_eq!(out.code, 0, "{out:?}");
