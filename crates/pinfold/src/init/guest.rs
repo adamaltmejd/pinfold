@@ -314,6 +314,14 @@ fn trim(disk: &OwnedFd, deadline: Instant) {
     // XFS keeps no record of what it trimmed, so each stop discards every
     // free extent again; extents under 1 MiB are skipped.
     const MINLEN: u64 = 1 << 20;
+    // linux/fs/xfs/libxfs/xfs_fs.h: _IOR('X', 58, struct xfs_fs_eofblocks).
+    const FREE_EOFBLOCKS: libc::c_ulong = 0x8080_583a;
+    // XFS frees a deleted file's extents in the background, and syncfs does
+    // not wait for that. This does; the unmount would wait for it anyway.
+    let mut version_1 = [0u32; 32];
+    version_1[0] = 1;
+    // SAFETY: the kernel only reads the 128-byte xfs_fs_eofblocks.
+    unsafe { libc::ioctl(disk.as_raw_fd(), FREE_EOFBLOCKS as _, version_1.as_ptr()) };
     let mut start = 0;
     while Instant::now() < deadline {
         let mut range: [u64; 3] = [start, RANGE, MINLEN];

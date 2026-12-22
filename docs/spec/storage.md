@@ -38,6 +38,7 @@ Mounts, share admission, XFS disks, the disk CLI, and guest-to-host copy-stream 
 Free extents of at least 1 MiB are returned to the host on the next stop pinfold requests (lifecycle step 7; [runtime.md](runtime.md)):
 
 - VZ offers discard on each writable drive. Init runs `FITRIM` in 128 MiB ranges with a 1 MiB minimum extent length, starting no range after a 20 s deadline, punching holes in that disk's own image.
+- XFS frees deleted files in the background, so init first waits for it to finish.
 - Init opens each writable disk's root at mount, so a root the box makes private is still trimmed.
 - Unreached ranges or a failed trim leave space allocated and do not fail the stop. A box ending otherwise returns nothing until a later requested stop.
 
