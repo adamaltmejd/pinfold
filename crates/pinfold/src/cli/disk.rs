@@ -186,10 +186,7 @@ fn remove_disk(name: &str, json: bool) -> io::Result<i32> {
         return Ok(refuse(RefusalReason::Spec, &error.to_string()));
     }
     match disk::remove(name)? {
-        disk::Removal::InUse(holder) => Ok(refuse(
-            RefusalReason::DiskInUse,
-            &format!("box {holder:?} attaches disk {name:?}"),
-        )),
+        disk::Removal::InUse(detail) => Ok(refuse(RefusalReason::DiskInUse, &detail)),
         disk::Removal::Removed { existed } => {
             if json {
                 println!(
@@ -236,10 +233,7 @@ fn resize_disk(name: &str, size: &str, json: bool) -> io::Result<i32> {
             RefusalReason::DiskMissing,
             &format!("disk {name:?} is absent or unfilled"),
         )),
-        disk::Resize::InUse(holder) => Ok(refuse(
-            RefusalReason::DiskInUse,
-            &format!("box {holder:?} attaches disk {name:?}"),
-        )),
+        disk::Resize::InUse(detail) => Ok(refuse(RefusalReason::DiskInUse, &detail)),
         disk::Resize::Unclean => Ok(refuse(
             RefusalReason::DiskUnclean,
             &format!("disk {name:?} is unclean; attach it writable once to recover it"),

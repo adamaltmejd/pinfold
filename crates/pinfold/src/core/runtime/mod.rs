@@ -374,9 +374,34 @@ fn xfs_usage(path: &Path) -> Option<DiskUsage> {
     })
 }
 
-/// Remove a disk no box attaches.
-pub fn remove_disk(name: &str) -> io::Result<()> {
-    crate::core::absent_ok(std::fs::remove_file(disk_path(name)?))
+fn open_disk(name: &str) -> io::Result<Option<fs::File>> {
+    match fs::File::open(disk_path(name)?) {
+        Ok(image) => Ok(Some(image)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether a VM holds the disk, whatever the claims say: exclusively when
+/// it is attached writable, shared when read-only.
+pub(crate) fn disk_held(name: &str) -> io::Result<bool> {
+    let Some(image) = open_disk(name)? else {
+        return Ok(false);
+    };
+    Ok(ownership::try_flock(image, FlockArg::LockExclusiveNonblock)?.is_none())
+}
+
+/// Remove a disk no box attaches. False, removing nothing, while a VM
+/// holds it.
+pub fn remove_disk(name: &str) -> io::Result<bool> {
+    let Some(image) = open_disk(name)? else {
+        return Ok(true);
+    };
+    let Some(_held) = ownership::try_flock(image, FlockArg::LockExclusiveNonblock)? else {
+        return Ok(false);
+    };
+    crate::core::absent_ok(fs::remove_file(disk_path(name)?))?;
+    Ok(true)
 }
 
 /// `$XDG_STATE_HOME/pinfold/disks`.
