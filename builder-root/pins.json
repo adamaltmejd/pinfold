@@ -1,7 +1,7 @@
 {
-  "snapshot": "https://snapshot.debian.org/archive/debian/20261020T000000Z",
-  "release_sha256": "ed56aac47e7911e65ee63aae8d67e29f20e023f840e49f8ed037043a33de138a",
-  "release_signature_sha256": "9f80d5c8e4f9fd918a8b4fedd35c00ecc6c1a3ca9eddbc981c83823d4a4b8dc4",
+  "snapshot": "https://snapshot.debian.org/archive/debian/20261222T000000Z",
+  "release_sha256": "4a04448a82727a76452dbe2473b50f3d1f9ec5421fe7f3457b2b03b8673b1e8d",
+  "release_signature_sha256": "7ec70d2e520dc452a2412d044007ea6ca1cce24816bec944a896504a09e05883",
   "keyring_sha256": "312f12f3a3043d9aadc5ba532410dab2b45f91eb76230e7509bf6ced903738d4",
   "go": {
     "version": "1.26.12",
@@ -20,7 +20,7 @@
   },
   "targets": {
     "darwin-arm64": {
-      "packages_sha256": "be16b37b2f740f066ea93d35d56f04f94d63693e5a3eb421b052bf86fae75bcd",
+      "packages_sha256": "5b9a010e6730e4019e90fcb81c92ad59f061955890d691b7d111637d3f8d3dab",
       "go": {
         "url": "https://go.dev/dl/go1.26.12.linux-arm64.tar.gz",
         "sha256": "f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428"
