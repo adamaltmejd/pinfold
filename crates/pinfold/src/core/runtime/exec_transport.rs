@@ -1,7 +1,7 @@
 //! Framed command stdio over a box's exec connection.
 
 use crate::core::pipe::{check_cancel, write_all};
-use crate::core::process::StdioRelay;
+use crate::core::process::{ExitWait, StdioRelay};
 use crate::core::runtime::terminal::{Raw, Winch, window};
 use crate::formatting::terminal_text;
 use crate::init::exec_wire::{
@@ -88,6 +88,7 @@ fn relay(
     let mut connected = true;
     let mut writable = true;
     let mut send_failure = None;
+    let mut exit_wait = ExitWait::new();
     let (mut from_box, mut to_box) = (connection, connection);
     let result = (|| -> io::Result<i32> {
         loop {
@@ -193,6 +194,8 @@ fn relay(
                 if stdout.finished()? && stderr.finished()? {
                     return Ok(code);
                 }
+                exit_wait.poll(&mut [])?;
+                continue;
             }
             let credit_index = [next_credit, 1 - next_credit]
                 .into_iter()

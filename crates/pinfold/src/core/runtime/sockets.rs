@@ -588,6 +588,7 @@ fn socket_at_until(
     }
     let mut wait_deadline = Some(helper_deadline);
     let mut wait_error = None;
+    let mut exit_wait = crate::core::process::ExitWait::new();
     loop {
         match waitpid(pid, wait_deadline.map(|_| WaitPidFlag::WNOHANG)) {
             Ok(WaitStatus::StillAlive) => {}
@@ -596,13 +597,8 @@ fn socket_at_until(
             Err(error) => return Err(error.into()),
         }
         if let Some(deadline) = wait_deadline
-            && let Err(error) = crate::core::pipe::wait_ready(
-                None,
-                nix::poll::PollFlags::empty(),
-                deadline,
-                None,
-                "socket helper",
-            )
+            && let Err(error) = crate::core::pipe::remaining(deadline, None, "socket helper")
+                .and_then(|_| exit_wait.poll(&mut []))
         {
             let _ = kill(pid, Signal::SIGKILL);
             wait_error = Some(error);
