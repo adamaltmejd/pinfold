@@ -41,7 +41,8 @@ const CONVERTER_DISK: &str = "converter.ext4";
 const INPUT_DISK: &str = "input.ext4";
 const STAGING_DISK: &str = "selected.staging.ext4";
 const WORK_BYTES: u64 = CACHE_BYTES;
-pub(super) const JOB_TIME: Duration = Duration::from_secs(300);
+/// A guard against a hung job, not a budget: passing it costs the cache.
+const JOB_TIME: Duration = Duration::from_secs(30 * 60);
 const INPUT_BYTES: u64 = 512 << 20;
 // Context and selected bases have independent limits. Each charged entry
 // costs at least 4 KiB; include the uncharged tree roots before overhead.
@@ -400,11 +401,9 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
         crate::core::absent_ok(fs::remove_file(&cache_disk))?;
         crate::core::absent_ok(fs::remove_file(cache.join("work-template.ext4")))?;
     }
-    let mut marker = File::create(&dirty)?;
-    marker.write_all(b"in-use\n")?;
-    marker.sync_all()?;
-    File::open(cache)?.sync_all()?;
     if !cache_disk.exists() {
+        // A kill or power loss may leave it half made.
+        mark_dirty(&dirty)?;
         boot.empty_disk(&cache_disk, CACHE_BYTES, cancel)?;
     }
     let bases = catalog::base_metadata(cancel)?;
@@ -794,6 +793,9 @@ async fn run_job(
     if handoff.is_some() {
         drives.push((selected_disk.clone(), false));
     }
+    if phase.egress() {
+        mark_dirty(&prepared.dirty)?;
+    }
     let mut vm = vz::Vm::start(
         &prepared.boot,
         state,
@@ -923,6 +925,15 @@ async fn run_job(
         clean_cache(prepared, cancel).await?;
     }
     Ok(received)
+}
+
+/// Durably mark the cache as one the next build discards, until
+/// [`clean_cache`].
+fn mark_dirty(dirty: &Path) -> io::Result<()> {
+    let mut marker = File::create(dirty)?;
+    marker.write_all(b"in-use\n")?;
+    marker.sync_all()?;
+    File::open(dirty.parent().expect("cache marker has a parent"))?.sync_all()
 }
 
 async fn clean_cache(prepared: &Prepared, cancel: &Arc<AtomicBool>) -> io::Result<()> {
