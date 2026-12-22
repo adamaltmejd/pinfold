@@ -170,6 +170,42 @@ fn a_projects_sessions_share_one_box() {
         );
         assert_eq!(out.code, code, "{out:?}");
     }
+    // Sabotage (not run): in init/session_io.rs's `relay`, disconnect when
+    // the drain limit passes instead of taking the `tail`. The last lines
+    // are then missing.
+    // All of a command's output reaches a caller that reads it only after
+    // the 1 s limit has passed. The second command outlives the first and
+    // leaves a child holding its output, so it returns only through its own
+    // limit, after the first one's. The 240 KB fill the host's buffers
+    // (about 210 KB) and part of the guest's 64 KiB pipe, so the writer
+    // exits with output still in both places.
+    let slow = Client::spawn(session(
+        "one",
+        &["--", "sh", "-c", "echo $$; exec seq 1 42000"],
+        &refusing,
+    ));
+    let writer = slow.line();
+    let limit = run(
+        &mut session(
+            "one",
+            &[
+                "--",
+                "sh",
+                "-c",
+                &format!(
+                    "timeout 60 tail --pid={writer} -f /dev/null && {{ sleep 600 & echo held; }}"
+                ),
+            ],
+            &refusing,
+        ),
+        COMMAND,
+    );
+    assert_eq!((limit.code, limit.stdout.trim()), (0, "held"), "{limit:?}");
+    for number in 1..=42000 {
+        assert_eq!(slow.line(), number.to_string());
+    }
+    assert_eq!(slow.finish(), 0);
+
     // Sabotage (not run): in init/session.rs's `signal`, signal the command's
     // leader alone with `kill`, not its process group with `killpg`. A's background
     // child then outlives A's client and `tail --pid` times out.

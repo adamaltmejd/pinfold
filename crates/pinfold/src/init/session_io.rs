@@ -51,6 +51,8 @@ pub(super) fn relay(
     let mut connected = true;
     let mut exit = None;
     let mut drain = None;
+    // What the outputs still held when the drain limit passed; set once.
+    let mut tail: Option<[VecDeque<u8>; 2]> = None;
     let lost = libc::POLLHUP | libc::POLLERR | libc::POLLRDHUP;
 
     loop {
@@ -62,11 +64,32 @@ pub(super) fn relay(
             &mut exit,
             &mut consumed,
         )?;
-        if session.is_none()
-            && drain.is_some_and(|deadline| Instant::now() >= deadline)
+        if connected && drain.is_some_and(|deadline| Instant::now() >= deadline) {
+            drain = None;
+            tail = Some([
+                terminal
+                    .as_ref()
+                    .or(outputs[0].as_ref())
+                    .map_or_else(VecDeque::new, buffered),
+                outputs[1].as_ref().map_or_else(VecDeque::new, buffered),
+            ]);
+        }
+        while let Some(tail) = &mut tail
             && connected
+            && !writer.pending()
+            && let Some(index) = (0..2).find(|&index| credit[index] != 0 && !tail[index].is_empty())
         {
-            disconnect(&connection, &mut connected, &mut writer);
+            let count = tail[index].len().min(credit[index]).min(CHUNK);
+            let chunk: Vec<u8> = tail[index].drain(..count).collect();
+            credit[index] -= count;
+            writer.start(if index == 0 { STDOUT } else { STDERR }, &chunk)?;
+            flush_control(
+                &connection,
+                &mut connected,
+                &mut writer,
+                &mut exit,
+                &mut consumed,
+            )?;
         }
         if session.is_none()
             && !connected
@@ -87,8 +110,10 @@ pub(super) fn relay(
             && connected
             && !writer.pending()
             && exit.is_none()
-            && terminal.is_none()
-            && outputs.iter().all(Option::is_none)
+            && match &tail {
+                Some(tail) => tail.iter().all(VecDeque::is_empty),
+                None => terminal.is_none() && outputs.iter().all(Option::is_none),
+            }
         {
             disconnect(&connection, &mut connected, &mut writer);
             continue;
@@ -108,6 +133,8 @@ pub(super) fn relay(
                 outputs[1].as_ref().map_or(-1, AsRawFd::as_raw_fd),
             ]
         };
+        // Nothing past the tail is delivered, but its writer must not block.
+        let discard = !connected || tail.is_some();
         let mut fds = [
             fd(
                 if connected {
@@ -126,7 +153,7 @@ pub(super) fn relay(
             fd(session.as_ref().map_or(-1, Session::fd), libc::POLLIN),
             fd(if !bytes.is_empty() { input_fd } else { -1 }, libc::POLLOUT),
             fd(
-                if !connected || (!writer.pending() && credit[0] != 0) {
+                if discard || (!writer.pending() && credit[0] != 0) {
                     output_fds[0]
                 } else {
                     -1
@@ -134,7 +161,7 @@ pub(super) fn relay(
                 libc::POLLIN,
             ),
             fd(
-                if !connected || (!writer.pending() && credit[1] != 0) {
+                if discard || (!writer.pending() && credit[1] != 0) {
                     output_fds[1]
                 } else {
                     -1
@@ -220,6 +247,9 @@ pub(super) fn relay(
                         if let Some(index) = stream(payload[0]) {
                             if terminal.is_none() {
                                 outputs[index].take();
+                                if let Some(tail) = &mut tail {
+                                    tail[index].clear();
+                                }
                             }
                         } else {
                             disconnect(&connection, &mut connected, &mut writer);
@@ -262,7 +292,7 @@ pub(super) fn relay(
         let first_output = next_output;
         for offset in 0..2 {
             let index = (first_output + offset) % 2;
-            if fds[index + 3].revents == 0 || (connected && writer.pending()) {
+            if fds[index + 3].revents == 0 || (!discard && writer.pending()) {
                 continue;
             }
             // Control may have closed a reader since the poll snapshot.
@@ -273,15 +303,15 @@ pub(super) fn relay(
             };
             let Some(output) = output else { continue };
             let mut buffer = [0; CHUNK];
-            let available = if connected {
-                credit[index].min(CHUNK)
-            } else {
+            let available = if discard {
                 CHUNK
+            } else {
+                credit[index].min(CHUNK)
             };
             match nix::unistd::read(output, &mut buffer[..available]) {
                 Ok(count) if count > 0 => {
                     next_output = 1 - index;
-                    if connected {
+                    if !discard {
                         credit[index] -= count;
                         writer.start(if index == 0 { STDOUT } else { STDERR }, &buffer[..count])?;
                     }
@@ -350,6 +380,23 @@ fn observe(
         session.take();
     }
     Ok(())
+}
+
+/// Take what `output` holds now: at most its capacity, so a background
+/// process that keeps writing cannot extend it.
+fn buffered(output: &OwnedFd) -> VecDeque<u8> {
+    use nix::fcntl::{FcntlArg, fcntl};
+    // A terminal has no pipe size and buffers less than WINDOW.
+    let capacity = fcntl(output, FcntlArg::F_GETPIPE_SZ).map_or(WINDOW, |size| size as usize);
+    let mut bytes = vec![0; capacity];
+    let mut filled = 0;
+    while filled < capacity
+        && let Ok(count @ 1..) = nix::unistd::read(output, &mut bytes[filled..])
+    {
+        filled += count;
+    }
+    bytes.truncate(filled);
+    bytes.into()
 }
 
 fn disconnect(connection: &UnixStream, connected: &mut bool, writer: &mut FrameWriter) {

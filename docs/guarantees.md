@@ -277,7 +277,8 @@ each test's sabotage lives in its comment. See
 - **Contract:** All of a project's sessions use one box under its startup
   configuration. One session ending does not end another, and a client with
   different configuration is refused. Only the launch that starts the box runs
-  `op`.
+  `op`. Everything a command wrote before it exited reaches a caller that keeps
+  reading.
 - **Scenario:**
   - Two simultaneous first launches, each with a stand-in `op` first on `PATH`
     returning the reference's value, share one owner and generation; the
@@ -295,9 +296,12 @@ each test's sabotage lives in its comment. See
     decides for the running session.
   - Commands receive literal argv, including empty arguments and `--help`; exits
     `0`, `23`, `126`, and `127` pass through.
+  - A client that reads a finished command's output only after the `1 s` limit
+    on background output has passed gets every line.
 - **Positive control:**
   - A client with the same `from` value joins the existing box and sees the
     reference's value.
+  - A command that leaves a child holding its output still returns.
 
 <a id="g48"></a>
 ### G48 — Share confinement, read-only folders, and protected paths
