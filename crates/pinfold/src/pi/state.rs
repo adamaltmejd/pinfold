@@ -3,6 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
@@ -99,13 +100,14 @@ pub fn guest_root(name: &str) -> PathBuf {
     Path::new(WORK).join(name)
 }
 
-/// Record this run in the project's `state.json`.
+/// Record in the project's `state.json` that it runs now: at its start and
+/// again at its teardown.
 pub fn record_run(name: &str) -> io::Result<()> {
     let dir = project_state(name)?;
     fs::create_dir_all(&dir)?;
     let state = StateFile { last_run: now() };
     let json = serde_json::to_vec(&state).map_err(io::Error::other)?;
-    fs::write(dir.join("state.json"), json)
+    crate::core::write_atomic(&dir.join("state.json"), &json)
 }
 
 /// The home step's record: the step's hash and the identity of the home
@@ -135,7 +137,7 @@ fn home_disk_identity(name: &str) -> io::Result<Option<(u64, u64, i128)>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         metadata => metadata?,
     };
-    let born = metadata.created()?.duration_since(std::time::UNIX_EPOCH);
+    let born = metadata.created()?.duration_since(UNIX_EPOCH);
     Ok(born
         .ok()
         .map(|born| (metadata.dev(), metadata.ino(), born.as_nanos() as i128)))
@@ -203,7 +205,8 @@ pub struct StateDir {
     pub id: String,
     /// The dir under `projects/`, holding `state.json`.
     pub dir: PathBuf,
-    /// Seconds since the epoch of the last run.
+    /// Seconds since the epoch of the last run: the recorded time, or a
+    /// disk's last write when later, as after an owner that was killed.
     pub last_run: u64,
 }
 
@@ -216,11 +219,13 @@ pub fn state_dirs() -> io::Result<Vec<StateDir>> {
             let id = entry.file_name().to_str()?.to_string();
             let json = fs::read(dir.join("state.json")).ok()?;
             let state = serde_json::from_slice::<StateFile>(&json).ok()?;
-            Some(StateDir {
-                id,
-                dir,
-                last_run: state.last_run,
-            })
+            let written = disk_names(&id).into_iter().filter_map(|name| {
+                let path = crate::core::runtime::disk_path(&name).ok()?;
+                let modified = fs::metadata(path).ok()?.modified().ok()?;
+                Some(modified.duration_since(UNIX_EPOCH).ok()?.as_secs())
+            });
+            let last_run = written.fold(state.last_run, u64::max);
+            Some(StateDir { id, dir, last_run })
         })
         .collect())
 }
