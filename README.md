@@ -215,7 +215,6 @@ pinfold disk rm pin-myproj-project
   scripts/sign.sh target/release/pinfold
   install -m 0755 target/release/pinfold ~/.local/bin/pinfold
   ```
-- **Delegating from another agent:** See [skills/pinfold-delegate/SKILL.md](skills/pinfold-delegate/SKILL.md). Keep the box running (`pinfold start NAME`) if you plan to `pinfold cp` outputs after a command exits.
 - **Rex terminal integration:** If you install the Linux Rex server in your profile and run `pinfold start NAME` inside the Mac Rex app (with Remote Control off), pinfold relays the guest session into Rex, where clicking a `localhost` URL forwards it to your Mac browser. See [docs/spec/projects.md#rex-relay](docs/spec/projects.md#rex-relay).
 - **Fake-IP DNS proxies:** The proxy blocks destinations in `198.18.0.0/15`. If you use a host fake-IP proxy (such as Surge or Clash), disable fake-IP for pinfold's hosts.
 - **State and specification:** Disks and runtime state live under `~/.local/state/pinfold` (requires APFS). For the full specification—including the programmatic `pinfold box` / `pinfold image` interface, disk internals, memory management, threat model, and guarantees—see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
