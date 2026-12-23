@@ -103,7 +103,7 @@ A box's wall clock tracks the host's; no guest process uses the network for time
 
 - Framed streams bound queued data with consumption credits. Command input cannot block window changes or status.
 - Non-TTY execution preserves separate byte streams. Closing a non-TTY output consumer closes that guest stream's pipe reader so its writer observes `SIGPIPE`.
-- Private stdio copiers carry no owner authority, exit on client death, and are killed and reaped on cancellation.
+- Stdio copiers are threads of the client. They never change the flags of the caller's descriptors, which other processes may share. Cancellation stops them; one blocked on the caller ends with the client.
 
 ### Departure and background children
 
