@@ -147,7 +147,7 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<String, String>
             "builder-in-use: an earlier build ended uncleanly; `pinfold box prune` or `pinfold clean` resolves it",
         ));
     }
-    claim.prepare(&state, false, job_images(&state))?;
+    claim.prepare(&state, job_images(&state))?;
     // Only a confirmed cleanup removes the record: a VM may hold its images.
     claim.starting();
     let mut proxy = None;

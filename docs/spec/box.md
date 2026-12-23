@@ -98,7 +98,7 @@ Asks the box's owner to tear down over a host-only control socket, addressing th
 - The owner acknowledges completion after teardown. `down` waits `40 s` (unmount's `30 s` plus `10 s`). A timed-out request fails without releasing ownership or removing a live owner's state.
 - When the stop `down` itself began was unclean ([`box up`](#box-up)), the box is gone, and `down` says so on stderr and exits `1`. A `down` that arrives after a signal or stdin's end began the stop learns only that the box is gone, and exits `0`.
 - Orphan removal and `prune` acquire the lifetime lock and recheck the generation before removing anything so an old observation cannot remove a replacement.
-- **Claims directory:** `pinfold/<boot session>` below the per-user directory `getconf DARWIN_USER_DIR` names holds locks, owner records, and project locators. It depends on no `TMPDIR`, `HOME`, or XDG variable, and macOS never cleans it; under `/tmp` it deletes regular files over three days old. Persistent lock files are not unlinked while their boot lasts.
+- **Claims directory:** `pinfold/<boot session>` below the per-user directory `getconf DARWIN_USER_DIR` names holds locks and owner records. It depends on no `TMPDIR`, `HOME`, or XDG variable, and macOS never cleans it; under `/tmp` it deletes regular files over three days old. Persistent lock files are not unlinked while their boot lasts.
 - **Reboot:** a claim from an earlier boot is dead and holds nothing. The first command to take a lock after a boot removes earlier boots' claims and their boxes' state directories, `/tmp` images included, before anything new is claimed. Disks and their unclean marks stay. A state directory that cannot be removed is reported once and left.
 
 ### `box list`
@@ -155,7 +155,7 @@ Removes every pinfold box on the host whose `up` is gone and no VM holds. Report
 - **No `egress`**: no outbound network access at all.
 - **`profile`**: applies the profile's `home/` ([projects.md](projects.md)) and, if `image` is absent, its agent image (or `localhost/pinfold/profile-base:latest` when it has no Containerfile). Egress, env, and resources come only from the spec.
 - **`PINFOLD_ALLOW`**: defaults to a comma-separated list of every host the box can reach by name—the proxy's allowlist (`egress.allow` and a GitHub login route's redirect hosts), then routed hosts—or empty without `egress`. The spec's own `env` entry wins.
-- **Reserved prefixes**: a label key starting with `dev.pinfold.` is refused as `spec`, naming it (reserved for pinfold). A disk `name` starting with `pin-` is refused as `spec`, naming it (reserved for projects, [projects.md](projects.md)).
+- **Reserved prefixes**: a label key starting with `dev.pinfold.` is refused as `spec`, naming it (reserved for pinfold). A box or disk `name` starting with `pin-` is refused as `spec`, naming it (reserved for projects, [projects.md](projects.md)).
 - **`memory`**: whole number followed by `M` or `G`, at least `256M`; anything else is refused as `spec`, naming it.
 - **`cpus`**: positive integer (floats excluded); anything else is refused as `spec`, naming it.
 - **Unknown keys**: an unknown key at any level of the spec is refused as `spec`, naming the key; pinfold never applies a spec partially.

@@ -236,7 +236,7 @@ pub(crate) fn check_folder_guests(config: &Config) -> io::Result<()> {
 /// image, the project label and resources, and nothing else.
 fn box_plan(config: &Config, id: &str, image: &str) -> io::Result<Plan> {
     Ok(Plan {
-        name: format!("pi-{id}-{}", &crate::core::random_hex()?[..12]),
+        name: state::box_name(id),
         image: Some(image.to_string()),
         labels: BTreeMap::from([(clean::PROJECT_LABEL.to_string(), id.to_string())]),
         cpus: Some(config.cpus),

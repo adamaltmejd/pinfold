@@ -95,7 +95,7 @@ pub(crate) struct Rex {
 }
 
 struct State {
-    name: String,
+    generation: String,
     leaf: String,
     relay: Option<Relay>,
 }
@@ -118,11 +118,11 @@ impl Drop for Relay {
 impl Rex {
     /// Called by a new owner while it holds the launch lock, so a socket a
     /// dead owner left is removed here.
-    pub(crate) fn new(name: &str, id: &str) -> Self {
+    pub(crate) fn new(generation: &str, id: &str) -> Self {
         remove_left(id);
         Self {
             state: Arc::new(Mutex::new(State {
-                name: name.to_owned(),
+                generation: generation.to_owned(),
                 leaf: leaf(id),
                 relay: None,
             })),
@@ -197,7 +197,7 @@ impl State {
     /// unless the caller pipes it.
     fn command(&self, argv: &[&str]) -> io::Result<Command> {
         let argv: Vec<String> = argv.iter().map(|word| word.to_string()).collect();
-        let mut command = Command::from(runtime::exec_command(&self.name, &argv)?);
+        let mut command = Command::from(runtime::exec_command(&self.generation, &argv)?);
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())

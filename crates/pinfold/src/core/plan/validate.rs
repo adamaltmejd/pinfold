@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::routes::{Login, Route, Serving, valid_route_address, validate_scope};
 use super::sources::{Source, Values, unset};
-use super::{Env, PROJECT_DISK_PREFIX, Plan, disk_gibibytes, invalid, memory_mib, valid_name};
+use super::{Env, PROJECT_PREFIX, Plan, disk_gibibytes, invalid, memory_mib, valid_name};
 use crate::core::r#box::{Refusal, RefusalReason};
 use crate::core::{ca, login, profile, proxy};
 
@@ -15,7 +15,7 @@ impl Plan {
     /// value unread so `box up` can watch the same stdin for EOF. Parsing to
     /// a value first keeps a readable `name` even when serde refuses, so a
     /// refusal names the box. A caller's labels may not use pinfold's
-    /// namespace, nor its disk names the project disks' prefix; `pinfold --
+    /// namespace, nor its box or disk names the projects' prefix; `pinfold --
     /// CMD`'s own plan carries both.
     pub fn from_reader(reader: impl Read) -> Result<Plan, Refusal> {
         let refusal = |box_name, detail| Refusal {
@@ -34,15 +34,12 @@ impl Plan {
             .map(str::to_owned);
         let plan = serde_json::from_value::<Plan>(value)
             .map_err(|error| refusal(name.clone(), invalid(error)))?;
+        let mut names = std::iter::once(("box", &plan.name))
+            .chain(plan.disks.iter().map(|disk| ("disk", &disk.name)));
         check_reserved_labels(&plan.labels)
-            .and_then(|()| match plan
-                .disks
-                .iter()
-                .find(|disk| disk.name.starts_with(PROJECT_DISK_PREFIX))
-            {
-                Some(disk) => Err(format!(
-                    "disk {:?} is pinfold's: a caller disk name may not start with {PROJECT_DISK_PREFIX}",
-                    disk.name
+            .and_then(|()| match names.find(|(_, name)| name.starts_with(PROJECT_PREFIX)) {
+                Some((kind, name)) => Err(format!(
+                    "{kind} {name:?} is pinfold's: a caller {kind} name may not start with {PROJECT_PREFIX}"
                 )),
                 None => Ok(()),
             })

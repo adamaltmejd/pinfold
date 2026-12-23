@@ -15,7 +15,7 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, timeout_at};
 
-use super::{CONTROL, Locator, launch_key, protocol, read_locator, timed_out, unavailable};
+use super::{CONTROL, launch_key, protocol, timed_out, unavailable};
 use crate::core::r#box::{Box, Shutdown, Signals};
 use crate::core::runtime;
 use crate::core::{ownership, runs};
@@ -75,7 +75,6 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         let initial = tokio::spawn(watch_departure(reader, 0, events.clone()));
         let mut heartbeat = tokio::time::interval(Duration::from_secs(2));
         let mut owned_box = None;
-        let mut owned_name = None;
         let result = async {
         let setup_cancel = Arc::new(AtomicBool::new(false));
         let setup_flag = setup_cancel.clone();
@@ -98,9 +97,6 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
             return Ok(125);
         }
         let plan = resolved.plan;
-        let mut locator = Locator { version: 1, project: project.clone(), name: plan.name.clone(), generation: None };
-        owned_name = Some(locator.name.clone());
-        locator.publish()?;
         let (cancel, cancelled) = watch::channel(false);
         let (control_tx, mut control_rx) = tokio::sync::oneshot::channel();
         let mut control_open = true;
@@ -154,9 +150,9 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         drop(values);
         let box_ = match started {
             Ok(box_) => {
-                // The box holds its own copy through teardown and drops it first;
-                // every locator removal follows, so a `stop` that saw the owner
-                // leave finds the project lock free.
+                // The box holds its own copy through teardown and drops it before
+                // its name, so a `stop` that saw the owner leave finds the project
+                // lock free.
                 drop(own_maintenance);
                 box_
             }
@@ -168,20 +164,15 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                     let _ = state::record_run(&project);
                 }
                 drop(own_maintenance);
-                // The locator is bootstrap evidence only; failed core cleanup
-                // keeps the durable claim for checked recovery.
-                let cleanup = ownership::record(&plan.name).and_then(|record| {
-                    let clean = record.is_none();
-                    if clean { locator.remove()?; }
-                    Ok(clean)
-                });
-                let teardown = if matches!(cleanup, Ok(true)) { Teardown::Clean } else { Teardown::Failed };
+                // Failed core cleanup keeps the durable claim for checked recovery.
+                let left = ownership::record(&plan.name);
+                let teardown = if matches!(left, Ok(None)) { Teardown::Clean } else { Teardown::Failed };
                 startup_tasks.abort_all();
                 while startup_tasks.join_next().await.is_some() {}
                 if let Some((generation, _)) = control.as_ref() {
                     notify_stopped(&mut stop_waiters, &mut received, &project, generation, teardown).await;
                 }
-                cleanup?;
+                left?;
                 use crate::core::r#box::UpError;
                 // A refusal whose detail pinfold wrote travels as `box up`
                 // would print it; any other, which can carry a tool's
@@ -209,11 +200,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         };
         let box_ = owned_box.insert(box_);
         let run_id = box_.run_id.clone();
-        let recorded = state::record_run(&project).and_then(|()| {
-            locator.generation = Some(run_id.clone());
-            locator.publish()
-        });
-        let stopped = if let Err(error) = recorded {
+        let stopped = if let Err(error) = state::record_run(&project) {
             Some(Err(error))
         } else if stop_requested || disconnected {
             Some(Ok(Shutdown::Signal))
@@ -235,7 +222,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 Err(reason) => Some(reason),
             }
         };
-        let relay = rex::Rex::new(&plan.name, &project);
+        let relay = rex::Rex::new(&run_id, &project);
         // A first start's Rex setup yields to stop, box exit, a signal or the client leaving.
         let (stopped, status) = if stopped.is_none() && matches!(intent, Intent::KeepRex) {
             match wait_phase(
@@ -277,7 +264,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
             });
             let (down, ended, reason_name) = teardown(
                 box_,
-                &locator,
+                &project,
                 &run_id,
                 reason.as_ref().ok().map(Shutdown::terminal),
                 initial_reason,
@@ -311,15 +298,11 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         if !keep && acknowledged.is_ok() {
             leases.insert(0, writer);
         }
-        serve(box_, &locator, &project, resolved.snapshot, control, leases, keep, relay, &mut signals).await
+        serve(box_, &plan.name, &project, resolved.snapshot, control, leases, keep, relay, &mut signals).await
         }.await;
         initial.abort(); let _ = initial.await;
         if result.is_err() {
             let down = match owned_box.as_mut() { Some(box_) => box_.down(None).await, None => Ok(()) };
-            if down.is_ok() && let Some(name) = owned_name.as_ref()
-                && ownership::record(name)?.is_none()
-                && let Some(locator) = read_locator(&project)?
-                && locator.name == *name { let _ = locator.remove(); }
             if let Err(error) = down { eprintln!("pinfold: owner cleanup: {}", terminal_text(&error.to_string())); }
         }
         drop(own_executable);
@@ -369,7 +352,7 @@ struct ControlPlane {
 #[allow(clippy::too_many_arguments)]
 async fn serve(
     mut box_: Box,
-    locator: &Locator,
+    name: &str,
     project: &str,
     snapshot: Snapshot,
     mut control: ControlPlane,
@@ -420,11 +403,11 @@ async fn serve(
                     if !fields.is_empty() { let _ = wire::write::<Reply>(&mut stream, Reply::Error { reason: "config-changed".into(), fields }).await; continue; }
                     match request {
                         Request::Probe { .. } => { let _ = wire::write::<Reply>(&mut stream, Reply::Compatible {}).await; },
-                        Request::Keep { rex: false, .. } => { keep = true; let _ = wire::write::<Reply>(&mut stream, Reply::Kept { name: locator.name.clone(), generation: generation.clone(), rex: None }).await; },
+                        Request::Keep { rex: false, .. } => { keep = true; let _ = wire::write::<Reply>(&mut stream, Reply::Kept { name: name.to_owned(), generation: generation.clone(), rex: None }).await; },
                         // Relay setup runs exec helpers; admission and box_.ended() keep running.
                         Request::Keep { rex: true, .. } => {
                             keep = true;
-                            let (relay, name, generation) = (relay.clone(), locator.name.clone(), generation.clone());
+                            let (relay, name, generation) = (relay.clone(), name.to_owned(), generation.clone());
                             control.tasks.spawn(async move {
                                 // Setup cancelled by shutdown answers as a draining owner does.
                                 let reply = match relay.request().await {
@@ -437,7 +420,7 @@ async fn serve(
                         Request::Join { .. } => {
                             let id = next; next += 1;
                             let (reader, mut writer) = stream.into_split();
-                            let reply = wire::write::<Reply>(&mut writer, Reply::Admitted { name: locator.name.clone(), generation: generation.clone() }).await;
+                            let reply = wire::write::<Reply>(&mut writer, Reply::Admitted { name: name.to_owned(), generation: generation.clone() }).await;
                             if reply.is_err() { continue; }
                             leases.insert(id, writer);
                             control.tasks.spawn(watch_departure(reader, id, control.events.clone()));
@@ -487,7 +470,7 @@ async fn serve(
         };
         let (down, ended, reason) = teardown(
             box_,
-            locator,
+            project,
             &generation,
             terminal,
             initial_reason,
@@ -568,7 +551,7 @@ async fn wait_phase<T>(
 
 async fn teardown(
     mut box_: Box,
-    locator: &Locator,
+    project: &str,
     generation: &str,
     terminal: Option<runs::Terminal>,
     initial_reason: &str,
@@ -577,14 +560,13 @@ async fn teardown(
 ) -> (io::Result<()>, Teardown, String) {
     relay.close().await;
     // While the box still holds the project lock, which keeps `clean` out.
-    let _ = state::record_run(&locator.project);
+    let _ = state::record_run(project);
     let down = box_.down(terminal).await;
     let reason = if box_.audit_failed() {
         "audit-log".into()
     } else {
         initial_reason.to_string()
     };
-    let down = down.and_then(|()| locator.remove());
     if down.is_err() {
         runs::write_teardown_failure(generation);
     }

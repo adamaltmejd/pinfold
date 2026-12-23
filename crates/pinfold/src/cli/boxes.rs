@@ -17,6 +17,7 @@ pub fn run(args: &[String]) -> io::Result<i32> {
     match args.first().map(String::as_str) {
         Some("up") => up(&args[1..]),
         Some("exec") => exec(&args[1..]),
+        Some("__exec") => exec_generation(&args[1..]),
         Some("cp") => box_cp(&args[1..]),
         Some("stat") => stat(&args[1..]),
         Some("down") => {
@@ -161,35 +162,44 @@ fn refused_box(refusal: &Refusal) -> i32 {
     )
 }
 
-fn ready_lock(verb: &str, name: &str) -> io::Result<Option<nix::fcntl::Flock<std::fs::File>>> {
-    let Some(box_) = found(verb, name)? else {
+/// The generation of the box `name`, or `None` with the reason on stderr.
+fn ready(verb: &str, name: &str) -> io::Result<Option<String>> {
+    if found(verb, name)?.is_none() {
         return Ok(None);
-    };
-    let lock = match box_.labels.get(crate::core::ownership::GENERATION_LABEL) {
-        Some(generation) => crate::core::ownership::exec_lock(name, generation)?,
-        None => None,
-    };
-    if lock.is_none() {
+    }
+    let generation = crate::core::ownership::ready(name)?;
+    if generation.is_none() {
         eprintln!("pinfold box {verb}: box {name:?} has not completed startup");
     }
-    Ok(lock)
+    Ok(generation)
 }
 
 fn exec(args: &[String]) -> io::Result<i32> {
     let (name, tty, argv) = parse_exec(args)?;
-    let Some(_dispatch) = ready_lock("exec", &name)? else {
-        return Ok(3);
-    };
+    match ready("exec", &name)? {
+        Some(generation) => exec_in(&generation, tty, &argv),
+        None => Ok(3),
+    }
+}
+
+/// `runtime::exec_command`'s side: pinfold's own helper commands name their
+/// box's generation.
+fn exec_generation(args: &[String]) -> io::Result<i32> {
+    let (generation, tty, argv) = parse_exec(args)?;
+    exec_in(&generation, tty, &argv)
+}
+
+fn exec_in(generation: &str, tty: bool, argv: &[String]) -> io::Result<i32> {
     // A TTY only makes sense when both ends are terminals; `--tty` forces it
     // for callers that drive pinfold through their own pty.
     let tty = tty || (io::stdin().is_terminal() && io::stdout().is_terminal());
     let status = runtime::exec(
-        &name,
+        generation,
         &crate::core::runtime::ExecContext {
             tty,
             ..Default::default()
         },
-        &argv,
+        argv,
     )?;
     Ok(super::exit_code(status))
 }
@@ -216,12 +226,12 @@ fn box_cp(args: &[String]) -> io::Result<i32> {
             ));
         }
     };
-    let Some(_dispatch) = ready_lock("cp", name)? else {
+    let Some(generation) = ready("cp", name)? else {
         return Ok(3);
     };
     crate::core::cp::run(
         &crate::core::cp::CopyOptions {
-            box_name: name,
+            generation: &generation,
             base: "",
             force,
         },
@@ -243,14 +253,11 @@ pub fn project_cp(project_flag: Option<&str>, args: &[String]) -> io::Result<i32
         }
     };
     let project = crate::pi::state::select_project(target, project_flag)?;
-    let locator = crate::pi::session::live_locator(&project)?
+    let record = crate::pi::session::live_box(&project)?
         .ok_or_else(|| io::Error::other(format!("no box running for project {project:?}")))?;
-    let generation = locator
-        .generation
-        .as_deref()
-        .ok_or_else(|| io::Error::other("box has not completed startup"))?;
-    let _lock = crate::core::ownership::exec_lock(&locator.name, generation)?
-        .ok_or_else(|| io::Error::other("box has not completed startup"))?;
+    if !record.ready || record.retiring {
+        return Err(io::Error::other("box has not completed startup"));
+    }
     let guest_root = crate::pi::state::guest_root(&project);
     let base = utf8(&guest_root, "guest project directory")?;
     let host = (host_arg != "-").then(|| std::path::Path::new(host_arg));
@@ -261,7 +268,7 @@ pub fn project_cp(project_flag: Option<&str>, args: &[String]) -> io::Result<i32
     };
     crate::core::cp::run(
         &crate::core::cp::CopyOptions {
-            box_name: &locator.name,
+            generation: &record.generation,
             base,
             force,
         },
@@ -406,17 +413,17 @@ pub fn project_stat(project_flag: Option<&str>, args: &[String]) -> io::Result<i
         }
     }
     let project = crate::pi::state::select_project(explicit, project_flag)?;
-    let (name, Some(_)) = crate::pi::session::live_box(&project)?
-        .ok_or_else(|| io::Error::other(format!("no box running for project {project:?}")))?
-    else {
+    let record = crate::pi::session::live_box(&project)?
+        .ok_or_else(|| io::Error::other(format!("no box running for project {project:?}")))?;
+    if !record.ready {
         return Err(io::Error::other("project box is starting"));
-    };
-    if runtime::inspect(&name)?.is_none() {
+    }
+    if runtime::inspect(&record.name)?.is_none() {
         return Err(io::Error::other(format!(
             "no box running for project {project:?}"
         )));
     }
-    let stats = runtime::stat(&name)?;
+    let stats = runtime::stat(&record.name)?;
     if json {
         println!(
             "{}",
@@ -458,7 +465,7 @@ pub fn project_events(project_flag: Option<&str>, args: &[String]) -> io::Result
     }
     let project = crate::pi::state::select_project(explicit, project_flag)?;
     let run_id = match crate::pi::session::live_box(&project)? {
-        Some((_, Some(generation))) => generation,
+        Some(record) if record.ready => record.generation,
         _ => runs::latest_for_project(&project)?
             .ok_or_else(|| io::Error::other(format!("no runs found for project {project:?}")))?,
     };

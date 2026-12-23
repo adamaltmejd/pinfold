@@ -49,8 +49,8 @@ pub(crate) fn claims_root() -> io::Result<PathBuf> {
     Ok(fs::canonicalize(user)?.join("pinfold"))
 }
 
-/// This boot's locks, owner records and project locators: a claim dies
-/// with the boot that made it.
+/// This boot's locks and owner records: a claim dies with the boot that
+/// made it.
 pub(crate) fn claims_dir() -> io::Result<PathBuf> {
     let boot = crate::core::runtime::sysctl_text(c"kern.bootsessionuuid")?;
     if boot.is_empty() || !boot.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
@@ -249,39 +249,12 @@ fn read_owner(path: &Path) -> io::Result<Option<Record>> {
     }
 }
 
-/// Try `attempt` every 10 ms until it takes its lock; `None` past `deadline`.
-async fn poll_lock(
-    deadline: tokio::time::Instant,
-    attempt: impl Fn() -> io::Result<Option<Flock<File>>>,
-) -> io::Result<Option<Flock<File>>> {
-    loop {
-        if let Some(lock) = attempt()? {
-            return Ok(Some(lock));
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Ok(None);
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-/// Hold public dispatch against name reuse; startup publishes ready last.
-pub(crate) fn exec_lock(name: &str, generation: &str) -> io::Result<Option<Flock<File>>> {
-    let ready = |record: Option<Record>| {
-        record.is_some_and(|record| {
-            record.generation == generation && record.ready && !record.retiring
-        })
-    };
-    if !ready(record(name)?) {
-        return Ok(None);
-    }
-    let Some(lock) = try_lock(&format!("exec:{name}"), FlockArg::LockSharedNonblock)? else {
-        return Ok(None);
-    };
-    if !ready(record(name)?) {
-        return Ok(None);
-    }
-    Ok(Some(lock))
+/// The generation of `name`'s box once it accepts commands; startup publishes
+/// ready last. A command addresses it, so it never reaches a replacement.
+pub(crate) fn ready(name: &str) -> io::Result<Option<String>> {
+    Ok(record(name)?
+        .filter(|record| record.ready && !record.retiring)
+        .map(|record| record.generation))
 }
 
 fn socket_leaf(name: &str) -> String {
@@ -334,12 +307,10 @@ pub fn remove_record(name: &str, generation: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Name ownership precedes state creation. Public startup checks the runtime
-/// name before publication; fresh project startup refuses prior state.
+/// Name ownership precedes state creation.
 pub struct Claim {
     name: String,
     _lock: Flock<File>,
-    startup_gate: Option<Flock<File>>,
     record: Option<Record>,
     sockets: Option<Sockets>,
     control: Option<StartupControl>,
@@ -353,17 +324,18 @@ impl Claim {
         // Liveness probes and orphan pruning hold the same lock briefly.
         // A conflict proves only contention; never trust a pid to bypass it.
         let deadline = tokio::time::Instant::now() + STOP_TIMEOUT;
-        let Some(lock) = poll_lock(deadline, || try_name_lock(name)).await? else {
-            return Ok(None);
-        };
-        let gate = || try_lock(&format!("exec:{name}"), FlockArg::LockExclusiveNonblock);
-        let Some(startup_gate) = poll_lock(deadline, gate).await? else {
-            return Ok(None);
+        let lock = loop {
+            if let Some(lock) = try_name_lock(name)? {
+                break lock;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(None);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         };
         Ok(Some(Claim {
             name: name.to_string(),
             _lock: lock,
-            startup_gate: Some(startup_gate),
             record: None,
             sockets: None,
             control: None,
@@ -372,32 +344,15 @@ impl Claim {
         }))
     }
 
-    /// With `fresh`: a random project name never authorizes replacing prior
-    /// evidence. `images` is a build job's (`Record::images`).
-    pub(crate) fn prepare(
-        &mut self,
-        state_dir: &Path,
-        fresh: bool,
-        images: Vec<PathBuf>,
-    ) -> io::Result<()> {
+    /// `images` is a build job's (`Record::images`).
+    pub(crate) fn prepare(&mut self, state_dir: &Path, images: Vec<PathBuf>) -> io::Result<()> {
         let endpoint = socket(&self.name)?;
-        // The caller refused a recorded name while holding this claim.
-        if fresh {
-            for path in [state_dir, endpoint.as_path()] {
-                match fs::symlink_metadata(path) {
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error),
-                    Ok(_) => return Err(io::Error::other("fresh project name has existing state")),
-                }
-            }
-        } else {
-            if record(&self.name)?.is_some() {
-                // A dead owner's claim stays until `clean`, `box prune` or
-                // `box down` retires it.
-                return Err(io::Error::other("the name has an unclean claim"));
-            }
-            absent_ok(fs::remove_dir_all(state_dir))?;
+        if record(&self.name)?.is_some() {
+            // A dead owner's claim stays until `clean`, `box prune`, `box
+            // down` or `stop` retires it.
+            return Err(io::Error::other("the name has an unclean claim"));
         }
+        absent_ok(fs::remove_dir_all(state_dir))?;
         let generation = super::random_hex()?;
         self.record = Some(Record {
             name: self.name.clone(),
@@ -409,15 +364,8 @@ impl Claim {
             images,
             described: None,
         });
-        if fresh {
-            if let Some(parent) = state_dir.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::create_dir(state_dir)?;
-        } else {
-            fs::create_dir_all(state_dir)?;
-            sockets::HostSocket::remove_left(&socket_leaf(&self.name))?;
-        }
+        fs::create_dir_all(state_dir)?;
+        sockets::HostSocket::remove_left(&socket_leaf(&self.name))?;
         let (_, host) = sockets::host()?;
         sockets::check_length(&endpoint)?;
         let listener =
@@ -431,7 +379,6 @@ impl Claim {
         // Publish before creating the generation directory so concurrent
         // `sweep_sockets` maintenance never treats it as unreferenced.
         self.publish()?;
-        self.startup_gate.take();
         self.sockets = Some(Sockets::create(self.generation())?);
         Ok(())
     }

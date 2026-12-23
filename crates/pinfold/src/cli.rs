@@ -144,15 +144,13 @@ struct ProjectEntry {
 }
 
 fn collect_projects() -> io::Result<Vec<ProjectEntry>> {
-    use crate::pi::session::{ProjectStatus, project_status, running_owners};
+    use crate::pi::session::{ProjectStatus, project_status, running_projects};
 
     let configured: BTreeSet<String> = crate::pi::state::configured_projects()?
         .into_iter()
         .collect();
     let mut names = configured.clone();
-    for owner in running_owners()? {
-        names.insert(owner.project);
-    }
+    names.extend(running_projects()?);
     let mut entries = Vec::with_capacity(names.len());
     for name in names {
         let is_configured = configured.contains(&name);

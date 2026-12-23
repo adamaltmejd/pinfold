@@ -43,7 +43,7 @@ A run is inactive when its generation owns no lifetime lock. An inactive run's d
 
 A launch holds shared project ownership before recording its run through box teardown. Deleting project state or caches requires exclusive project ownership and fresh eligibility checks while holding it; a cleanup measurement does not authorize a later deletion.
 
-A detached owner's box holds shared project-maintenance ownership through teardown, including while kept without clients, so cleanup skips its project. Completed teardown releases it before the owner removes its locator or acknowledges teardown. The owner holds shared executable ownership until it exits.
+A detached owner's box holds shared project-maintenance ownership through teardown, including while kept without clients, so cleanup skips its project. Completed teardown releases it before the owner releases its name or acknowledges teardown. The owner holds shared executable ownership until it exits.
 
 ## Updates
 

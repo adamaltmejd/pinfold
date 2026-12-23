@@ -1,13 +1,10 @@
 //! Stopping running project owners and retiring orphaned boxes.
 
-use std::fs::File;
 use std::io;
 
-use nix::fcntl::Flock;
 use tokio::time::Instant;
 
-use super::control::{connect, control_work, timed_out, unavailable, wait_name, wait_tick};
-use super::discovery::{Locator, read_locator, remove_matching_locator};
+use super::control::{connect, control_work, timed_out, wait_gone, wait_tick};
 use crate::core::r#box::Signals;
 use crate::core::{clean, ownership};
 use crate::pi::session_wire::{self as wire, Reply, Request, Teardown};
@@ -21,18 +18,20 @@ pub(super) async fn stop_target(
     let mut accepted = false;
     let teardown = loop {
         if let Some(lock) = ownership::try_name_lock(&observed.name)? {
-            return finish_stopped_orphan(&project, &observed, lock, signals, Some(deadline)).await;
+            return control_work(signals, Some(deadline), move || {
+                clean::remove_orphan(&observed.name, Some(&observed.generation), &lock)
+            })
+            .await;
         }
         match ownership::record(&observed.name)? {
             Some(current) if current.generation == observed.generation => {
                 if current.retiring {
-                    wait_name(&observed.name, signals, Some(deadline)).await?;
+                    wait_gone(&observed, signals, Some(deadline)).await?;
                     continue;
                 }
             }
             None => {
-                wait_name(&observed.name, signals, Some(deadline)).await?;
-                remove_matching_locator(&project, &observed)?;
+                wait_gone(&observed, signals, Some(deadline)).await?;
                 return Ok(false);
             }
             Some(_) => return Ok(false),
@@ -100,8 +99,7 @@ pub(super) async fn stop_target(
                         }
                         match ownership::record(&observed.name)? {
                             None => {
-                                wait_name(&observed.name, signals, Some(deadline)).await?;
-                                remove_matching_locator(&project, &observed)?;
+                                wait_gone(&observed, signals, Some(deadline)).await?;
                                 return Ok(false);
                             }
                             Some(current) if current.generation != observed.generation => {
@@ -121,56 +119,6 @@ pub(super) async fn stop_target(
         }
         wait_tick(signals, Some(deadline)).await?;
     };
-    wait_name(&observed.name, signals, None).await?;
-    let Some(lock) = ownership::try_name_lock(&observed.name)? else {
-        return Err(unavailable());
-    };
-    let _ = finish_stopped_orphan(&project, &observed, lock, signals, None).await?;
+    wait_gone(&observed, signals, None).await?;
     teardown.result().map(|()| true)
-}
-
-async fn finish_stopped_orphan(
-    project: &str,
-    observed: &ownership::Record,
-    lock: Flock<File>,
-    signals: &mut Signals,
-    deadline: Option<Instant>,
-) -> io::Result<bool> {
-    let project = project.to_string();
-    let observed = observed.clone();
-    control_work(signals, deadline, move || {
-        let mut removed = false;
-        match ownership::record(&observed.name)? {
-            Some(record) if record.generation == observed.generation => {
-                removed = clean::remove_orphan(&record.name, Some(&record.generation), &lock)?;
-                if ownership::record(&observed.name)?.is_some() {
-                    return Err(unavailable());
-                }
-            }
-            _ => {}
-        }
-        remove_matching_locator(&project, &observed)?;
-        Ok(removed)
-    })
-    .await
-}
-
-pub(super) async fn remove_orphan_box(
-    locator: &Locator,
-    lock: Flock<File>,
-    signals: &mut Signals,
-    deadline: Instant,
-) -> io::Result<bool> {
-    let locator = locator.clone();
-    control_work(signals, Some(deadline), move || {
-        let removed = clean::remove_orphan(&locator.name, locator.generation.as_deref(), &lock)?;
-        if let Some(current) = read_locator(&locator.project)?
-            && current.name == locator.name
-            && current.generation == locator.generation
-        {
-            current.remove()?;
-        }
-        Ok(removed)
-    })
-    .await
 }

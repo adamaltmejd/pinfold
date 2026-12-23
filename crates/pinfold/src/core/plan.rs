@@ -238,9 +238,9 @@ impl<'de> Deserialize<'de> for Env {
     }
 }
 
-/// The prefix of a project's disk names. Only a project creates such a
-/// disk, so a disk of a project's names is that project's.
-pub const PROJECT_DISK_PREFIX: &str = "pin-";
+/// The prefix of a project's box and disk names. Only a project creates
+/// such a box or disk, so one of a project's names is that project's.
+pub const PROJECT_PREFIX: &str = "pin-";
 
 /// A memory value's mebibytes: a whole number, then `M` or `G`.
 pub fn memory_mib(memory: &str) -> Option<u64> {

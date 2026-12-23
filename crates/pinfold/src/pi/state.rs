@@ -8,6 +8,7 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 
 use crate::core::now;
+use crate::core::plan::PROJECT_PREFIX as PIN;
 use crate::dirs;
 use crate::formatting::terminal_text;
 
@@ -178,8 +179,12 @@ pub(crate) fn record_home(name: &str, hash: &str) -> io::Result<()> {
 /// The project's home disk, attached at [`HOME`], and its project disk,
 /// attached at [`WORK`].
 pub fn disk_names(name: &str) -> [String; 2] {
-    use crate::core::plan::PROJECT_DISK_PREFIX as PIN;
     [format!("{PIN}{name}-home"), format!("{PIN}{name}-project")]
+}
+
+/// The one box of the project at a time: its sessions' or its home step's.
+pub fn box_name(name: &str) -> String {
+    format!("{PIN}{name}")
 }
 
 /// Every configured project name under `~/.config/pinfold/projects/`, sorted.
