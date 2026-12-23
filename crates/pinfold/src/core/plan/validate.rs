@@ -147,7 +147,7 @@ impl Plan {
                     )));
                 }
             }
-            host_directory("mount host", &mount.host)?;
+            host_directory(&mount.host)?;
         }
         let mut names = std::collections::BTreeSet::new();
         for disk in &self.disks {
@@ -170,30 +170,11 @@ impl Plan {
                     disk.guest.display()
                 )));
             }
-            for path in std::iter::once(&disk.guest).chain(&disk.from) {
-                if !valid_mount_path(path) {
-                    return Err(invalid(format!(
-                        "disk path {:?} must not hold an ASCII control character",
-                        path
-                    )));
-                }
-            }
-            if let Some(from) = &disk.from {
-                // A read-only attachment cannot receive the copy.
-                if disk.readonly {
-                    return Err(invalid(format!(
-                        "disk {:?} cannot be readonly with from",
-                        disk.name
-                    )));
-                }
-                if !from.is_absolute() {
-                    return Err(invalid(format!(
-                        "disk {:?} from {} must be absolute",
-                        disk.name,
-                        from.display()
-                    )));
-                }
-                host_directory("disk from", from)?;
+            if !valid_mount_path(&disk.guest) {
+                return Err(invalid(format!(
+                    "disk path {:?} must not hold an ASCII control character",
+                    disk.guest
+                )));
             }
         }
         for (name, value) in &self.env {
@@ -454,14 +435,14 @@ impl Plan {
 const MAX_ATTACHMENTS: usize = 13;
 
 /// Refuse `path` unless it is a host directory.
-fn host_directory(what: &str, path: &Path) -> Result<(), String> {
+fn host_directory(path: &Path) -> Result<(), String> {
     match std::fs::metadata(path) {
         Ok(metadata) if metadata.is_dir() => Ok(()),
         Ok(_) => Err(invalid(format!(
-            "{what} {} is not a directory",
+            "mount host {} is not a directory",
             path.display()
         ))),
-        Err(error) => Err(invalid(format!("{what} {}: {error}", path.display()))),
+        Err(error) => Err(invalid(format!("mount host {}: {error}", path.display()))),
     }
 }
 

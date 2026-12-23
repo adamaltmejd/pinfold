@@ -160,8 +160,6 @@ pub struct Disk {
     pub guest: PathBuf,
     /// `<n>G`; caps a disk pinfold creates.
     pub size: Option<String>,
-    /// A host directory copied in when pinfold creates the disk.
-    pub from: Option<PathBuf>,
     #[serde(default)]
     pub readonly: bool,
 }

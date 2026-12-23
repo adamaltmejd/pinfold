@@ -25,20 +25,11 @@ use crate::core::runtime;
 use crate::dirs;
 use crate::init::{STREAM_DIR, STREAM_END, STREAM_FILE, STREAM_SYMLINK};
 
-/// One entry of a `from` tree, relative to its root.
-#[derive(Clone)]
+/// One entry of a [`walk`]ed tree, relative to its root.
 pub enum Entry {
     Dir { path: PathBuf, mode: u32 },
     File(PathBuf),
     Symlink { path: PathBuf, target: PathBuf },
-}
-
-/// A new disk whose `from` the box copies in before ready.
-#[derive(Clone)]
-pub struct Fill {
-    pub guest: PathBuf,
-    pub from: PathBuf,
-    pub entries: Vec<Entry>,
 }
 
 /// A profile's `home/` seeds and the writable disk behind `$HOME` to copy
@@ -57,13 +48,6 @@ pub struct Seeding {
 pub struct Directory {
     pub disk: PathBuf,
     pub relative: PathBuf,
-}
-
-/// What [`claim`] did: the disks it created and the copies they need.
-#[derive(Default)]
-pub struct Claimed {
-    pub created: Vec<Disk>,
-    pub fills: Vec<Fill>,
 }
 
 /// Each named disk's lock, taken in sorted order so two `up`s never wait
@@ -87,16 +71,17 @@ fn startup_locks(names: &BTreeSet<&str>, cancel: &AtomicBool) -> io::Result<Vec<
 }
 
 /// Lifecycle step 2: claim `disks` for the box `claim` holds, creating any
-/// that are new. Every refusal comes before anything is created.
+/// that are new, which it returns. Every refusal comes before anything is
+/// created.
 pub fn claim(
     claim: &mut Claim,
     plan: &Plan,
     existing_only: bool,
     cancel: &AtomicBool,
-) -> Result<Claimed, Result<(RefusalReason, String), io::Error>> {
+) -> Result<Vec<Disk>, Result<(RefusalReason, String), io::Error>> {
     let (name, disks) = (plan.name.as_str(), plan.disks.as_slice());
     if disks.is_empty() {
-        return Ok(Claimed::default());
+        return Ok(Vec::new());
     }
     let names: BTreeSet<&str> = disks.iter().map(|disk| disk.name.as_str()).collect();
     let _locks = startup_locks(&names, cancel).map_err(Err)?;
@@ -116,7 +101,7 @@ pub fn claim(
     } else {
         attachments(Some(name)).map_err(Err)?
     };
-    let mut claimed = Claimed::default();
+    let mut created = Vec::new();
     for disk in disks {
         check_cancel(cancel).map_err(Err)?;
         let others = attached.get(&disk.name).map(Vec::as_slice).unwrap_or(&[]);
@@ -155,35 +140,11 @@ pub fn claim(
                 ),
             )));
         }
-        if !fresh {
-            continue;
+        if fresh {
+            created.push(disk.clone());
         }
-        if let Some(from) = &disk.from {
-            let (entries, bytes) = walk(from, cancel).map_err(Err)?;
-            if bytes > disk.bytes() {
-                return Err(Ok((
-                    RefusalReason::Limit,
-                    format!(
-                        "disk {:?}: from {} holds {bytes} bytes, past its size of {}",
-                        disk.name,
-                        from.display(),
-                        disk.bytes()
-                    ),
-                )));
-            }
-            claimed.fills.push(Fill {
-                guest: disk.guest.clone(),
-                from: from.clone(),
-                entries,
-            });
-        }
-        claimed.created.push(disk.clone());
     }
-    let new: BTreeSet<String> = claimed
-        .created
-        .iter()
-        .map(|disk| disk.name.clone())
-        .collect();
+    let new: BTreeSet<String> = created.iter().map(|disk| disk.name.clone()).collect();
     let attachments = |formatting: bool| {
         disks
             .iter()
@@ -198,7 +159,7 @@ pub fn claim(
         // as written, so its liveness covers a formatter VM writing one
         // (Disks).
         claim.attach(attachments(true))?;
-        for disk in &claimed.created {
+        for disk in &created {
             check_cancel(cancel)?;
             // The held disk locks keep `attached` current.
             if existing.contains(&disk.name) && attached.contains_key(&disk.name) {
@@ -207,7 +168,7 @@ pub fn claim(
                     disk.name
                 )));
             }
-            // Marked first, so a crash anywhere in the fill leaves the mark.
+            // Marked first, so a crash before `ready` leaves the mark.
             mark(&disk.name, UNFILLED)?;
             if existing.contains(&disk.name) && !runtime::remove_disk(&disk.name)? {
                 return Err(io::Error::other(held(&disk.name)));
@@ -226,7 +187,7 @@ pub fn claim(
         Ok(())
     })();
     result.map_err(Err)?;
-    Ok(claimed)
+    Ok(created)
 }
 
 /// After a requested stop of a box that ran: the runtime synced and
@@ -324,7 +285,7 @@ fn unmark(name: &str, kind: &str) -> io::Result<()> {
     crate::core::absent_ok(fs::remove_file(marker(name, kind)?))
 }
 
-/// Once the guest reports ready, its new disks hold their `from`, synced in
+/// Once the guest reports ready, its new disks hold their seeds, synced in
 /// the guest. Each is made durable before its mark goes, and the removal is
 /// durable too: a mark that came back after a crash would have the next
 /// `up` replace a disk that holds work.
@@ -342,11 +303,10 @@ pub fn filled(created: &[Disk]) -> io::Result<()> {
     Ok(())
 }
 
-/// `from`'s tree without following symlinks, parents first, and the sum of
-/// its regular files' sizes. Other file types are skipped.
-pub(crate) fn walk(from: &Path, cancel: &AtomicBool) -> io::Result<(Vec<Entry>, u64)> {
+/// `from`'s tree without following symlinks, parents first. Other file
+/// types are skipped.
+pub(crate) fn walk(from: &Path, cancel: &AtomicBool) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
-    let mut bytes = 0u64;
     let mut pending = vec![PathBuf::new()];
     while let Some(dir) = pending.pop() {
         check_cancel(cancel)?;
@@ -364,7 +324,6 @@ pub(crate) fn walk(from: &Path, cancel: &AtomicBool) -> io::Result<(Vec<Entry>, 
                 });
                 pending.push(path);
             } else if kind.is_file() {
-                bytes = bytes.saturating_add(metadata.len());
                 entries.push(Entry::File(path));
             } else if kind.is_symlink() {
                 entries.push(Entry::Symlink {
@@ -374,7 +333,7 @@ pub(crate) fn walk(from: &Path, cancel: &AtomicBool) -> io::Result<(Vec<Entry>, 
             }
         }
     }
-    Ok((entries, bytes))
+    Ok(entries)
 }
 
 /// One stream entry's tag and path.

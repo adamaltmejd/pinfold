@@ -111,7 +111,6 @@ pub enum RefusalReason {
     DiskInUse,
     DiskMissing,
     DiskUnclean,
-    Limit,
 }
 
 impl RefusalReason {
@@ -424,7 +423,7 @@ impl Box {
         // claim, which removes its record and state.
         let mut control = claim.take_startup_control();
         let disk_plan = plan.clone();
-        let ((mut claim, claimed), stopped) = run_blocking(
+        let ((mut claim, created), stopped) = run_blocking(
             signals,
             &mut cancel_start,
             Some(&mut control),
@@ -436,7 +435,7 @@ impl Box {
         .await
         .map_err(|_| io::Error::other("disk preparation worker failed"))?;
         claim.restore_startup_control(control);
-        if stopped.is_some() || claimed.is_err() {
+        if stopped.is_some() || created.is_err() {
             // A formatter VM still holding an image it records keeps the claim.
             claim.starting();
             let released = runtime::wait_released(&plan.name);
@@ -447,8 +446,8 @@ impl Box {
         if let Some(stopped) = stopped {
             return Err(stopped);
         }
-        let claimed = match claimed {
-            Ok(claimed) => claimed,
+        let created = match created {
+            Ok(created) => created,
             Err(Ok((reason, detail))) => return Err(refused(&plan, reason, detail)),
             Err(Err(error)) => return Err(error.into()),
         };
@@ -516,11 +515,10 @@ impl Box {
             // A signal that arrived during the steps above wins the select here,
             // before the runtime is asked to create anything.
             tokio::task::yield_now().await;
-            let (booting_plan, booting_values, endpoint, fills, seeding, directories) = (
+            let (booting_plan, booting_values, endpoint, seeding, directories) = (
                 plan.clone(),
                 values.clone(),
                 progress.endpoint.clone(),
-                claimed.fills,
                 seeding,
                 directories,
             );
@@ -532,7 +530,6 @@ impl Box {
                         &booting_plan,
                         &booting_values,
                         endpoint.as_ref(),
-                        &fills,
                         seeding.as_ref(),
                         &directories,
                     )
@@ -548,9 +545,9 @@ impl Box {
                 _ = audit_failure(&mut progress.proxy, &mut progress.audit_done) => return Err(Stop::Failed(io::Error::other("audit-log: egress logging failed"))),
                 ready = child.ready() => ready.map_err(Stop::NotReady)?,
             }
-            // A new disk holds its `from` once the guest is ready, so it stays
+            // A new disk holds its seeds once the guest is ready, so it stays
             // even if a later step fails.
-            disk::filled(&claimed.created).map_err(Stop::Failed)?;
+            disk::filled(&created).map_err(Stop::Failed)?;
             let observed = runtime::finish_start(&plan.name)?;
             // Last before ready: every ready run has a launch record, and a
             // run that fails to start leaves none.

@@ -193,63 +193,44 @@ pub(super) fn prepare(host: &mut UnixStream) -> io::Result<(BootRequest, OwnedFd
         }
     }
     let mut trims = Vec::new();
-    for deferred in [false, true] {
-        for attachment in request
-            .attachments
-            .iter()
-            .filter(|attachment| attachment.deferred == deferred)
-        {
-            let flags = if attachment.writable {
-                nodev
-            } else {
-                nodev | MsFlags::MS_RDONLY
-            };
-            for (disk, relative) in &request.directories {
-                if disk.join(relative) == attachment.guest {
-                    let directory = disk_root(root, disk)?;
-                    as_box_user(request.uid, request.gid, || {
-                        super::pid1::make_directories(directory, relative).map(drop)
-                    })
-                    .map_err(|error| {
-                        io::Error::other(format!("prepare {}: {error}", attachment.guest.display()))
-                    })?;
-                }
+    for attachment in &request.attachments {
+        let flags = if attachment.writable {
+            nodev
+        } else {
+            nodev | MsFlags::MS_RDONLY
+        };
+        for (disk, relative) in &request.directories {
+            if disk.join(relative) == attachment.guest {
+                let directory = disk_root(root, disk)?;
+                as_box_user(request.uid, request.gid, || {
+                    super::pid1::make_directories(directory, relative).map(drop)
+                })
+                .map_err(|error| {
+                    io::Error::other(format!("prepare {}: {error}", attachment.guest.display()))
+                })?;
             }
-            let (filesystem, data) = match attachment.kind {
-                // A share is not a disk: PID 1 neither trims nor opens it.
-                AttachmentKind::Virtiofs => ("virtiofs", None),
-                // Not zeroing inode tables keeps the host image growing
-                // only with what the VM writes.
-                AttachmentKind::Ext4 => ("ext4", Some("noinit_itable")),
-                AttachmentKind::Xfs => ("xfs", None),
-            };
-            let target = mount_at(
-                root,
-                attachment.guest.as_os_str(),
-                &attachment.device,
-                filesystem,
-                flags,
-                data,
-            )?;
-            if attachment.kind == AttachmentKind::Virtiofs {
-                continue;
-            }
-            if attachment.writable {
-                trims.push(super::pid1::open_directory(&target)?);
-            }
-            for (guest, missing) in &request.fills {
-                if !missing && *guest == attachment.guest {
-                    let directory = disk_root(root, guest)?;
-                    as_box_user(request.uid, request.gid, || {
-                        nix::unistd::fchdir(&directory)?;
-                        // Unbuffered reads leave the next fill or seed stream for its owner.
-                        super::pid1::receive_into(Path::new("."), host, false)
-                    })
-                    .map_err(|error| {
-                        io::Error::other(format!("populate {}: {error}", guest.display()))
-                    })?;
-                }
-            }
+        }
+        let (filesystem, data) = match attachment.kind {
+            // A share is not a disk: PID 1 neither trims nor opens it.
+            AttachmentKind::Virtiofs => ("virtiofs", None),
+            // Not zeroing inode tables keeps the host image growing
+            // only with what the VM writes.
+            AttachmentKind::Ext4 => ("ext4", Some("noinit_itable")),
+            AttachmentKind::Xfs => ("xfs", None),
+        };
+        let target = mount_at(
+            root,
+            attachment.guest.as_os_str(),
+            &attachment.device,
+            filesystem,
+            flags,
+            data,
+        )?;
+        if attachment.kind == AttachmentKind::Virtiofs {
+            continue;
+        }
+        if attachment.writable {
+            trims.push(super::pid1::open_directory(&target)?);
         }
     }
     nix::mount::mount(

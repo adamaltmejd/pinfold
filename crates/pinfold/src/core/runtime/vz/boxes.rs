@@ -20,7 +20,7 @@ use tokio::sync::{oneshot, watch};
 
 use super::balloon::{self, Controller};
 use super::{Config, Connector, Event, State, Vm, formatter};
-use crate::core::disk::{Directory, Fill, Seeding};
+use crate::core::disk::{Directory, Seeding};
 use crate::core::image::preparation;
 use crate::core::ownership;
 use crate::core::plan::{Plan, Values};
@@ -193,7 +193,7 @@ pub struct Prepared {
     root_disk: PathBuf,
     tmp: PathBuf,
     image_env: Vec<(String, String)>,
-    /// The generated mounts' guest paths, attached after the disks' fills.
+    /// The generated mounts' guest paths, which status.json omits.
     generated: Vec<PathBuf>,
 }
 
@@ -256,12 +256,11 @@ impl Box {
         plan: &Plan,
         values: &Values,
         proxy: Option<&proxy::Handoff>,
-        fills: &[Fill],
         seeding: Option<&Seeding>,
         directories: &[Directory],
     ) -> io::Result<Box> {
         // vda is the root disk, then the box's disks and the `/tmp` image.
-        let drives = Drives::new(plan, &prepared.generated, &prepared.tmp)?;
+        let drives = Drives::new(plan, &prepared.tmp)?;
         let boot = Boot::new(
             plan,
             values,
@@ -269,7 +268,6 @@ impl Box {
             proxy.is_some(),
             &drives,
             &prepared.generated,
-            fills,
             seeding,
             directories,
         )?;
@@ -313,7 +311,7 @@ impl Box {
         })
     }
 
-    /// Answer the guest's boot: BOOT, the fills' streams, then READY or
+    /// Answer the guest's boot: BOOT, the seeds' stream, then READY or
     /// FAILED; then the box's environment over the exec port and the
     /// memory stream over PID 1's. The boot listener closes at ready.
     pub async fn ready(&mut self) -> Result<(), String> {
