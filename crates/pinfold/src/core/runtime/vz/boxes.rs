@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::{oneshot, watch};
 
@@ -29,7 +29,7 @@ use crate::core::runtime::sockets::Sockets;
 use crate::core::runtime::vsock;
 use crate::core::runtime::{Stopped, running, tmp_image};
 use crate::core::{artifacts, pipe, proxy};
-use crate::init::exec_wire::{FrameReader, write_frame};
+use crate::init::exec_wire::{FrameReader, FrameWriter, write_frame};
 use crate::init::{CONTROL_PORT, EXEC_PORT, HEARTBEAT};
 
 /// `psi=1`: the guest reports pressure for the memory controller (Memory).
@@ -246,7 +246,6 @@ pub struct Box {
     handshake: Option<tokio::task::JoinHandle<io::Result<UnixStream>>>,
     boot_cancel: Arc<AtomicBool>,
     broker: Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>,
-    clock: Option<vsock::Clock>,
 }
 
 impl Box {
@@ -311,14 +310,12 @@ impl Box {
             handshake: None,
             boot_cancel: Arc::default(),
             broker: Some((stop, broker)),
-            clock: None,
         })
     }
 
     /// Answer the guest's boot: BOOT, the fills' streams, then READY or
     /// FAILED; then the box's environment over the exec port and the
-    /// memory stream over PID 1's. The boot listener closes at ready, and
-    /// the owner's clock starts (Time).
+    /// memory stream over PID 1's. The boot listener closes at ready.
     pub async fn ready(&mut self) -> Result<(), String> {
         let (booted, boot) = self.booted.take().ok_or("the box already booted")?;
         let stream = tokio::select! {
@@ -351,9 +348,6 @@ impl Box {
             .send(Request::Heartbeat(stream))
             .map_err(|_| "the box's watcher ended".to_string())?;
         self.connector.close_boot();
-        let clock = vsock::Clock::start(self.connector.clone())
-            .map_err(|error| format!("box clock: {error}"))?;
-        self.clock = Some(clock);
         Ok(())
     }
 
@@ -391,9 +385,6 @@ impl Box {
     /// an end until the stop: the memory stream outlives the unmount.
     pub async fn down(&mut self) -> io::Result<Stopped> {
         let worker = self.cancel_boot().await;
-        if let Some(clock) = self.clock.take() {
-            clock.stop().await;
-        }
         let ended = self.ended.borrow().is_some();
         let unmounted = if ended {
             Err(io::Error::other("the VM ended first"))
@@ -425,7 +416,7 @@ impl Box {
 }
 
 /// Open the memory stream: a HEARTBEAT request PID 1 answers, then sends
-/// samples on, and reads and discards what follows (Memory). PID 1
+/// samples on, and sets its clock from the heartbeats (Memory, Time). PID 1
 /// outlives the unmount, so only a guest restart or a VM end ends the
 /// stream.
 fn memory_stream(guest: &Connector, cancel: &AtomicBool) -> io::Result<UnixStream> {
@@ -441,15 +432,24 @@ fn memory_stream(guest: &Connector, cancel: &AtomicBool) -> io::Result<UnixStrea
     Ok(stream)
 }
 
-/// Whether the memory stream still stands: one heartbeat written, and no
-/// end read. A full buffer is a busy guest, not an end. A sample read goes
-/// to `sampled`: at most one per beat, so the guest cannot hold the
-/// watcher.
-fn beat(stream: &mut UnixStream, reader: &mut FrameReader, mut sampled: impl FnMut(&[u8])) -> bool {
-    match stream.write(&[0]) {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-        Err(_) => return false,
+/// Whether the memory stream still stands: one heartbeat written, with the
+/// host's wall clock, and no end read. A full buffer is a busy guest, not
+/// an end. A sample read goes to `sampled`: at most one per beat, so the
+/// guest cannot hold the watcher.
+fn beat(
+    stream: &mut UnixStream,
+    reader: &mut FrameReader,
+    writer: &mut FrameWriter,
+    mut sampled: impl FnMut(&[u8]),
+) -> bool {
+    if !writer.pending() {
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
+        let _ = writer.start(HEARTBEAT, &(now.as_nanos() as u64).to_be_bytes());
+    }
+    if writer.flush(stream).is_err() {
+        return false;
     }
     match reader.read(stream) {
         Ok(Some((_, payload))) => {
@@ -472,7 +472,7 @@ fn watch_vm(
 ) {
     let mut vm = Some(vm);
     let mut booted = Some(booted);
-    let mut heartbeat = None::<(UnixStream, FrameReader)>;
+    let mut heartbeat = None::<(UnixStream, FrameReader, FrameWriter)>;
     let mut controller = Controller::new(memory_mib);
     // The stop's outcome when the watcher stopped the VM itself.
     let mut stopped: Option<io::Result<()>> = None;
@@ -490,7 +490,9 @@ fn watch_vm(
             Err(mpsc::TryRecvError::Disconnected) => Some(Request::Stop(oneshot::channel().0)),
         };
         match request {
-            Some(Request::Heartbeat(stream)) => heartbeat = Some((stream, FrameReader::default())),
+            Some(Request::Heartbeat(stream)) => {
+                heartbeat = Some((stream, FrameReader::default(), FrameWriter::default()))
+            }
             Some(Request::Stop(answer)) => {
                 let result = match (vm.take(), stopped.take()) {
                     (Some(vm), _) => vm.stop().map(|()| None),
@@ -521,8 +523,8 @@ fn watch_vm(
             Err(mpsc::RecvTimeoutError::Disconnected) => Some(State::Error),
         }
         .or_else(|| {
-            let (stream, reader) = heartbeat.as_mut()?;
-            let standing = beat(stream, reader, |payload| {
+            let (stream, reader, writer) = heartbeat.as_mut()?;
+            let standing = beat(stream, reader, writer, |payload| {
                 if let Some(target) =
                     controller.sample(payload, balloon::host_pressure(), Instant::now())
                 {

@@ -32,13 +32,11 @@
 //!   present u8 and a u64.
 //! - Control (host dials guest [`CONTROL_PORT`], PID 1): UNMOUNT kills the
 //!   work cgroup, syncs and trims each writable attachment and unmounts
-//!   every attachment, answered CLEAN or FAILED (text). TIME (u64
-//!   nanoseconds since the epoch) steps the guest's wall clock to it when
-//!   they differ by more than [`CLOCK_SLACK`], answered CLEAN or FAILED
-//!   (text). HEARTBEAT, a macOS
+//!   every attachment, answered CLEAN or FAILED (text). HEARTBEAT, a macOS
 //!   box's memory stream, is answered HEARTBEAT; PID 1 then sends HEARTBEAT
-//!   each second with [`memory_sample`]'s numbers, and reads and discards
-//!   the owner's heartbeats until the connection ends.
+//!   each second with [`memory_sample`]'s numbers, and sets the clock from
+//!   the owner's HEARTBEATs (u64 nanoseconds since the epoch) until the
+//!   connection ends.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -62,10 +60,12 @@ use nix::unistd::ForkResult;
 use super::bootstrap::{
     PIDS_MAX, WORK, accept_host, drop_to_user, prepare, start, stop_work, vsock_listen,
 };
-use super::exec_wire::{ENV, EXEC, FAILED, FrameWriter, STDERR, read_frame, write_frame};
+use super::exec_wire::{
+    ENV, EXEC, FAILED, FrameReader, FrameWriter, STDERR, read_frame, write_frame,
+};
 use super::sys::{drop_bounding, pidfd_open, set_capabilities};
 use super::wire::{BootRequest, Fields};
-use super::{CLEAN, ENV_SET, EXEC_PORT, HEARTBEAT, READY, STAT, TIME, UNMOUNT};
+use super::{CLEAN, ENV_SET, EXEC_PORT, HEARTBEAT, READY, STAT, UNMOUNT};
 
 const CAP_SYS_ADMIN: u32 = 21;
 const CAP_SYS_TIME: u32 = 25;
@@ -138,11 +138,11 @@ fn fail(host: &mut UnixStream, error: &io::Error) -> ! {
 /// How often PID 1 samples a macOS box's memory for its owner (Memory).
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
-/// How far the guest's wall clock may stray from the host's before TIME
-/// steps it (Time).
+/// How far the guest's wall clock may stray from the host's before a
+/// heartbeat steps it (Time).
 const CLOCK_SLACK: Duration = Duration::from_secs(1);
 
-/// PID 1 after boot: answer UNMOUNT and TIME, hold the memory stream, and
+/// PID 1 after boot: answer UNMOUNT, hold the memory stream, and
 /// unmount and end the VM if the exec service ends before an unmount.
 fn serve_control(
     request: &BootRequest,
@@ -153,12 +153,13 @@ fn serve_control(
     let mut unmounted = None;
     // The service ended and no stop has asked for the unmount's result.
     let mut ending = false;
-    let mut heartbeat: Option<(UnixStream, FrameWriter)> = None;
+    let mut heartbeat: Option<(UnixStream, FrameReader, FrameWriter)> = None;
+    let mut ahead = None;
     let mut sampled = Instant::now();
     loop {
         // A sample waits while the last is unsent: PID 1 never blocks on
         // the owner.
-        if let Some((stream, writer)) = heartbeat.as_mut()
+        if let Some((stream, _, writer)) = heartbeat.as_mut()
             && sampled.elapsed() >= SAMPLE_INTERVAL
         {
             sampled = Instant::now();
@@ -181,7 +182,7 @@ fn serve_control(
         };
         let (accept, beat, service_ended) = {
             let mut fds = vec![PollFd::new(control.as_fd(), PollFlags::POLLIN)];
-            if let Some((stream, _)) = &heartbeat {
+            if let Some((stream, ..)) = &heartbeat {
                 fds.push(PollFd::new(stream.as_fd(), PollFlags::POLLIN));
             }
             if unmounted.is_none() {
@@ -209,17 +210,22 @@ fn serve_control(
             ending = true;
             continue;
         }
-        if beat
-            && let Some((stream, _)) = heartbeat.as_mut()
-            && match stream.read(&mut [0; 512]) {
-                Ok(read) => read == 0,
-                Err(error) => !matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ),
+        if beat && let Some((stream, reader, _)) = heartbeat.as_mut() {
+            // Only the newest waiting stamp counts.
+            let mut newest = None;
+            let standing = loop {
+                match reader.read(stream) {
+                    Ok(Some((_, stamp))) => newest = Some(stamp),
+                    Ok(None) => break true,
+                    Err(_) => break false,
+                }
+            };
+            if let Some(stamp) = newest {
+                let _ = set_clock(&stamp, &mut ahead);
             }
-        {
-            heartbeat = None;
+            if !standing {
+                heartbeat = None;
+            }
         }
         if !accept {
             if ending {
@@ -235,11 +241,10 @@ fn serve_control(
                 if write_frame(&mut connection, HEARTBEAT, &[]).is_ok()
                     && connection.set_nonblocking(true).is_ok()
                 {
-                    heartbeat = Some((connection, FrameWriter::default()));
+                    heartbeat = Some((connection, FrameReader::default(), FrameWriter::default()));
                 }
                 continue;
             }
-            Ok((TIME, payload)) => set_clock(&payload).map_err(|error| error.to_string()),
             Ok((UNMOUNT, _)) => {
                 // The owner stops the VM once answered.
                 ending = false;
@@ -261,17 +266,25 @@ fn serve_control(
 }
 
 /// Step the guest's wall clock to the host's, nanoseconds since the epoch,
-/// when they differ by more than [`CLOCK_SLACK`] (Time).
-fn set_clock(payload: &[u8]) -> io::Result<()> {
+/// when they differ by more than [`CLOCK_SLACK`] (Time). A stamp read late
+/// makes a right clock look ahead, so a step back waits until the stamps
+/// have asked for one for [`CLOCK_SLACK`], since `ahead`.
+fn set_clock(payload: &[u8], ahead: &mut Option<Instant>) -> io::Result<()> {
     let mut fields = Fields(payload);
     let host = u64::from_be_bytes(fields.take(8)?.try_into().unwrap());
     fields.end()?;
     let guest = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos());
-    if u128::from(host).abs_diff(guest) <= CLOCK_SLACK.as_nanos() {
+        .map_or(0, |since| since.as_nanos() as u64);
+    let slack = CLOCK_SLACK.as_nanos() as u64;
+    if host.abs_diff(guest) <= slack {
+        *ahead = None;
         return Ok(());
     }
+    if guest > host && ahead.get_or_insert_with(Instant::now).elapsed() < CLOCK_SLACK {
+        return Ok(());
+    }
+    *ahead = None;
     let time = libc::timespec {
         tv_sec: (host / 1_000_000_000) as _,
         tv_nsec: (host % 1_000_000_000) as _,
