@@ -155,8 +155,7 @@ each test's sabotage lives in its comment. See
     profile's), beside an idle project with a project image and its agent image,
     a second retired profile's image, an artifact version no pin names, and
     another builder root's build cache beside a directory pinfold did not make.
-  - `clean --dry-run` from a state root whose daily pass is due keeps that
-    unpinned version.
+  - `clean --dry-run` keeps that unpinned version.
   - `rm --yes` with only `PINFOLD_PROJECT` set, and `rm` of the idle project
     with neither a terminal nor `--yes`, are refused (`project-required`,
     `confirmation-required`) and keep its state and disks.
