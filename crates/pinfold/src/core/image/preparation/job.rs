@@ -1,20 +1,20 @@
 //! A finite build transaction. The VMM sees only its fixed role's disks.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nix::dir::{Dir, Type};
 use nix::fcntl::{AtFlags, Flock, OFlag};
 use nix::sys::stat::{Mode, SFlag, fstatat};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::signal::unix::{SignalKind, signal};
 
 use super::LOCAL_BASE_BYTES;
@@ -37,24 +37,16 @@ const CACHE_DISK: &str = "cache.ext4";
 /// The conversion's work disk, in the job's state directory. Shares the
 /// 24 GiB macOS work-disk template with [`CACHE_DISK`].
 const CONVERTER_DISK: &str = "converter.ext4";
-/// A job's input disk and selected-bases staging, in its phase directory.
+/// A job's input disk, in its phase directory.
 const INPUT_DISK: &str = "input.ext4";
-const STAGING_DISK: &str = "selected.staging.ext4";
 const WORK_BYTES: u64 = CACHE_BYTES;
 /// A guard against a hung job, not a budget: passing it costs the cache.
 const JOB_TIME: Duration = Duration::from_secs(30 * 60);
 const INPUT_BYTES: u64 = 512 << 20;
-// Context and selected bases have independent limits. Each charged entry
-// costs at least 4 KiB; include the uncharged tree roots before overhead.
-const SELECTED_BYTES: u64 = {
-    let entries = (INPUT_BYTES + LOCAL_BASE_BYTES) / 4096 + 3;
-    let kib = entries * 4;
-    (kib + kib / 10 + entries / 4 + 16384).div_ceil(4) * 4096
-};
 const JSON_BYTES: usize = 1 << 20;
 const LOG_BYTES: usize = 64 << 10;
 
-#[derive(Clone, Serialize)]
+#[derive(Serialize)]
 struct Base {
     reference: String,
     digest: String,
@@ -88,70 +80,8 @@ struct Prepared {
     cache_disk: PathBuf,
     input: PathBuf,
     dirty: PathBuf,
-    cache: bool,
-    input_bytes: u64,
-    inputs: Arc<Mutex<Inputs>>,
-}
-
-#[derive(Default)]
-struct Inputs {
-    build_args: BTreeMap<String, String>,
-    contexts: Vec<Base>,
-    metadata: Vec<catalog::BaseMetadata>,
-    served: BTreeSet<usize>,
-    sources: Vec<catalog::Source>,
-    // Only native discovery's actual local inputs remain leased to publication.
-    leases: Vec<(String, PathBuf, Flock<File>)>,
-}
-
-impl Inputs {
-    fn local_resolutions(&self) -> Vec<catalog::Resolution> {
-        self.served
-            .iter()
-            .map(|index| {
-                let base = &self.contexts[*index];
-                let identifier = format!("oci-layout://{}@{}", base.reference, base.digest);
-                catalog::Resolution {
-                    requested: identifier.clone(),
-                    effective: identifier,
-                    digest: base.digest.clone(),
-                    store: Some(format!("base{index}")),
-                }
-            })
-            .collect()
-    }
-
-    fn config(&mut self, bytes: &[u8]) -> io::Result<&[u8]> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Query {
-            store: String,
-            reference: String,
-        }
-        let query: Query = serde_json::from_slice(bytes).map_err(io::Error::other)?;
-        let index = query
-            .store
-            .strip_prefix("base")
-            .and_then(|index| index.parse::<usize>().ok())
-            .filter(|index| query.store == format!("base{index}"))
-            .ok_or_else(|| io::Error::other("image-output: invalid metadata store"))?;
-        let base = self
-            .contexts
-            .get(index)
-            .filter(|base| query.reference == format!("{}@{}", base.reference, base.digest))
-            .ok_or_else(|| io::Error::other("image-output: unknown metadata binding"))?;
-        let id = base.digest.clone();
-        // Selection is host authority, recorded before any configuration byte is sent.
-        self.served.insert(index);
-        catalog::discovery(&serde_json::to_vec(&serde_json::json!({
-            "resolutions": self.local_resolutions()
-        }))?)?;
-        self.metadata
-            .iter()
-            .find(|image| image.id == id)
-            .map(|image| image.config.as_slice())
-            .ok_or_else(|| io::Error::other("image-base-changed: frozen metadata missing"))
-    }
+    /// Held until publication, so no removal takes a base from under the build.
+    _leases: Vec<(String, PathBuf, Flock<File>)>,
 }
 
 pub(super) struct InputBudget {
@@ -187,7 +117,6 @@ fn job_images(state: &Path) -> Vec<PathBuf> {
         state.parent().unwrap_or(state).join(CACHE_DISK),
         state.join(CONVERTER_DISK),
         state.join("build").join(INPUT_DISK),
-        state.join("build").join(STAGING_DISK),
         state.join("convert").join(INPUT_DISK),
     ]
 }
@@ -323,17 +252,11 @@ async fn run_transaction(
         port,
     )
     .await?;
-    let mut verified = match built {
+    let verified = match built {
         Received::Oci(verified) => verified,
         Received::Failed(detail) => return Err(io::Error::other(detail)),
         _ => return Err(io::Error::other("image-output: unexpected root")),
     };
-    verified.sources = prepared
-        .inputs
-        .lock()
-        .map_err(|_| io::Error::other("builder inputs poisoned"))?
-        .sources
-        .clone();
     let (verified, converted) = if request.convert {
         let recipe = converter_recipe();
         let converting = {
@@ -406,7 +329,6 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
         mark_dirty(&dirty)?;
         boot.empty_disk(&cache_disk, CACHE_BYTES, cancel)?;
     }
-    let bases = catalog::base_metadata(cancel)?;
     let input = state.join("input");
     let mut budget = InputBudget::new(INPUT_BYTES);
     catalog::directory(&input.join("context"))?;
@@ -437,213 +359,70 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    let context_bytes = budget.bytes;
     // A managed build's CLI resolved the image beneath it before this
     // snapshot: for a profile or project recipe the profile image it
     // `FROM`s by its stable ref, for the agent stage the image its base
     // argument names by unique ref. Bind that ref to the recorded identity
     // even if another publisher has since moved or removed it.
-    let agent_base = request.build_args.get(crate::core::image::BASE_ARG);
-    let labelled = |labels: &BTreeMap<String, String>, label: &str| {
-        labels.get(label).is_some_and(|source| !source.is_empty())
-    };
-    let selected_base = request
-        .labels
-        .get(clean::BASE_LABEL)
-        .filter(|base| !base.is_empty())
-        .map(|expected| {
-            bases
-                .iter()
-                .find(|image| {
-                    &image.id == expected
-                        && (labelled(&image.labels, clean::PROFILE_LABEL)
-                            || agent_base.is_some()
-                                && labelled(&image.labels, clean::PROJECT_LABEL))
-                })
-                .ok_or_else(|| {
-                    io::Error::other(
-                        "image-base-changed: the selected local image beneath is no longer present",
-                    )
-                })
-        })
-        .transpose()?;
-    if bases.len() > 4096 {
-        return Err(io::Error::other("resource: local base metadata count"));
-    }
-    let mut contexts = BTreeMap::new();
-    for image in &bases {
-        check_cancel(cancel)?;
-        for reference in &image.references {
-            let reference = reference.strip_suffix(":latest").unwrap_or(reference);
-            contexts.insert(
-                reference.to_string(),
-                Base {
-                    reference: reference.to_string(),
-                    digest: image.id.clone(),
-                    directory: String::new(),
-                },
-            );
+    let bound = match request.labels.get(clean::BASE_LABEL) {
+        Some(id) if !id.is_empty() => {
+            let reference = match request.build_args.get(crate::core::image::BASE_ARG) {
+                Some(reference) => reference.clone(),
+                None => catalog::resolve(id)?
+                    .and_then(|image| image.labels.get(clean::PROFILE_LABEL).cloned())
+                    .filter(|profile| !profile.is_empty())
+                    .map(|profile| format!("localhost/pinfold/profile-{profile}"))
+                    .ok_or_else(|| {
+                        io::Error::other(
+                            "image-base-changed: the selected local image beneath is no longer present",
+                        )
+                    })?,
+            };
+            Some((reference, id.clone()))
         }
+        _ => None,
+    };
+    let recipe = fs::read(input.join("recipe/Dockerfile"))?;
+    let bases = catalog::lease_bases(&String::from_utf8_lossy(&recipe), bound, cancel)?;
+    catalog::directory(&input.join("bases"))?;
+    let mut base_budget = InputBudget::new(LOCAL_BASE_BYTES);
+    let mut layouts = BTreeMap::new();
+    for (index, (id, layout, _)) in bases.images.iter().enumerate() {
+        let directory = format!("bases/{index}");
+        let target = input.join(&directory);
+        catalog::directory(&target)?;
+        copy_tree(layout, &target, cancel, &mut base_budget)?;
+        layouts.insert(id, format!("/input/{directory}"));
     }
-    if let Some(image) = selected_base {
-        let reference = match agent_base {
-            Some(reference) => reference.clone(),
-            None => format!(
-                "localhost/pinfold/profile-{}",
-                image.labels[clean::PROFILE_LABEL]
-            ),
-        };
-        contexts.insert(
-            reference.clone(),
-            Base {
-                reference,
-                digest: image.id.clone(),
-                directory: String::new(),
-            },
-        );
-    }
-    let contexts: Vec<_> = contexts.into_values().collect();
     write_job(
         &input,
         &Job {
             phase: Phase::Build,
             cache: request.cache,
             build_args: &request.build_args,
-            labels: &BTreeMap::new(),
-            bases: contexts.clone(),
+            labels: &request.labels,
+            bases: bases
+                .names
+                .into_iter()
+                .map(|(reference, digest)| Base {
+                    reference,
+                    directory: layouts[&digest].clone(),
+                    digest,
+                })
+                .collect(),
         },
         &mut budget,
     )?;
-    source_policy(
-        &input,
-        "docker-image://localhost/pinfold/*",
-        &BTreeMap::new(),
-        &mut budget,
-    )?;
+    // A local image the host did not supply is refused, never pulled.
+    source_policy(&input, "docker-image://localhost/pinfold/*", &mut budget)?;
     check_cancel(cancel)?;
     Ok(Prepared {
         boot,
         cache_disk,
         input,
         dirty,
-        cache: request.cache,
-        input_bytes: context_bytes,
-        inputs: Arc::new(Mutex::new(Inputs {
-            build_args: request.build_args.clone(),
-            contexts,
-            metadata: bases,
-            ..Inputs::default()
-        })),
+        _leases: bases.images,
     })
-}
-
-fn select_bases(
-    inputs: &mut Inputs,
-    input: &Path,
-    input_bytes: u64,
-    mut resolutions: Vec<catalog::Resolution>,
-    labels: &BTreeMap<String, String>,
-    cache: bool,
-    cancel: &AtomicBool,
-) -> io::Result<()> {
-    if resolutions.iter().any(|resolution| {
-        resolution.store.is_some() || resolution.requested.starts_with("oci-layout://")
-    }) {
-        return Err(io::Error::other(
-            "image-output: guest selected local metadata",
-        ));
-    }
-    resolutions.extend(inputs.local_resolutions());
-    catalog::discovery(&serde_json::to_vec(
-        &serde_json::json!({"resolutions": resolutions}),
-    )?)?;
-    let selected: BTreeMap<_, _> = inputs
-        .served
-        .iter()
-        .map(|index| {
-            let base = &inputs.contexts[*index];
-            (base.reference.clone(), base.clone())
-        })
-        .collect();
-    let mut remote = BTreeMap::new();
-    let mut resolved = BTreeMap::new();
-    for resolution in resolutions {
-        check_cancel(cancel)?;
-        if resolution.store.is_some() {
-            resolved.insert(resolution.requested, resolution.digest);
-        } else {
-            let pinned = |identifier: &str| -> io::Result<String> {
-                let image = identifier
-                    .strip_prefix("docker-image://")
-                    .ok_or_else(|| io::Error::other("image-output: unknown discovery source"))?;
-                let reference = if let Some((reference, digest)) = image.split_once('@') {
-                    if digest != resolution.digest {
-                        return Err(io::Error::other("image-output: resolution digest mismatch"));
-                    }
-                    reference
-                } else {
-                    image
-                };
-                if reference.is_empty() || reference.starts_with("localhost/pinfold/") {
-                    return Err(io::Error::other(
-                        "image-output: invalid or registry-resolved managed base",
-                    ));
-                }
-                Ok(format!("docker-image://{reference}@{}", resolution.digest))
-            };
-            pinned(&resolution.requested)?;
-            let target = pinned(&resolution.effective)?;
-            if remote
-                .insert(resolution.requested, target.clone())
-                .is_some_and(|previous| previous != target)
-            {
-                return Err(io::Error::other(
-                    "image-base-changed: remote source changed during discovery",
-                ));
-            }
-            resolved.insert(target, resolution.digest);
-        }
-    }
-    let ids: BTreeSet<_> = selected.values().map(|base| base.digest.clone()).collect();
-    let bases = catalog::lease_bases(&ids, cancel)?;
-    catalog::directory(&input.join("bases"))?;
-    let mut base_budget = InputBudget::new(LOCAL_BASE_BYTES);
-    let mut layouts = BTreeMap::new();
-    for (index, (id, path, _lease)) in bases.iter().enumerate() {
-        check_cancel(cancel)?;
-        let relative = format!("bases/{index}");
-        let target = input.join(&relative);
-        catalog::directory(&target)?;
-        copy_tree(path, &target, cancel, &mut base_budget)?;
-        layouts.insert(id.clone(), format!("/selected/{relative}"));
-    }
-    let mut contexts = Vec::new();
-    for mut base in selected.into_values() {
-        base.directory = layouts[&base.digest].clone();
-        contexts.push(base);
-    }
-    let mut budget = InputBudget {
-        bytes: input_bytes,
-        ..InputBudget::new(INPUT_BYTES)
-    };
-    write_job(
-        input,
-        &Job {
-            phase: Phase::Build,
-            cache,
-            build_args: &inputs.build_args,
-            labels,
-            bases: contexts,
-        },
-        &mut budget,
-    )?;
-    source_policy(input, "docker-image://*", &remote, &mut budget)?;
-    inputs.leases = bases;
-    inputs.sources = resolved
-        .into_iter()
-        .map(|(uri, digest)| catalog::Source { uri, digest })
-        .collect();
-    Ok(())
 }
 
 fn prepare_conversion(
@@ -690,7 +469,7 @@ fn prepare_conversion(
         },
         &mut budget,
     )?;
-    source_policy(&input, "docker-image://*", &BTreeMap::new(), &mut budget)?;
+    source_policy(&input, "docker-image://*", &mut budget)?;
     boot.empty_disk(&state.join(CONVERTER_DISK), WORK_BYTES, cancel)
 }
 
@@ -769,30 +548,16 @@ async fn run_job(
     check_cancel(cancel)?;
     catalog::directory(state)?;
     let disk = state.join(INPUT_DISK);
-    let selected_disk = state.join("selected.ext4");
     let formatting = {
         let input = input.to_path_buf();
         let disk = disk.clone();
-        let selected_disk = selected_disk.clone();
         let cancel = cancel.clone();
         let boot = prepared.boot.clone();
-        tokio::task::spawn_blocking(move || {
-            boot.input_disk(&input, &disk, &cancel)?;
-            if phase.egress() {
-                let file = catalog::new_file(&selected_disk)?;
-                file.set_len(SELECTED_BYTES)?;
-                Ok::<_, io::Error>(Some(file))
-            } else {
-                Ok(None)
-            }
-        })
+        tokio::task::spawn_blocking(move || boot.input_disk(&input, &disk, &cancel))
     };
-    let handoff = formatting.await.map_err(io::Error::other)??;
+    formatting.await.map_err(io::Error::other)??;
     check_cancel(cancel)?;
-    let mut drives = vec![(work.to_path_buf(), true), (disk, false)];
-    if handoff.is_some() {
-        drives.push((selected_disk.clone(), false));
-    }
+    let drives = [(work.to_path_buf(), true), (disk, false)];
     if phase.egress() {
         mark_dirty(&prepared.dirty)?;
     }
@@ -816,12 +581,6 @@ async fn run_job(
         let cancellation = cancel.clone();
         let expected = expected.clone();
         let destination = output_path.to_path_buf();
-        let selected = state.join("selected");
-        let staging = state.join(STAGING_DISK);
-        let inputs = prepared.inputs.clone();
-        let input_bytes = prepared.input_bytes;
-        let cache = prepared.cache;
-        let boot = prepared.boot.clone();
         let reader = tokio::task::spawn_blocking(move || {
             let mut reader = pipe::Bounded {
                 stream,
@@ -829,19 +588,14 @@ async fn run_job(
                 cancel: Some(&cancellation),
                 operation: "image-job",
             };
-            // The phase with egress also reads the selected bases.
-            let guests = &["/work", "/input", "/selected"][..2 + usize::from(phase.egress())];
-            let attachments: Vec<_> = guests
-                .iter()
-                .zip(["vdb", "vdc", "vdd"])
-                .map(|(&guest, device)| boot::Attachment {
+            let attachments = [("/work", "vdb"), ("/input", "vdc")]
+                .map(|(guest, device)| boot::Attachment {
                     device: device.into(),
                     kind: boot::AttachmentKind::Ext4,
                     guest: guest.into(),
                     writable: guest == "/work",
                     deferred: false,
-                })
-                .collect();
+                });
             let request = boot::BootFrame {
                 relay: phase.egress(),
                 root: "vda",
@@ -849,37 +603,13 @@ async fn run_job(
                 ..Default::default()
             };
             write_frame(&mut reader, BOOT, &request.encode())?;
-            let mut handoff = handoff;
-            let mut lookup_open = phase.egress();
-            loop {
-                let (kind, payload) = catalog::frame_header_with(
-                    &mut reader,
-                    |kind| {
-                        if matches!(kind, b'Q' | b'L') {
-                            JSON_BYTES
-                        } else {
-                            LOG_BYTES
-                        }
-                    },
-                    "image-output: job reply limit",
-                )?;
-                match kind {
-                b'Q' if lookup_open => {
-                    let mut inputs = inputs.lock().map_err(|_| io::Error::other("builder inputs poisoned"))?;
-                    let config = inputs.config(&payload)?;
-                    write_frame(&mut reader, b'R', config)?;
-                },
-                b'L' if lookup_open => {
-                    lookup_open = false;
-                    let resolutions = catalog::discovery(&payload)?;
-                    let mut inputs = inputs.lock().map_err(|_| io::Error::other("builder inputs poisoned"))?;
-                    select_bases(&mut inputs, &selected, input_bytes, resolutions, &expected, cache, &cancellation)?;
-                    boot.input_disk(&selected, &staging, &cancellation)?;
-                    populate(handoff.take().ok_or_else(|| io::Error::other("image-output: missing input slot"))?,
-                        &staging, &selected_disk, deadline, &cancellation)?;
-                    write_frame(&mut reader, b'G', &[])?;
-                },
-                READY if payload.is_empty() && !lookup_open => break,
+            let (kind, payload) = catalog::frame_header_with(
+                &mut reader,
+                LOG_BYTES,
+                "image-output: job reply limit",
+            )?;
+            match kind {
+                READY if payload.is_empty() => {}
                 FAILED => {
                     let detail = String::from_utf8(payload)
                         .map_err(|_| io::Error::other("image-output: invalid failure diagnostic"))?;
@@ -889,9 +619,8 @@ async fn run_job(
                     catalog::receive_failure_end(&mut reader, &end)
                         .map_err(|_| io::Error::other(detail.clone()))?;
                     return Ok(Received::Failed(detail));
-                },
-                _ => return Err(io::Error::other("image-output: missing successful job handshake")),
                 }
+                _ => return Err(io::Error::other("image-output: missing successful job handshake")),
             }
             match phase {
                 Phase::Build => catalog::receive(&mut reader, &destination, &expected, &end).map(Received::Oci),
@@ -958,70 +687,6 @@ async fn cancelled(cancel: &AtomicBool) {
     while !cancel.load(Ordering::Acquire) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-}
-
-fn populate(
-    mut destination: File,
-    staging: &Path,
-    backing: &Path,
-    deadline: Instant,
-    cancel: &AtomicBool,
-) -> io::Result<()> {
-    let capacity = SELECTED_BYTES;
-    let original = destination.metadata()?;
-    let same_backing = || -> io::Result<()> {
-        let named = fs::symlink_metadata(backing)?;
-        if !named.is_file()
-            || named.dev() != original.dev()
-            || named.ino() != original.ino()
-            || named.len() != capacity
-        {
-            return Err(io::Error::other("image-input: handoff backing changed"));
-        }
-        Ok(())
-    };
-    if !original.is_file() || original.len() != capacity {
-        return Err(io::Error::other("image-input: invalid handoff backing"));
-    }
-    same_backing()?;
-    let mut source = File::options()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-        .open(staging)?;
-    let metadata = source.metadata()?;
-    if !metadata.is_file()
-        || metadata.len() == 0
-        || metadata.len() > capacity
-        || !metadata.len().is_multiple_of(512)
-    {
-        return Err(io::Error::other("resource: handoff staging size"));
-    }
-    // The formatter has exited and was reaped. Only this retained FD ever
-    // writes the live backing inode; its fresh zero tail is left untouched.
-    destination.seek(SeekFrom::Start(0))?;
-    let mut remaining = metadata.len();
-    let mut buffer = [0; 64 << 10];
-    while remaining != 0 {
-        check_cancel(cancel)?;
-        if Instant::now() >= deadline {
-            return Err(io::Error::other("resource: builder job deadline"));
-        }
-        let size = remaining.min(buffer.len() as u64) as usize;
-        source.read_exact(&mut buffer[..size])?;
-        destination.write_all(&buffer[..size])?;
-        remaining -= size as u64;
-    }
-    if source.read(&mut [0])? != 0 || source.metadata()?.len() != metadata.len() {
-        return Err(io::Error::other("image-input: handoff staging changed"));
-    }
-    same_backing()?;
-    destination.sync_all()?;
-    drop(destination);
-    check_cancel(cancel)?;
-    if Instant::now() >= deadline {
-        return Err(io::Error::other("resource: builder job deadline"));
-    }
-    Ok(())
 }
 
 pub(super) fn copy_file(
@@ -1192,28 +857,11 @@ pub(super) fn writable_snapshot(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn source_policy(
-    input: &Path,
-    identifier: &str,
-    converts: &BTreeMap<String, String>,
-    budget: &mut InputBudget,
-) -> io::Result<()> {
-    // Conversion restarts policy evaluation. Deny first, then exact pinned
-    // ALLOW rules override it after a floating reference has been converted.
-    let mut rules = vec![
+/// Refuse every source matching `identifier`.
+fn source_policy(input: &Path, identifier: &str, budget: &mut InputBudget) -> io::Result<()> {
+    let rules = [
         serde_json::json!({"action":"DENY","selector":{"identifier":identifier,"match_type":"WILDCARD"}}),
     ];
-    for (source, target) in converts {
-        rules.push(serde_json::json!({
-            "action":"CONVERT", "selector":{"identifier":source,"match_type":"EXACT"},
-            "updates":{"identifier":target}
-        }));
-    }
-    for target in converts.values().collect::<BTreeSet<_>>() {
-        rules.push(serde_json::json!({
-            "action":"ALLOW", "selector":{"identifier":target,"match_type":"EXACT"}
-        }));
-    }
     let bytes = serde_json::to_vec(&serde_json::json!({"version":1,"rules":rules}))?;
     if bytes.len() > JSON_BYTES {
         return Err(io::Error::other("resource: builder source policy"));

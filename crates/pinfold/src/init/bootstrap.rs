@@ -81,10 +81,7 @@ fn leave_initramfs() -> io::Result<()> {
 /// Runs as root with every capability. Also returns a descriptor on each
 /// writable attachment's root for the trim at stop: PID 1 keeps no DAC
 /// override, so it could not open a root the box user makes private.
-pub(super) fn prepare(
-    host: &mut UnixStream,
-    builder: bool,
-) -> io::Result<(BootRequest, OwnedFd, Vec<OwnedFd>)> {
+pub(super) fn prepare(host: &mut UnixStream) -> io::Result<(BootRequest, OwnedFd, Vec<OwnedFd>)> {
     let (kind, payload) = read_frame(host)?;
     if kind != BOOT {
         return Err(io::Error::other(format!("expected BOOT, got frame {kind}")));
@@ -202,12 +199,6 @@ pub(super) fn prepare(
             .iter()
             .filter(|attachment| attachment.deferred == deferred)
         {
-            if builder && attachment.guest == Path::new("/selected") {
-                // The host populates this fixed read-only device after discovery.
-                // Do not probe it before that host-authorized transition.
-                fs::create_dir(root.join("selected"))?;
-                continue;
-            }
             let flags = if attachment.writable {
                 nodev
             } else {

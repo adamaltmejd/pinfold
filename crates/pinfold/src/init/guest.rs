@@ -83,7 +83,7 @@ pub fn boot() -> ! {
     if let Err(error) = nix::sys::prctl::set_no_new_privs() {
         fail(&mut host, &io::Error::from(error))
     }
-    let (request, control, trims) = match prepare(&mut host, false) {
+    let (request, control, trims) = match prepare(&mut host) {
         Ok(prepared) => prepared,
         Err(error) => fail(&mut host, &error),
     };
