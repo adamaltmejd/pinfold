@@ -35,7 +35,7 @@ An audit adds what it rejects and deletes a line once the code it names is gone.
 
 ## Costs more than it saves
 
-- Edit a source that `core/image/preparation/job.rs` hashes, or a bundled profile recipe, only to tidy it: a functional change to that file; each edit rebuilds or reconverts images.
+- Edit a bundled profile recipe only to tidy it: a functional change to that file; each edit rebuilds images.
 - `nix::fcntl::Flock` to `File::lock`: a rework of ownership; it spans many modules.
 - One receive path for `core/cp.rs` and `core/disk_export.rs`: both use one runtime model.
 - One `block_on` helper for the current-thread runtimes: their drop timing becomes the same.

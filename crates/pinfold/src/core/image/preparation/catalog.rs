@@ -919,7 +919,7 @@ fn verify_layout(
 /// Install immutable verified OCI bytes and a completed conversion before
 /// publishing every build ref in one atomic catalog generation.
 ///
-/// The heavy copy and hashing run outside the exclusive catalog lock while a
+/// The heavy hashing runs outside the exclusive catalog lock while a
 /// per-image shared lease blocks `remove` and `collect_unreferenced` for this
 /// id. No caller ever blocks on an exclusive image lease (`leased` is
 /// non-blocking), so acquiring the exclusive catalog lock while holding the
@@ -979,89 +979,58 @@ pub fn publish(
         verify_existing(&verified.id, &image)?;
         layout_verified = true;
     }
-    let (root_dest, staged_root) = match root {
-        Some((root_source, root_sha, root_bytes, recipe)) => {
+    // A fresh root is the host's own hashed and synced file, in this cache;
+    // a reused one is already in place.
+    let fresh_root = match root {
+        Some((source, root_sha, _, recipe)) => {
             let dest = root_path(&verified.id, recipe, root_sha)?;
-            let staged = match verify_root(&verified.id, &image, Some(cancel)) {
+            match verify_root(&verified.id, &image, Some(cancel)) {
                 Ok(_) => None,
                 Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-                    ) =>
+                    if source != dest
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::InvalidData
+                        ) =>
                 {
-                    let staging = target.join(format!(
-                        ".root-{}-{}",
-                        std::process::id(),
-                        &crate::core::random_hex()?[..16]
-                    ));
-                    let result = (|| {
-                        let mut source = File::open(root_source)?;
-                        if source.metadata()?.len() != root_bytes {
-                            return Err(invalid("image-output: root size mismatch"));
-                        }
-                        let mut destination = new_file(&staging)?;
-                        copy_checked(
-                            &mut source,
-                            &mut destination,
-                            root_bytes,
-                            root_sha,
-                            Some(cancel),
-                        )?;
-                        destination.sync_all()?;
-                        Ok(())
-                    })();
-                    if result.is_err() {
-                        let _ = fs::remove_file(&staging);
-                    }
-                    result?;
-                    Some(staging)
+                    Some((source, dest))
                 }
                 Err(error) => return Err(error),
-            };
-            (Some(dest), staged)
-        }
-        None => (None, None),
-    };
-    let committed = (|| {
-        check_cancel(cancel)?;
-        let _lock = lock("catalog", FlockArg::LockExclusive)?;
-        check_cancel(cancel)?;
-        let mut catalog = read_catalog()?;
-        if !layout.exists() {
-            // The receipt's layout contains only host-created fixed names.
-            fs::rename(&verified.directory, &layout)?;
-            File::open(&target)?.sync_all()?;
-        } else {
-            if !layout_verified {
-                verify_existing(&verified.id, &image)?;
             }
-            fs::remove_dir_all(&verified.directory)?;
         }
-        if let (Some(staging), Some(root_dest)) = (&staged_root, &root_dest) {
-            check_cancel(cancel)?;
-            fs::rename(staging, root_dest)?;
-            File::open(&target)?.sync_all()?;
-        } else if root.is_none()
-            && let Some(existing) = catalog.images.get(&verified.id)
-        {
-            image.recipe = existing.recipe.clone();
-            image.root_sha = existing.root_sha.clone();
-            image.root_bytes = existing.root_bytes;
+        None => None,
+    };
+    check_cancel(cancel)?;
+    let _lock = lock("catalog", FlockArg::LockExclusive)?;
+    check_cancel(cancel)?;
+    let mut catalog = read_catalog()?;
+    if !layout.exists() {
+        // The receipt's layout contains only host-created fixed names.
+        fs::rename(&verified.directory, &layout)?;
+        File::open(&target)?.sync_all()?;
+    } else {
+        if !layout_verified {
+            verify_existing(&verified.id, &image)?;
         }
-        for tag in tags {
-            catalog.references.insert(tag.clone(), verified.id.clone());
-        }
-        let id = verified.id.clone();
-        catalog.images.insert(verified.id, image);
-        commit(&catalog, Some(cancel)).map(|durability| (id, durability))
-    })();
-    if committed.is_err()
-        && let Some(staging) = &staged_root
-    {
-        let _ = fs::remove_file(staging);
+        fs::remove_dir_all(&verified.directory)?;
     }
-    committed
+    if let Some((source, dest)) = fresh_root {
+        check_cancel(cancel)?;
+        fs::rename(source, dest)?;
+        File::open(&target)?.sync_all()?;
+    } else if root.is_none()
+        && let Some(existing) = catalog.images.get(&verified.id)
+    {
+        image.recipe = existing.recipe.clone();
+        image.root_sha = existing.root_sha.clone();
+        image.root_bytes = existing.root_bytes;
+    }
+    for tag in tags {
+        catalog.references.insert(tag.clone(), verified.id.clone());
+    }
+    let id = verified.id.clone();
+    catalog.images.insert(verified.id, image);
+    commit(&catalog, Some(cancel)).map(|durability| (id, durability))
 }
 
 /// The local images one build may read.

@@ -483,6 +483,8 @@ fn frontend_command(job: &Job) -> io::Result<Command> {
     Ok(build)
 }
 
+/// A change to the root this makes needs a `CONVERTER` bump
+/// (core/image/preparation/job.rs).
 fn convert(log: Arc<Mutex<Tail>>) -> io::Result<()> {
     fs::create_dir("/work/tree")?;
     let mut tar = command("tar", false);

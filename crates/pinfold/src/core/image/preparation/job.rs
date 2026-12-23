@@ -24,7 +24,7 @@ use crate::core::image::BuildRequest;
 use crate::core::ownership::{self, Claim};
 use crate::core::pipe::check_cancel;
 use crate::core::runtime::boot;
-use crate::core::{clean, pipe, proxy, sha256_hex};
+use crate::core::{artifacts, clean, pipe, proxy, sha256_hex};
 use crate::formatting::terminal_text;
 use crate::init::OCI_BYTES;
 use crate::init::exec_wire::{FAILED, write_frame};
@@ -201,23 +201,25 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<String, String>
     }
 }
 
+/// The version of the conversion: what [`prepare_conversion`] and
+/// `Phase::Convert` here and in init/builder.rs, `convert()` included, make
+/// of an image. Bump it when the same image should now convert to a
+/// different root (its files, their metadata, or the filesystem's options or
+/// size), or when a fixed bug may have damaged roots already published, one
+/// in the disks or streams they passed through included. Nothing else checks
+/// this: without a bump, stored roots stay in use as they are. A bump
+/// converts every image again. No other edit needs one.
+const CONVERTER: u32 = 1;
+
+/// What a stored root was converted with. The pins count by themselves: the
+/// builder root's BuildKit, `tar` and `mkfs.ext4` write the root, from a tree
+/// whose ACLs, xattrs and block counts, which size it, are the guest
+/// kernel's.
 pub(super) fn converter_recipe() -> String {
-    sha256_hex(
-        [
-            include_bytes!("../../../../builder.toml").as_slice(),
-            include_bytes!("../../../../vmm.toml").as_slice(),
-            include_bytes!("job.rs").as_slice(),
-            include_bytes!("vz.rs").as_slice(),
-            include_bytes!("../../runtime/vz/formatter.rs").as_slice(),
-            include_bytes!("../../disk.rs").as_slice(),
-            include_bytes!("../../../../src/init/builder.rs").as_slice(),
-            include_bytes!("../../../../src/init/bootstrap.rs").as_slice(),
-            include_bytes!("../../../../src/init/formatter.rs").as_slice(),
-            include_bytes!("../../../../src/init/pid1.rs").as_slice(),
-            include_bytes!("../../../../src/init/sys.rs").as_slice(),
-            include_bytes!("../../../../src/init/wire.rs").as_slice(),
-        ]
-        .concat(),
+    format!(
+        "{CONVERTER}-{}-{}",
+        artifacts::builder_identity(),
+        artifacts::kernel_identity()
     )
 }
 
