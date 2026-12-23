@@ -3,13 +3,15 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufReader, Read};
+use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 use nix::mount::MsFlags;
 
-use super::bootstrap::{accept_host, image_job_capabilities, mount, prepare, start};
+use super::bootstrap::{accept_host, image_job_capabilities, mount, prepare, start, sync};
 use super::exec_wire::{FAILED, read_frame, write_frame};
+use super::pid1::open_directory;
 use super::wire::{Filesystem, FormatRequest, decode_resize};
 use super::{CLEAN, FORMAT, READY, RESIZE};
 
@@ -50,6 +52,7 @@ pub(super) fn format() -> ! {
                     MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
                     None,
                 )?;
+                let held = [open_directory(target)?];
                 match request.filesystem {
                     Filesystem::Ext4 => fs::remove_dir(target.join("lost+found"))?,
                     // mkfs.xfs has no root owner option.
@@ -67,10 +70,7 @@ pub(super) fn format() -> ! {
                     super::pid1::receive_into(target, &mut BufReader::new(&mut input), false)
                         .map_err(|error| io::Error::other(format!("copy in the input: {error}")))?;
                 }
-                nix::unistd::sync();
-                nix::mount::umount(target)?;
-                nix::unistd::sync();
-                Ok(())
+                finish(target, held)
             }
             RESIZE => {
                 let device = decode_resize(&payload)?;
@@ -84,11 +84,8 @@ pub(super) fn format() -> ! {
                     MsFlags::MS_NOSUID | MsFlags::MS_NODEV,
                     None,
                 )?;
-                let grown = run_tool("/usr/sbin/xfs_growfs", ["-d", "/mnt"]);
-                nix::unistd::sync();
-                let unmounted = nix::mount::umount(target).map_err(io::Error::from);
-                nix::unistd::sync();
-                grown.and(unmounted)
+                let held = [open_directory(target)?];
+                run_tool("/usr/sbin/xfs_growfs", ["-d", "/mnt"]).and(finish(target, held))
             }
             _ => Err(io::Error::other(format!(
                 "expected FORMAT or RESIZE, got frame {kind}"
@@ -102,6 +99,19 @@ pub(super) fn format() -> ! {
     loop {
         nix::unistd::pause();
     }
+}
+
+/// Unmount `target` after a checked sync through `held`, open since the
+/// mount. The only other sync of it, at the end of `receive_into`, is
+/// checked too, so no failed metadata write goes unreported before the
+/// unmount. That matters for a `/tmp` image: it has no journal. A write that
+/// fails in the unmount itself leaves an ext4 or XFS journal for the next
+/// writable mount to replay.
+fn finish(target: &Path, held: [OwnedFd; 1]) -> io::Result<()> {
+    let synced = sync(&held);
+    // An open descriptor would make the unmount EBUSY.
+    drop(held);
+    synced.and(nix::mount::umount(target).map_err(io::Error::from))
 }
 
 fn run_tool(program: &str, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> io::Result<()> {

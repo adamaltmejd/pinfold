@@ -486,6 +486,16 @@ pub(super) fn stop_work(deadline: Option<Instant>) -> io::Result<()> {
     }
 }
 
+/// Write back the filesystem of each of `disks`, or fail: neither `sync` nor
+/// `umount` reports a write the host could not store.
+pub(super) fn sync(disks: &[OwnedFd]) -> io::Result<()> {
+    for disk in disks {
+        nix::unistd::syncfs(disk)
+            .map_err(|error| io::Error::other(format!("write back the disk: {error}")))?;
+    }
+    Ok(())
+}
+
 fn vsock_socket() -> io::Result<OwnedFd> {
     Ok(nix::sys::socket::socket(
         AddressFamily::Vsock,

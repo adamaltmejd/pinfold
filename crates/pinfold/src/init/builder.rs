@@ -76,7 +76,9 @@ pub(super) fn boot() -> ! {
 
 fn run(host: &mut UnixStream) -> io::Result<()> {
     // `/work`, open since before its first write, so a sync of it reports
-    // every write back that failed, whoever synced before.
+    // every failed write back of file data, whoever synced before. Another
+    // sync can take the report of a metadata write; ext4 then aborts its
+    // journal and leaves it for the next mount to replay.
     let (request, control, work) = bootstrap::prepare(host)?;
     drop(control);
     bootstrap::mount(
@@ -150,7 +152,7 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
     };
     // No RUN descendant may keep changing an output after its daemon exited.
     bootstrap::stop_work(None)?;
-    sync(&work)?;
+    bootstrap::sync(&work)?;
     let (files, limit) = match job.phase {
         Phase::Convert => (vec![(b'D', output.to_path_buf())], ROOT_BYTES),
         Phase::Build => {
@@ -195,20 +197,10 @@ fn read_bounded(path: &str, what: &str) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Write `disks` back, or fail: unlike this, neither `sync` nor `umount`
-/// reports a write the host could not store.
-fn sync(disks: &[OwnedFd]) -> io::Result<()> {
-    for disk in disks {
-        nix::unistd::syncfs(disk)
-            .map_err(|error| io::Error::other(format!("write back the work disk: {error}")))?;
-    }
-    Ok(())
-}
-
 /// Its end frame lets the host keep the disk, so it follows a checked sync.
 fn finish(host: &mut UnixStream, work: Vec<OwnedFd>, failure: Option<&str>) -> io::Result<()> {
     bootstrap::stop_work(None)?;
-    sync(&work)?;
+    bootstrap::sync(&work)?;
     // A held descriptor would make the unmount EBUSY.
     drop(work);
     nix::mount::umount("/input")?;

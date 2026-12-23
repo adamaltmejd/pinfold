@@ -153,21 +153,23 @@ each test's sabotage lives in its comment. See
 - **Scenario:**
   - Setup: a kept project with a live box and no clients (its image a retired
     profile's), beside an idle project with a project image and its agent image,
-    a second retired profile's image, and an artifact version no pin names.
+    a second retired profile's image, an artifact version no pin names, and
+    another builder root's build cache beside a directory pinfold did not make.
   - `clean --dry-run` from a state root whose daily pass is due keeps that
     unpinned version.
   - `rm --yes` with only `PINFOLD_PROJECT` set, and `rm` of the idle project
     with neither a terminal nor `--yes`, are refused (`project-required`,
     `confirmation-required`) and keep its state and disks.
   - `clean` keeps both projects' state and disks, the idle project's runnable
-    agent image, and the live box's image; `box up` finds both images.
+    agent image, the live box's image, and the directory pinfold did not make;
+    `box up` finds both images.
   - `rm --yes` of the live project is refused `project-in-use`. After `rm --yes`
     of the idle one, the live project's state and disks stay, and a write still
     reads back through its box. The idle project's configuration file is
     unchanged.
 - **Positive control:**
   - `clean` removes the second retired profile's image (`box up` refuses
-    `image-missing`) and the unpinned version.
+    `image-missing`), the unpinned version, and the other builder root's cache.
   - `rm --yes` of the idle project removes its state, disks, and images.
 
 <a id="g26"></a>
