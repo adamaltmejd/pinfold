@@ -28,7 +28,7 @@ pub fn rm(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     };
     let in_use = |what: &str| {
         io::Error::other(format!(
-            "project-in-use: {what}; nothing removed. `pinfold stop {project}` stops the project"
+            "project-in-use: {what}; nothing removed. Run `pinfold stop {project}`, or wait for a running `disk export`"
         ))
     };
     // Held to the end: a box, a start and the home step each hold it shared,
