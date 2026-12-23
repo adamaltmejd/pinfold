@@ -209,7 +209,7 @@ impl Box {
     }
 
     /// `values` are the ones the project client read and sent. `control`
-    /// receives the project's generation and prebound `c.sock` listener as
+    /// receives the project's generation and prebound control listener as
     /// soon as the ownership claim is published.
     pub(crate) async fn up_project(
         plan: &Plan,
