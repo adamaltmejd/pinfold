@@ -208,9 +208,8 @@ pinfold disk rm pin-myproj-project
 
 ## Advanced
 
-- **Build from source:** Requires `zig` and `cargo install cargo-zigbuild`.
+- **Build from source:** Requires `rustup`.
   ```sh
-  rustup target add aarch64-unknown-linux-musl
   cargo build --release
   scripts/sign.sh target/release/pinfold
   install -m 0755 target/release/pinfold ~/.local/bin/pinfold

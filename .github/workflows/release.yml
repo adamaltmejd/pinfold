@@ -40,15 +40,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
-      # build.rs cross-builds the embedded Linux init with cargo zigbuild,
-      # so the macOS build needs zig, cargo-zigbuild and the musl target.
-      # Homebrew's zig is unpinned; if cargo-zigbuild stops accepting it,
-      # pin both here.
-      - name: Zig and the init target
-        run: |
-          brew install zig cargo-zigbuild
-          rustup target add aarch64-unknown-linux-musl
-
       - name: Build
         run: cargo build -p pinfold --release --locked --target aarch64-apple-darwin
 
