@@ -12,7 +12,7 @@ const MARGIN: u64 = 512;
 const NORMAL_HOLD: Duration = Duration::from_secs(30);
 /// How long freed memory stays idle before it is ballooned. VZ releases
 /// only ballooned pages the host has already compressed, which takes a
-/// few seconds (2026-11-27-runtime-vz-gap-and-formatter.md).
+/// few seconds.
 const IDLE: Duration = Duration::from_secs(5);
 /// Memory PSI `some avg10`, in hundredths of a percent, above which the
 /// guest is under its own pressure.

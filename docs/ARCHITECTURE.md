@@ -6,7 +6,7 @@ mounts (shares are writable, Git metadata included; other host mounts are
 read-only), sends egress through its allowlisting proxy, and returns freed
 memory to the host ([spec/runtime.md#memory](spec/runtime.md#memory)). The
 binding specification spans this file, [guarantees.md](guarantees.md), and
-`docs/spec/*.md`. Files in `docs/archive/` are dated, non-binding history.
+`docs/spec/*.md`.
 
 ## Trust boundary
 

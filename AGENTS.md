@@ -2,9 +2,10 @@
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/guarantees.md](docs/guarantees.md), and `docs/spec/*.md` are the spec, and
-they are binding. `docs/archive/` and `docs/investigations/` are dated history
-and evidence, not a spec. This file holds the working rules for changing the
-repository.
+they are binding. This file holds the working rules for changing the
+repository. Reports and evidence up to 2026-12-23 are in the tag
+`docs-archive-2026-12-23` (`git show docs-archive-2026-12-23:docs/archive/`);
+they are not a spec.
 
 ## Rules
 
@@ -12,9 +13,7 @@ repository.
   same commit. Follow-up work is a written ticket, not a TODO in code.
 - Living docs (README.md, the spec files, this file) state the current
   contract tersely, along with brief motivation for design decisions and
-  controls. Evidence, measurements, and dated history go to a new dated file,
-  `docs/archive/YYYY-MM-DD-topic.md`. Archive files are never updated to track
-  the present.
+  controls. New measurements and evidence go in the PR body, not in a file.
 - Build the smallest thing that meets the spec. No speculative abstractions,
   compatibility paths, or speedups that haven't been measured to matter.
   Delete rather than keep.
@@ -30,7 +29,7 @@ repository.
   non-obvious intent, footguns, issue links and revisit triggers.
 - A ticket is admitted for: a new guarantee; a bug reproduced through
   the CLI; a speedup measured to matter (with before-and-after numbers
-  recorded in `docs/archive/`); an explicit product or UX feature
+  in the PR body); an explicit product or UX feature
   (requested by the operator or named by the spec); or a consolidation
   or structural split that changes no test assertion and names what it
   removes or decouples (a concept, path, special case, duplicate, or
@@ -45,7 +44,7 @@ repository.
   history, reconcile `docs/guarantees.md` with the tests). The pass
   reports the release's delete/add ratio, the largest source file,
   total spec line and byte counts, and how many findings became written
-  tickets, in a dated `docs/archive` file.
+  tickets, in the PR body.
   Patch releases inherit that audit from the latest minor or major release.
 - Every release, patches included, first runs `scripts/bump-pins.py` and
   `cargo update` and ships what they move; no scheduled job does.

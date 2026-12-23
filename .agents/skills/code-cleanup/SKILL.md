@@ -18,7 +18,7 @@ Take the numbers before anything moves, so the report can show what the
 pass changed. Repeat at the end.
 
 ```sh
-last=$(git describe --tags --abbrev=0)
+last=$(git describe --tags --match 'v[0-9]*' --abbrev=0)
 git log --oneline "$last"..HEAD | wc -l
 git diff --shortstat "$last"..HEAD
 git diff --shortstat "$last"..HEAD -- crates
@@ -70,7 +70,7 @@ the tier below that (in Claude, Sonnet), never the smallest. Modules:
 list into step 3.
 
 Each prompt carries: the module's file paths; an instruction to read
-`docs/ARCHITECTURE.md`, its relevant `docs/spec/*.md` file(s), and `AGENTS.md` first and the module's files whole; the
+`docs/ARCHITECTURE.md`, its relevant `docs/spec/*.md` file(s), `docs/rejected-cleanups.md` and `AGENTS.md` first and the module's files whole; the
 step 1 findings that touch it; and the rest of this section verbatim,
 from "The agent hunts" to the closing `Lean already.` The agent hunts
 what the spec does not ask for, what the platform already does, and what
@@ -107,8 +107,7 @@ Examples, invented to show the shape:
 
 A speedup is a finding only with a before-number. The numbers that exist:
 suite wall time per test file from the gate log, image build time, binary
-size (`docs/archive/2026-09-24-injecting-routes-binary-size.md`).
-Without one it is dropped, per AGENTS.md.
+size. Without one it is dropped, per AGENTS.md.
 
 Out of scope: correctness bugs (a bug goes through the CLI and gets its
 own ticket), test assertions, log and help wording (help is the
@@ -141,16 +140,17 @@ Then sort each into one of three piles.
 
 - **Land it.** One module, no test assertion changes, and it names what
   it removes (a concept, a path, a special case, or a duplicate), or a
-  one-module measured speedup with its numbers in `docs/archive/`. Group
-  by module.
+  one-module measured speedup with its numbers in the PR body. Group by
+  module.
 - **Adam's.** Every `spec:` finding, and anything an agent mistagged that
   touches a control, removes a feature, or deletes a guarantee row. These
   are spec changes. Put them in one list with the spec line each would
   change and the reason, and stop there until he answers. A yes lands as
   a spec file edit in the same commit as the deletion.
 - **Rejected.** Everything else, each with the condition that would re-admit
-  it. This list goes in the report; it is what stops the same finding
-  returning next pass.
+  it, one line each in `docs/rejected-cleanups.md`; that file is what stops
+  the same finding returning next pass. Delete its lines for code that is
+  gone.
 
 ## 4. Land
 
@@ -173,12 +173,11 @@ up.
 
 ## 5. Report, and at a release
 
-Repeat step 0. Write `docs/archive/YYYY-MM-DD-code-cleanup.md`: the numbers
-table with before and after columns, the possible net from step 2 beside
-the landed net, each commit or written ticket and what it removed, Adam's list
-with his answers, and the rejected list with its conditions.
+Repeat step 0. The PR body is the report: the numbers table with before and
+after columns, the possible net from step 2 beside the landed net, each commit
+or written ticket and what it removed, and Adam's list with his answers.
 
-Before a minor or major release, the same file then carries the spec pass
+Before a minor or major release, the same body then carries the spec pass
 from AGENTS.md. A patch release skips the cleanup and the spec pass,
 writes no report, and starts at the next step.
 

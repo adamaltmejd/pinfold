@@ -61,7 +61,5 @@ block and the helpers it orphans, one commit per test file. A kept block
 that fails on main is a product bug: reproduce it through the CLI and
 ticket it, never delete it.
 
-Before each push: the suite on the host. Report in the code-cleanup
-archive file when run inside that pass, otherwise in
-`docs/archive/YYYY-MM-DD-test-audit.md`: each disposition with its row,
-and test lines beside binary lines.
+Before each push: the suite on the host. Report in the PR body: each
+disposition with its row, and test lines beside binary lines.
