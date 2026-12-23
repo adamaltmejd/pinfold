@@ -147,11 +147,14 @@ pub(crate) fn bind(leaf: &str) -> io::Result<UnixListener> {
 }
 
 /// Connecting never blocks: macOS refuses at once when the backlog is full.
+/// A failed connect keeps its kind, by which callers retry.
 pub(crate) fn connect(leaf: &str) -> io::Result<UnixStream> {
     let host = host(false)?.ok_or_else(|| failure("missing host socket directory"))?;
     let _guard = fork_guard();
-    UnixStream::connect(host.join(leaf))
-        .map_err(|error| failure(format!("connect socket: {error}")))
+    UnixStream::connect(host.join(leaf)).map_err(|error| {
+        let detail = PathError(format!("connect socket: {error}"));
+        io::Error::new(error.kind(), detail)
+    })
 }
 
 /// Unlink a socket at `leaf`, under the same exclusion as [`bind`].

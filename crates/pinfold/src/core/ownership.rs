@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -580,14 +580,9 @@ pub(crate) fn request_stop(
         match connected {
             Ok(mut stream) => {
                 let exchange: io::Result<StopAnswer> = (|| {
+                    // A new socket's buffer takes the whole request at once.
+                    stream.write_all(observed.generation.as_bytes())?;
                     stream.set_nonblocking(true)?;
-                    crate::core::pipe::write_all(
-                        &mut stream,
-                        observed.generation.as_bytes(),
-                        deadline,
-                        None,
-                        "box teardown",
-                    )?;
                     match stop_reply(&mut stream, deadline)?.as_slice() {
                         b"done\n" => Ok(StopAnswer::Done),
                         b"unclean\n" => Ok(StopAnswer::Unclean),
@@ -617,14 +612,12 @@ pub(crate) fn request_stop(
                     }
                 }
             }
+            // A teardown removes the socket before the record, and accepts
+            // no request, so its backlog can fill.
             Err(error)
                 if matches!(
                     error.kind(),
-                    io::ErrorKind::NotFound
-                        | io::ErrorKind::ConnectionRefused
-                        | io::ErrorKind::WouldBlock
-                        | io::ErrorKind::Interrupted
-                        | io::ErrorKind::TimedOut
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
                 ) => {}
             Err(error) => return Err(error),
         }
