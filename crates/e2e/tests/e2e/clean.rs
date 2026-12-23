@@ -22,10 +22,9 @@ fn cleanup_removes_only_pinfolds_garbage() {
     // project's own. `rm` of the idle project is then refused for the live
     // one's disks.
     // The idle project's state and disks going is the positive control.
-    // Sabotage (run): in main.rs, drop the `clean` exemption
-    // from the automatic pass. A dry run from a state root whose daily
-    // pass is due then removes the unpinned artifact version; `clean`
-    // removing it is the control.
+    // Sabotage (not run): in cli/clean.rs, remove on `--dry-run` too. The dry
+    // run then removes the unpinned artifact version; `clean` removing it is
+    // the control.
     // Sabotage (not run): in cli/clean.rs, make `project_state_exists` return
     // false. `clean` then removes the idle project's image,
     // whose state is still there.
@@ -118,8 +117,7 @@ fn cleanup_removes_only_pinfolds_garbage() {
             assert!(path.exists(), "{} before clean", path.display());
         }
     }
-    // An artifact version no pin names, which automatic maintenance
-    // removes, and a state root whose daily pass is due.
+    // An artifact version no pin names.
     let unpinned = env.cache_home().join("pinfold/artifacts/e2e-unpinned/0");
     fs::create_dir_all(&unpinned).unwrap();
     fs::write(unpinned.join("file"), "unpinned\n").unwrap();
@@ -130,17 +128,10 @@ fn cleanup_removes_only_pinfolds_garbage() {
         fs::create_dir(dir).unwrap();
         fs::write(dir.join("cache.ext4"), "cache\n").unwrap();
     }
-    let fresh = env.root().join("fresh-state");
-    fs::create_dir(&fresh).unwrap();
 
     // Dead boxes are every root's to prune; hold them through `clean`.
     let hold = hold_maintenance();
-    let listed = run(
-        env.command()
-            .env("XDG_STATE_HOME", &fresh)
-            .args(["clean", "--dry-run"]),
-        COMMAND,
-    );
+    let listed = run(env.command().args(["clean", "--dry-run"]), COMMAND);
     assert_eq!(listed.code, 0, "{listed:?}");
     assert!(
         unpinned.exists(),

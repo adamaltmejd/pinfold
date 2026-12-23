@@ -11,7 +11,7 @@ pinfold removes only `dev.pinfold.*` images and boxes, and state under its own d
 Automatic passes never prompt:
 
 - **After a build:** Keep only the newest build per repository (profile, project, agent, or caller image name), ordered by tag. Remove older builds' tags; an image goes with its last tag, along with its dangling layers. An image a box still uses keeps its last tag and pins only itself; usage is read from every box claim, including dead owners'. A caller build created in the last hour stays so the ref named by its `built` line can still start; past the hour, the newest-build rule applies.
-- **Daily pass:** Runs at most once a day at the start of a working command. It prunes leftover sockets named by no claim, artifact `<name>/<version>` directories named by no pin (`init/` aside), builds older than each repository's newest (the after-build rule, applied even when no build follows), and inactive runs' records (below).
+- **Daily pass:** Runs at most once a day at the start of a working command. It prunes leftover sockets named by no claim, builds older than each repository's newest (the after-build rule, applied even when no build follows), and inactive runs' records (below).
   - **Skipped by:** `--version`, `--help`, `doctor`, `config`, `cp`, `events`, `list`, `stat`, `profile`, `profile list`, `box list`, `box down`, `box inspect`, `box stat`, `box cp`, `clean`, `rm`, `stop`, and the private owner entrypoint.
   - **`box up`:** Runs after admission, before startup preparation; an admission refusal runs no pass.
   - **Project commands:** Defer until their session lease has ended.
@@ -29,6 +29,7 @@ A run is inactive when its generation owns no lifetime lock. An inactive run's d
 `pinfold clean [--dry-run]` lists sizes, then removes:
 
 - Everything automatic, immediately, plus every dead owner's claim that no VM holds. The next build also retires a dead build's; `box down NAME` retires one box's.
+- Artifact `<name>/<version>` directories that this binary does not pin (`init/` aside). Another installed version may pin them, so the daily pass leaves them, and `clean` keeps them all while a box of its state root starts, a disk of it is resized, or a build of its cache root runs. A started VM needs none of them. A version whose artifact is gone installs it again on its next use.
 - The unused build cache, every builder root's (only exclusively claimed, idle, owned builder caches; the daily pass never removes one), and each image directory in pinfold's `images/` store not named by the catalog and held by no image lease.
 - Every tag of a profile, project, or agent image whose source is gone (an agent image's source is the image beneath it), honoring the in-use rule: a profile with no directory under the configuration root and no built-in of its name; a project with no directory under the state root's `projects/` (created by its first start or home step). Sources are judged under the invoking roots. A project's images go under exclusive ownership, with its state's absence rechecked. A project built but never run has no state, so its images go too. Never automatic.
 

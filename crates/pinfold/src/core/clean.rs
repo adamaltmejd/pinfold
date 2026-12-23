@@ -11,7 +11,7 @@ use nix::fcntl::Flock;
 
 use crate::core::image::{self, ImageInfo};
 use crate::core::runtime::{self, BoxInfo, sockets};
-use crate::core::{artifacts, ownership, runs};
+use crate::core::{ownership, runs};
 use crate::dirs;
 
 pub const PROFILE_LABEL: &str = "dev.pinfold.profile";
@@ -55,10 +55,6 @@ fn maintain_due() -> io::Result<()> {
     // Every step is attempted; a failure is reported and the rest continue.
     // A dead box's claim stays until `clean` or `box down` retires it, and
     // pins its image meanwhile.
-    report(
-        "artifacts",
-        artifacts::unpinned_versions().and_then(remove_paths),
-    );
     report("runs", runs::retired().and_then(remove_paths));
     report("images", keep_newest_images(None));
     report("sockets", sweep_sockets());
@@ -132,6 +128,32 @@ pub fn remove_orphan(
     }
     let _ = fs::remove_dir_all(dirs::box_state_dir(name)?);
     Ok(false)
+}
+
+/// Remove the artifact versions this binary does not pin, unless another
+/// version may be about to boot a VM from one: while a box of this state
+/// root starts, a disk of it is resized, or a build of this cache root runs.
+/// A VM that has started needs none, so a ready box does not count. Return
+/// whether they went.
+pub fn remove_unpinned(versions: Vec<PathBuf>) -> io::Result<bool> {
+    let state = dirs::resolve_host_path(&dirs::state_dir()?)?;
+    let cache = dirs::resolve_host_path(&dirs::cache_dir()?)?;
+    for record in ownership::records()? {
+        let dir = dirs::resolve_host_path(&record.state_dir)?;
+        if !record.ready
+            && (dir.starts_with(&state) || dir.starts_with(&cache))
+            && ownership::name_alive(&record.name)?
+        {
+            return Ok(false);
+        }
+    }
+    for disk in runtime::list_disks()? {
+        if ownership::disk_busy(&disk.name)? {
+            return Ok(false);
+        }
+    }
+    remove_paths(versions)?;
+    Ok(true)
 }
 
 /// Retire every dead claim no VM holds, then sweep leftover sockets.

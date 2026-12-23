@@ -229,6 +229,11 @@ pub fn disk_lock(name: &str) -> io::Result<Flock<File>> {
     Flock::lock(open_lock(&key)?, FlockArg::LockExclusive).map_err(|(_, error)| error.into())
 }
 
+/// Whether another process holds the disk's lock.
+pub(crate) fn disk_busy(name: &str) -> io::Result<bool> {
+    lock_alive(&format!("disk:{}:{name}", crate::dirs::state_root_key()?))
+}
+
 pub(crate) fn try_disk_lock(name: &str) -> io::Result<Option<Flock<File>>> {
     let key = format!("disk:{}:{name}", crate::dirs::state_root_key()?);
     try_lock(&key, FlockArg::LockExclusiveNonblock)

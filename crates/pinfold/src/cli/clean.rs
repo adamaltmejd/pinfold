@@ -115,22 +115,22 @@ pub(super) struct CleanPlan {
     /// The pass's box list from `measure`.
     pub(super) boxes: clean::Boxes,
     /// Unpinned artifact versions. Dead boxes' state dirs count in
-    /// `automatic_bytes` only.
-    automatic: Vec<PathBuf>,
+    /// `unused_bytes` only.
+    unpinned: Vec<PathBuf>,
     /// Retired runs' directories.
     runs: Vec<PathBuf>,
     run_bytes: u64,
     /// Every disk's allocated bytes, a category of its own.
     disk_bytes: u64,
     disk_count: usize,
-    automatic_bytes: u64,
+    unused_bytes: u64,
     build_cache_bytes: u64,
 }
 
 impl CleanPlan {
     pub(super) fn measure() -> io::Result<CleanPlan> {
         let boxes = clean::boxes()?;
-        let automatic = artifacts::unpinned_versions()?;
+        let unpinned = artifacts::unpinned_versions()?;
         let runs = match runs::retired() {
             Ok(runs) => runs,
             Err(error) => {
@@ -149,13 +149,13 @@ impl CleanPlan {
         let disks = runtime::list_disks()?;
         Ok(CleanPlan {
             build_cache_bytes: image::build_cache_bytes()?,
-            automatic_bytes: automatic
+            unused_bytes: unpinned
                 .iter()
                 .chain(&boxes.dead)
                 .map(|path| clean::path_bytes(path))
                 .sum(),
             boxes,
-            automatic,
+            unpinned,
             run_bytes,
             runs,
             disk_bytes: disks.iter().map(|disk| disk.allocated).sum(),
@@ -172,7 +172,7 @@ impl CleanPlan {
     /// Bytes per category, in listing order.
     fn sizes(&self) -> [(&'static str, u64); 4] {
         [
-            ("daily cleanup", self.automatic_bytes),
+            ("unused artifacts and dead boxes", self.unused_bytes),
             ("run records", self.run_bytes),
             ("build cache", self.build_cache_bytes),
             ("disks", self.disk_bytes),
@@ -181,8 +181,8 @@ impl CleanPlan {
 
     pub(super) fn print(&self) {
         println!(
-            "  reclaimable by daily cleanup: {}",
-            human_size(self.automatic_bytes)
+            "  unused artifacts and dead boxes: {}",
+            human_size(self.unused_bytes)
         );
         println!("  run records: {}", human_size(self.run_bytes));
         println!(
@@ -209,7 +209,17 @@ impl CleanPlan {
         if let Err(error) = image::purge_build_cache() {
             let _ = writeln!(io::stderr(), "pinfold clean: build cache: {error}; kept");
         }
-        clean::remove_paths(self.automatic)?;
+        if !self.unpinned.is_empty() {
+            match clean::remove_unpinned(self.unpinned) {
+                Ok(true) => {}
+                Ok(false) => println!(
+                    "pinfold clean: unused artifacts: a box start, build or resize runs; kept"
+                ),
+                Err(error) => {
+                    let _ = writeln!(io::stderr(), "pinfold clean: unused artifacts: {error}");
+                }
+            }
+        }
         clean::remove_paths(self.runs)?;
         if let Err(error) = (|| -> io::Result<()> {
             for (label, source, _) in retired_sources()? {
