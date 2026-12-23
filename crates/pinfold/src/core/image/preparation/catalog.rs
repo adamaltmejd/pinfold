@@ -21,7 +21,6 @@ use crate::init::{OCI_BYTES, ROOT_BYTES};
 
 const HEADER_MAX: usize = 8 << 10;
 const JSON_MAX: u64 = 1 << 20;
-const METADATA_BYTES: u64 = 512 << 20;
 const OBJECT_MAX: usize = 4096;
 const INDEX: &str = "application/vnd.oci.image.index.v1+json";
 const MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
@@ -84,13 +83,13 @@ struct Header {
 
 pub(super) fn frame_header_with(
     stream: &mut impl Read,
-    limit: impl FnOnce(u8) -> usize,
+    limit: usize,
     error: &str,
 ) -> io::Result<(u8, Vec<u8>)> {
     let mut prefix = [0u8; 5];
     stream.read_exact(&mut prefix)?;
     let length = u32::from_be_bytes(prefix[1..].try_into().unwrap()) as usize;
-    if length > limit(prefix[0]) {
+    if length > limit {
         return Err(invalid(error));
     }
     let mut bytes = vec![0; length];
@@ -99,7 +98,7 @@ pub(super) fn frame_header_with(
 }
 
 fn frame_header(stream: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
-    frame_header_with(stream, |_| HEADER_MAX, "image-output: header limit")
+    frame_header_with(stream, HEADER_MAX, "image-output: header limit")
 }
 
 /// After E, `end` lets the VMM end the stream: under VZ the guest waits
@@ -123,54 +122,6 @@ pub(super) fn receive_failure_end(stream: &mut impl Read, end: &dyn Fn()) -> io:
         return Err(invalid("image-output: missing clean failure end"));
     }
     success(stream, &bytes, end)
-}
-
-/// The native frontend's external metadata receipt has the original JSON bounds.
-pub(super) fn discovery(payload: &[u8]) -> io::Result<Vec<Resolution>> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Discovery {
-        resolutions: Vec<Resolution>,
-    }
-    if payload.len() as u64 > JSON_MAX {
-        return Err(invalid("image-output: discovery JSON limit"));
-    }
-    let discovery: Discovery = serde_json::from_slice(payload).map_err(invalid_json)?;
-    if discovery.resolutions.len() > OBJECT_MAX {
-        return Err(invalid("image-output: discovery resolution limit"));
-    }
-    for resolution in &discovery.resolutions {
-        for value in [
-            Some(resolution.requested.as_str()),
-            Some(resolution.effective.as_str()),
-            resolution.store.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if value.is_empty()
-                || value.len() > HEADER_MAX
-                || !value.is_ascii()
-                || value
-                    .bytes()
-                    .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace())
-            {
-                return Err(invalid("image-output: invalid discovery resolution"));
-            }
-        }
-        digest_hex(&resolution.digest)?;
-    }
-    Ok(discovery.resolutions)
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Resolution {
-    pub(super) requested: String,
-    pub(super) effective: String,
-    pub(super) digest: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) store: Option<String>,
 }
 
 /// A converter emits one `D` frame with its size and opaque root bytes,
@@ -210,15 +161,6 @@ pub struct Verified {
     pub labels: BTreeMap<String, String>,
     pub env: Vec<(String, String)>,
     pub directory: PathBuf,
-    pub sources: Vec<Source>,
-}
-
-/// Native discovery's resolved image inputs, independent of runnable identity.
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Source {
-    pub(super) uri: String,
-    pub(super) digest: String,
 }
 
 /// Frames: kind byte (`I`, `B`, `E`), big-endian u32 JSON-header length,
@@ -559,7 +501,6 @@ fn validate(
         labels: config.labels,
         env,
         directory: directory.to_path_buf(),
-        sources: Vec::new(),
     })
 }
 
@@ -571,7 +512,6 @@ struct Catalog {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Image {
     labels: BTreeMap<String, String>,
     env: Vec<(String, String)>,
@@ -581,7 +521,6 @@ struct Image {
     root_sha: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     root_bytes: Option<u64>,
-    sources: Vec<Source>,
 }
 
 impl Image {
@@ -649,9 +588,6 @@ fn read_catalog() -> io::Result<Catalog> {
             }
             (None, None, None) => {}
             _ => return Err(invalid("image-store: invalid image root record")),
-        }
-        for input in &image.sources {
-            digest_hex(&input.digest)?;
         }
     }
     if catalog
@@ -1009,7 +945,6 @@ pub fn publish(
         recipe: None,
         root_sha: None,
         root_bytes: None,
-        sources: verified.sources,
     };
     if let Some((_, root_sha, root_bytes, recipe)) = root {
         digest_hex(root_sha)?;
@@ -1129,112 +1064,64 @@ pub fn publish(
     committed
 }
 
-pub struct BaseMetadata {
-    pub id: String,
-    pub references: Vec<String>,
-    pub labels: BTreeMap<String, String>,
-    pub config: Vec<u8>,
+/// The local images one build may read.
+pub struct Bases {
+    /// Reference, without `:latest`, to image id.
+    pub names: BTreeMap<String, String>,
+    /// Each image's id, OCI layout and lease.
+    pub images: Vec<(String, PathBuf, Flock<File>)>,
 }
 
-fn metadata_blob(layout: &Path, digest: &str, cancel: &AtomicBool) -> io::Result<Vec<u8>> {
-    check_cancel(cancel)?;
-    let mut file = File::options()
-        .read(true)
-        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-        .open(layout.join("blobs/sha256").join(digest_hex(digest)?))?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.len() > JSON_MAX {
-        return Err(invalid("image-store: invalid base metadata"));
-    }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    copy_checked(&mut file, &mut bytes, metadata.len(), digest, Some(cancel))?;
-    Ok(bytes)
-}
-
-/// Snapshot only immutable manifest/config metadata. Native frontend discovery
-/// needs no layers, and unrelated images acquire no lifetime lease.
-pub fn base_metadata(cancel: &AtomicBool) -> io::Result<Vec<BaseMetadata>> {
-    check_cancel(cancel)?;
-    if !store()?.join("catalog.json").exists() {
-        return Ok(Vec::new());
-    }
-    let _lock = lock("catalog", FlockArg::LockShared)?;
-    let catalog = read_catalog()?;
-    let mut references: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for (reference, id) in &catalog.references {
-        references.entry(id).or_default().push(reference.clone());
-    }
-    let mut total = 0u64;
-    let mut snapshots = Vec::new();
-    for (id, references) in references {
-        let layout = image_dir(id)?.join("oci");
-        let manifest = metadata_blob(&layout, id, cancel)?;
-        let parsed: Manifest = serde_json::from_slice(&manifest).map_err(invalid_json)?;
-        // Admission validated this hash-verified manifest, but allowed an
-        // absent mediaType.
-        if parsed.media_type.as_deref() != Some(MANIFEST) {
-            return Err(invalid("image-store: invalid base manifest"));
-        }
-        let config = metadata_blob(&layout, &parsed.config.digest, cancel)?;
-        total = total
-            .checked_add(manifest.len() as u64 + config.len() as u64)
-            .filter(|total| *total <= METADATA_BYTES)
-            .ok_or_else(|| invalid("resource: local base metadata size"))?;
-        snapshots.push(BaseMetadata {
-            id: id.to_string(),
-            references,
-            labels: catalog.images[id].labels.clone(),
-            config,
-        });
-    }
-    Ok(snapshots)
-}
-
-/// Only identities selected by native discovery acquire leases and full-layout
-/// verification. A removal during discovery refuses rather than retargeting.
+/// Lease and verify every image whose reference `recipe` spells out. This is
+/// a superset of what the build reads: BuildKit never loads an unused
+/// context. `bound`, a managed build's reference and recorded id, replaces
+/// whatever that reference names by now.
 pub fn lease_bases(
-    ids: &BTreeSet<String>,
+    recipe: &str,
+    bound: Option<(String, String)>,
     cancel: &AtomicBool,
-) -> io::Result<Vec<(String, PathBuf, Flock<File>)>> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    let leased = {
+) -> io::Result<Bases> {
+    let mut names = BTreeMap::new();
+    let mut leased = BTreeMap::new();
+    {
         let _lock = lock("catalog", FlockArg::LockShared)?;
-        let catalog = read_catalog()?;
-        let mut leased = Vec::with_capacity(ids.len());
-        for id in ids {
-            check_cancel(cancel)?;
-            let image = catalog
-                .images
-                .get(id)
-                .ok_or_else(|| invalid("image-base-changed: selected local base was removed"))?;
-            let guard = lock(id, FlockArg::LockShared)?;
-            let layout = image_dir(id)?.join("oci");
-            leased.push((
-                id.clone(),
-                layout,
-                image.labels.clone(),
-                image.env.clone(),
-                guard,
-            ));
+        let mut catalog = read_catalog()?;
+        for (reference, id) in catalog.references {
+            let name = reference.strip_suffix(":latest").unwrap_or(&reference);
+            // `image-a` is not spelled out by `image-ab`.
+            if recipe.match_indices(name).any(|(at, _)| {
+                !recipe[at + name.len()..]
+                    .starts_with(|next: char| next.is_ascii_alphanumeric() || "._-".contains(next))
+            }) {
+                names.insert(name.to_string(), id);
+            }
         }
-        leased
-    };
-    let mut bases = Vec::with_capacity(leased.len());
-    for (id, layout, labels, env, guard) in leased {
-        check_cancel(cancel)?;
+        names.extend(bound);
+        for id in names.values() {
+            check_cancel(cancel)?;
+            if leased.contains_key(id) {
+                continue;
+            }
+            let image = catalog.images.remove(id).ok_or_else(|| {
+                invalid("image-base-changed: the selected local image beneath is no longer present")
+            })?;
+            leased.insert(id.clone(), (image, lock(id, FlockArg::LockShared)?));
+        }
+    }
+    let mut images = Vec::with_capacity(leased.len());
+    for (id, (image, lease)) in leased {
+        let layout = image_dir(&id)?.join("oci");
         verify_stored_layout(
             &layout,
             &id,
-            &labels,
-            &env,
+            &image.labels,
+            &image.env,
             cancel,
             "image-store: local base OCI identity mismatch",
         )?;
-        bases.push((id, layout, guard));
+        images.push((id, layout, lease));
     }
-    Ok(bases)
+    Ok(Bases { names, images })
 }
 
 fn verify_stored_layout(
