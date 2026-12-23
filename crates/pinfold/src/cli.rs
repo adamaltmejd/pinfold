@@ -244,8 +244,7 @@ fn project_intro(project: &str, unconfigured: &mut bool) -> io::Result<bool> {
         println!("\nThe first run asks you to confirm:");
         Config::first_run_preview(project)?
     };
-    let profile = terminal_text(&config.profile.name) + &profile_override(&config);
-    println!("Profile   {profile}");
+    println!("Profile   {}", terminal_text(&config.profile.name));
     println!("Files     {}", project_files(project));
     let reference = crate::pi::launch::resolve_image(&config, project);
     // Only a definite absence earns a line; an unknown answer stays quiet.
@@ -328,11 +327,11 @@ pinfold profile
 pinfold profile list
 pinfold profile new NAME [--from PROFILE]
 pinfold clean [--dry-run] [--idle AGE (NAME|--all-projects)]   AGE is a whole number and s, m, h or d, like 30d
-pinfold doctor [NAME] [--artifacts] [--json]
+pinfold doctor [NAME] [--artifacts]
 pinfold update [--check]
 pinfold config [NAME] [--json]
 pinfold config edit [NAME]
-pinfold events [NAME] [--limit N] [--after CURSOR] [--follow] [--json]
+pinfold events [NAME] [--follow]
 pinfold stat [NAME] [--json]
 pinfold disk list [--json]
 pinfold disk rm NAME|--all [--json]
@@ -345,8 +344,7 @@ pinfold box stat BOX
 pinfold box down BOX
 pinfold box list --label KEY[=VALUE]…
 pinfold box prune
-pinfold box inspect RUN
-pinfold box events RUN [--limit N] [--after CURSOR] [--follow]";
+pinfold box inspect RUN";
 
 pub fn report(verb: &str, result: io::Result<i32>) -> i32 {
     result.unwrap_or_else(|error| {
@@ -448,28 +446,12 @@ pub(super) fn human_size(bytes: u64) -> String {
     }
 }
 
-fn profile_override(config: &Config) -> String {
-    match config.project_profile.as_deref() {
-        Some(saved)
-            if std::env::var_os("PINFOLD_PROFILE").is_some() && saved != config.profile.name =>
-        {
-            format!(" (PINFOLD_PROFILE overrides {})", terminal_text(saved))
-        }
-        _ => String::new(),
-    }
-}
-
 /// The selected profile, where it lives, and the settings file over it;
 /// labels padded to `WIDTH`.
 fn print_profile(config: &Config) -> io::Result<()> {
     const WIDTH: usize = 10;
     let profile = &config.profile;
-    println!(
-        "{:WIDTH$}{}{}",
-        "Profile",
-        terminal_text(&profile.name),
-        profile_override(config)
-    );
+    println!("{:WIDTH$}{}", "Profile", terminal_text(&profile.name));
     let place = match profile.dir()? {
         Some(dir) => format!("{} (editable)", terminal_text(&dir.to_string_lossy())),
         None => format!(

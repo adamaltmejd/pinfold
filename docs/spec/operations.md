@@ -12,7 +12,7 @@ Automatic passes never prompt:
 
 - **After a build:** Keep only the newest build per repository (profile, project, agent, or caller image name), ordered by tag. Remove older builds' tags; an image goes with its last tag, along with its dangling layers. An image a box still uses keeps its last tag and pins only itself; usage is read from every box claim, including dead owners'. A caller build created in the last hour stays so the ref named by its `built` line can still start; past the hour, the newest-build rule applies.
 - **Daily pass:** Runs at most once a day at the start of a working command. It prunes leftover sockets named by no claim, artifact `<name>/<version>` directories named by no pin (`init/` aside), builds older than each repository's newest (the after-build rule, applied even when no build follows), and inactive runs' records (below).
-  - **Skipped by:** `--version`, `--help`, `doctor`, `config`, `cp`, `events`, `list`, `stat`, `profile`, `profile list`, `update`, `box list`, `box down`, `box inspect`, `box events`, `box stat`, `box prune`, `box cp`, `clean`, `stop`, and the private owner entrypoint.
+  - **Skipped by:** `--version`, `--help`, `doctor`, `config`, `cp`, `events`, `list`, `stat`, `profile`, `profile list`, `update`, `box list`, `box down`, `box inspect`, `box stat`, `box prune`, `box cp`, `clean`, `stop`, and the private owner entrypoint.
   - **`box up`:** Runs after admission, before startup preparation; an admission refusal runs no pass.
   - **Project commands:** Defer until their session lease has ended.
   - **`start`:** Runs after keep is committed, without a client lease.

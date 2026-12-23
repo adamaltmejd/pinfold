@@ -93,26 +93,18 @@ pub(super) async fn confirm_first_run(
     Ok(confirm_setup(question, signals).await?.then_some(profile))
 }
 
-/// A set `PINFOLD_PROFILE` decides the profile; otherwise setup asks.
 async fn setup_profile(signals: &mut Signals) -> io::Result<Option<String>> {
-    let forced = crate::pi::config::override_value("PINFOLD_PROFILE")?;
-    let name = match &forced {
-        Some(name) => name.clone(),
-        None => match setup_answer(
-            "Choose a profile (default, base, or a saved profile) [default]".into(),
-            signals,
-        )
-        .await?
-        {
-            None => return Ok(None),
-            Some(name) if name.is_empty() => crate::pi::config::DEFAULT_PROFILE.into(),
-            Some(name) => name,
-        },
+    let name = match setup_answer(
+        "Choose a profile (default, base, or a saved profile) [default]".into(),
+        signals,
+    )
+    .await?
+    {
+        None => return Ok(None),
+        Some(name) if name.is_empty() => crate::pi::config::DEFAULT_PROFILE.into(),
+        Some(name) => name,
     };
     crate::core::profile::Profile::load(&name)?;
-    if forced.is_some() {
-        forward_diagnostics(&format!("Profile  {name}  (from PINFOLD_PROFILE)"), signals).await?;
-    }
     Ok(Some(name))
 }
 

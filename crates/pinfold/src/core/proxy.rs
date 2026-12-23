@@ -13,7 +13,7 @@ use std::net::{Shutdown, TcpStream};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -21,7 +21,7 @@ use std::time::Duration;
 use rustls::{ServerConnection, StreamOwned};
 use tokio::sync::oneshot;
 
-use self::audit::{AuditLog, AuditState, MAX_PENDING_REFUSALS, Refusals, log_refused, record};
+use self::audit::{AuditLog, AuditState, log_refused, record};
 use self::dial::{DeadlineStream, client_hello, dial, dial_tls, lookup, resolve_checked, tunnel};
 use self::http::{
     BoxSide, Client, Plain, forward, parse_head, parse_origin, parse_plain, refusal, refuse,
@@ -30,7 +30,7 @@ use self::http::{
 use self::rules::{Allow, Rules, Upstream, check_scope, login_removals};
 use crate::core::login;
 use crate::core::plan::{Egress, Values};
-use crate::core::{ca, network, now, runs};
+use crate::core::{ca, network, runs};
 use crate::init::{Deadline, MAX_RELAYS};
 
 pub use self::http::hop_by_hop;
@@ -125,8 +125,9 @@ impl Connection {
 }
 
 /// Where guest connections arrive: VZ's listener handing over one stream per
-/// connection through a [`Handoff`], and when it refused others.
-pub struct Incoming(mpsc::Receiver<UnixStream>, Refusals);
+/// connection through a [`Handoff`], and how many it refused since the last
+/// log pass.
+pub struct Incoming(mpsc::Receiver<UnixStream>, Arc<AtomicU64>);
 
 /// How VZ's listener hands each connection to the proxy, never blocking
 /// VZ's queue. Past the connection cap of waiting connections it refuses
@@ -135,12 +136,12 @@ pub struct Incoming(mpsc::Receiver<UnixStream>, Refusals);
 #[derive(Clone)]
 pub struct Handoff {
     sender: mpsc::SyncSender<UnixStream>,
-    refused: Refusals,
+    refused: Arc<AtomicU64>,
 }
 
 pub fn handoff() -> (Incoming, Handoff) {
     let (sender, receiver) = mpsc::sync_channel(MAX_CONNECTIONS);
-    let refused = Refusals::default();
+    let refused = Arc::new(AtomicU64::new(0));
     (
         Incoming(receiver, refused.clone()),
         Handoff { sender, refused },
@@ -157,11 +158,7 @@ impl Handoff {
                 if client.set_nonblocking(true).is_ok() {
                     let _ = (&client).write(refusal(None, 503, "connection cap").as_bytes());
                 }
-                // Held only to push; the drain records after releasing it.
-                let mut pending = lock(&self.refused);
-                if pending.len() <= MAX_PENDING_REFUSALS {
-                    pending.push(now());
-                }
+                self.refused.fetch_add(1, Ordering::Relaxed);
                 true
             }
             Err(mpsc::TrySendError::Disconnected(_)) => false,

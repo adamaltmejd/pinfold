@@ -1,8 +1,9 @@
-//! Bounded egress audit log and overflow refusal tracking.
+//! Bounded egress audit log.
 
 use std::fs::File;
 use std::io::{self, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::oneshot;
 
@@ -10,13 +11,6 @@ use super::lock;
 use crate::core::{now, rfc3339};
 
 const MAX_LOG_BYTES: u64 = 128 * 1024 * 1024;
-
-/// The times of a [`super::Handoff`]'s refusals the proxy has not logged yet.
-pub(super) type Refusals = Arc<Mutex<Vec<u64>>>;
-
-/// At most this many refusals wait to be logged; one more marks the
-/// overflow, which fails the audit as a full log does.
-pub(super) const MAX_PENDING_REFUSALS: usize = 4096;
 
 pub(super) struct AuditState {
     pub file: Option<File>,
@@ -44,20 +38,12 @@ impl AuditLog {
     }
 }
 
-/// Log the refusals a [`super::Handoff`] made since the last call. Only the
-/// serving thread calls it.
-pub(super) fn log_refused(refused: &Mutex<Vec<u64>>, log: &AuditLog) {
-    if !log.has_log {
-        lock(refused).clear();
-        return;
-    }
-    let pending = std::mem::take(&mut *lock(refused));
-    let overflowed = pending.len() > MAX_PENDING_REFUSALS;
-    for time in pending {
-        let _ = record_at(log, time, "", "refused", "connection cap", None);
-    }
-    if overflowed {
-        log.fail();
+/// Log the refusals a [`super::Handoff`] made since the last call.
+pub(super) fn log_refused(refused: &AtomicU64, log: &AuditLog) {
+    for _ in 0..refused.swap(0, Ordering::Relaxed) {
+        if record(log, "", "refused", "connection cap", None).is_err() {
+            break;
+        }
     }
 }
 
@@ -71,23 +57,11 @@ pub(super) fn record(
     reason: &str,
     route: Option<serde_json::Value>,
 ) -> io::Result<()> {
-    record_at(log, now(), host, decision, reason, route)
-}
-
-/// [`record`] for a decision made at `time`.
-fn record_at(
-    log: &AuditLog,
-    time: u64,
-    host: &str,
-    decision: &str,
-    reason: &str,
-    route: Option<serde_json::Value>,
-) -> io::Result<()> {
     if !log.has_log {
         return Ok(());
     }
     let mut entry = serde_json::json!({
-        "time": rfc3339(time as i64),
+        "time": rfc3339(now() as i64),
         "host": host,
         "decision": decision,
         "reason": reason,

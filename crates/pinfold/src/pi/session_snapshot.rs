@@ -188,11 +188,6 @@ impl Snapshot {
                 "XDG_STATE_HOME",
                 "XDG_CACHE_HOME",
                 "CODEX_HOME",
-                "PINFOLD_PROFILE",
-                "PINFOLD_CPUS",
-                "PINFOLD_MEMORY",
-                "PINFOLD_ALLOW",
-                "PINFOLD_ROUTES",
             ]
             .map(String::from),
         );

@@ -227,18 +227,18 @@ pub(super) struct CleanPlan {
     automatic: Vec<PathBuf>,
     /// Retired runs' directories.
     runs: Vec<PathBuf>,
-    pub(super) run_bytes: u64,
+    run_bytes: u64,
     /// The projects `--idle` selected.
     idle_projects: Vec<IdleProject>,
     /// The selected projects' disks no live box attaches: those removal
     /// removes, after it prunes the dead boxes.
     idle_disks: usize,
     /// Every disk's allocated bytes, a category of its own.
-    pub(super) disk_bytes: u64,
+    disk_bytes: u64,
     disk_count: usize,
-    pub(super) automatic_bytes: u64,
-    pub(super) project_state: u64,
-    pub(super) build_cache_bytes: u64,
+    automatic_bytes: u64,
+    project_state: u64,
+    build_cache_bytes: u64,
     idle: Option<Idle>,
 }
 

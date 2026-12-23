@@ -193,9 +193,7 @@ async fn admit(
                 Some((_, other)) => return Err(reply_error(other)),
                 None => continue,
             }
-            let Resolved {
-                snapshot, config, ..
-            } = resolve_spec(project, false, signals).await?;
+            let Resolved { snapshot, .. } = resolve_spec(project, false, signals).await?;
             let generation = locator.generation.clone().ok_or_else(unavailable)?;
             let request = match intent {
                 Intent::Join => Request::Join {
@@ -227,7 +225,7 @@ async fn admit(
                     return Ok(None);
                 }
                 Reply::Error { reason, fields } if reason == "config-changed" => {
-                    return Err(join_changed(&fields, &locator, &config));
+                    return Err(join_changed(&fields, project));
                 }
                 other => return Err(reply_error(other)),
             }

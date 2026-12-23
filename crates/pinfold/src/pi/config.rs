@@ -169,7 +169,6 @@ pub struct Config {
     pub folders: Vec<Mount>,
     /// The project's configuration file.
     pub path: PathBuf,
-    pub project_profile: Option<String>,
     pub profile: Profile,
     pub image: Option<String>,
     /// The project's `Containerfile` beside its configuration file: its path
@@ -269,14 +268,11 @@ impl Config {
     }
 
     fn from_project(dir: PathBuf, mut project: Layer) -> io::Result<Self> {
-        let project_profile = project.profile.take();
-        let profile_name = profile_name(project_profile.clone())?;
-        let profile = Profile::load(&profile_name)?;
-        let top = project.over(Layer::from_env()?);
-        let merged = Layer::profile(&profile)?;
+        let profile_name = project.profile.take();
+        let profile = Profile::load(profile_name.as_deref().unwrap_or(DEFAULT_PROFILE))?;
         let containerfile = read_optional(&dir.join("Containerfile"))?
             .map(|bytes| (dir.join("Containerfile"), bytes));
-        let merged = merged.over(top);
+        let merged = Layer::profile(&profile)?.over(project);
         if let Some(image) = &merged.image {
             if image.is_empty() {
                 return Err(invalid(
@@ -318,7 +314,6 @@ impl Config {
         Ok(Config {
             folders: Vec::new(),
             path: dir.join("pinfold.toml"),
-            project_profile,
             profile,
             image: merged.image,
             containerfile,
@@ -400,8 +395,7 @@ pub(crate) fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Layer {
-    /// Read from the project's file only, by [`profile_name`]; a profile's
-    /// own value is ignored.
+    /// Read from the project's file only; a profile's own value is ignored.
     profile: Option<String>,
     image: Option<String>,
     /// Checked whole against the project mount and folders, so
@@ -437,30 +431,6 @@ impl Layer {
         Ok(layer)
     }
 
-    /// The environment layer. An absent variable is not a layer; a present
-    /// variable, even empty, sets its key.
-    fn from_env() -> io::Result<Layer> {
-        Ok(Layer {
-            allow: override_value("PINFOLD_ALLOW")?.as_deref().map(split_list),
-            routes: override_value("PINFOLD_ROUTES")?
-                .as_deref()
-                .map(parse_routes)
-                .transpose()?,
-            cpus: override_value("PINFOLD_CPUS")?
-                .map(|value| {
-                    value
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit())
-                        .then(|| value.parse::<u32>().ok())
-                        .flatten()
-                        .ok_or_else(|| invalid("PINFOLD_CPUS", "must be a positive integer"))
-                })
-                .transpose()?,
-            memory: override_value("PINFOLD_MEMORY")?,
-            ..Default::default()
-        })
-    }
-
     /// `self` with `higher` applied over it.
     fn over(mut self, higher: Layer) -> Layer {
         self.image = higher.image.or(self.image);
@@ -470,7 +440,6 @@ impl Layer {
         self.project_disk_size = higher.project_disk_size.or(self.project_disk_size);
         if let Some(allow) = higher.allow {
             self.allow = Some(allow);
-            self.extra_allow = None;
         } else if let Some(extra) = higher.extra_allow {
             let allow = self.allow.get_or_insert_default();
             for host in extra {
@@ -488,14 +457,6 @@ impl Layer {
     }
 }
 
-/// The selected profile: `PINFOLD_PROFILE`, else the project file's
-/// `profile`, else the default.
-fn profile_name(file: Option<String>) -> io::Result<String> {
-    Ok(override_value("PINFOLD_PROFILE")?
-        .or(file)
-        .unwrap_or_else(|| DEFAULT_PROFILE.to_string()))
-}
-
 /// Each host `PINFOLD_ENV_<NAME>` as `<NAME>`, read by name. One whose
 /// name is not UTF-8 is refused, naming neither its value nor its bytes.
 fn env_overrides() -> io::Result<Vec<(String, Env)>> {
@@ -511,43 +472,6 @@ fn env_overrides() -> io::Result<Vec<(String, Env)>> {
             ))
         })
         .collect()
-}
-
-pub(crate) fn override_value(name: &str) -> io::Result<Option<String>> {
-    match env::var(name) {
-        Ok(value) => Ok(Some(value)),
-        Err(env::VarError::NotPresent) => Ok(None),
-        Err(env::VarError::NotUnicode(_)) => Err(invalid(name, "value is not valid UTF-8")),
-    }
-}
-
-/// A comma-separated list, trimmed; blank entries are ignored.
-fn split_list(value: &str) -> Vec<String> {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// `name=host:port` pairs, comma-separated.
-fn parse_routes(value: &str) -> io::Result<BTreeMap<String, Route>> {
-    let mut routes = BTreeMap::new();
-    for entry in split_list(value) {
-        let Some((name, target)) = entry
-            .split_once('=')
-            .filter(|(name, target)| !name.is_empty() && !target.is_empty())
-        else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                // Not echoed: a pasted URL may hold a credential.
-                "a PINFOLD_ROUTES entry is not name=host:port",
-            ));
-        };
-        routes.insert(name.to_string(), Route::Address(target.to_string()));
-    }
-    Ok(routes)
 }
 
 fn invalid(source: &str, message: &str) -> io::Error {
