@@ -133,8 +133,9 @@ pub fn remove_orphan(
 /// Remove the artifact versions this binary does not pin, unless another
 /// version may be about to boot a VM from one: while a box of this state
 /// root starts, a disk of it is resized, or a build of this cache root runs.
-/// A VM that has started needs none, so a ready box does not count. Return
-/// whether they went.
+/// A VM that has started needs none, so a ready box does not count; its
+/// owner installs a missing Codex helper again when it refreshes a login.
+/// Return whether they went.
 pub fn remove_unpinned(versions: Vec<PathBuf>) -> io::Result<bool> {
     let state = dirs::resolve_host_path(&dirs::state_dir()?)?;
     let cache = dirs::resolve_host_path(&dirs::cache_dir()?)?;

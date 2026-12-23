@@ -213,7 +213,7 @@ impl CleanPlan {
             match clean::remove_unpinned(self.unpinned) {
                 Ok(true) => {}
                 Ok(false) => println!(
-                    "pinfold clean: unused artifacts: a box start, build or resize runs; kept"
+                    "pinfold clean: unused artifacts: a box start, build or resize runs; kept; run `pinfold clean` again later"
                 ),
                 Err(error) => {
                     let _ = writeln!(io::stderr(), "pinfold clean: unused artifacts: {error}");
