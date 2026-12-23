@@ -14,7 +14,7 @@ use tokio::net::UnixStream;
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
 
-use super::discovery::{Locator, retired_or_removing, running_profile};
+use super::discovery::{Locator, retired_or_removing};
 use super::ended_line;
 use crate::core::r#box::{RefusalReason, Signals};
 use crate::core::ownership;
@@ -61,47 +61,11 @@ fn changed(fields: &[String], explanation: &str) -> io::Error {
     ))
 }
 
-pub(super) fn join_changed(
-    fields: &[String],
-    locator: &Locator,
-    config: &crate::pi::config::Config,
-) -> io::Error {
-    let requested = &config.profile.name;
-    if fields.iter().any(|field| field == "profile")
-        && let Some(running) = running_profile(locator)
-        && running != *requested
-    {
-        let override_set = std::env::var_os("PINFOLD_PROFILE").is_some();
-        let source = if override_set {
-            "PINFOLD_PROFILE"
-        } else if config.project_profile.is_some() {
-            "The project configuration"
-        } else {
-            "The default configuration"
-        };
-        let saved = config
-            .project_profile
-            .as_deref()
-            .unwrap_or(crate::pi::config::DEFAULT_PROFILE);
-        let hint = if override_set && saved == running {
-            "Run `unset PINFOLD_PROFILE` to use the project profile and retry.".to_owned()
-        } else {
-            format!(
-                "To request the running profile, retry with `PINFOLD_PROFILE={running}` before `pinfold`."
-            )
-        };
-        return changed(
-            fields,
-            &format!(
-                "The running box uses profile {running:?}. {source} selects {requested:?}. {hint}"
-            ),
-        );
-    }
+pub(super) fn join_changed(fields: &[String], project: &str) -> io::Error {
     changed(
         fields,
         &format!(
-            "This command requests different settings from the running box. Restore the original settings to join it, or finish active sessions and run `pinfold stop {}` before retrying with the new settings.",
-            locator.project
+            "This command requests different settings from the running box. Restore the original settings to join it, or finish active sessions and run `pinfold stop {project}` before retrying with the new settings."
         ),
     )
 }

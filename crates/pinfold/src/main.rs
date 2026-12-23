@@ -108,6 +108,16 @@ fn main() -> ExitCode {
     ) {
         cli::finishes_without_reader();
     }
+    // Ignoring a removed override could give a box more than its user meant.
+    if matches!(verb, "--" | "start" | "build" | "config")
+        && let Some(name) = ["ALLOW", "ROUTES", "CPUS", "MEMORY", "PROFILE"]
+            .map(|key| format!("PINFOLD_{key}"))
+            .into_iter()
+            .find(|name| std::env::var_os(name).is_some())
+    {
+        let error = format!("{name} is no longer read. Unset it and use the project's settings");
+        return ExitCode::from(cli::report(verb, Err(io::Error::other(error))) as u8);
+    }
     let project = cli::project_verb(verb);
     // `update` takes the executable lock itself, exclusively.
     let _executable = if project || verb == "update" {

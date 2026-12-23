@@ -66,7 +66,7 @@ A project's configuration is `~/.config/pinfold/projects/<name>/pinfold.toml` un
 
 Setup I/O is interactive when stdin, stdout, and stderr are terminals and stdin is already in canonical mode; pinfold never changes its mode for a prompt.
 
-When `pinfold.toml` is missing and I/O is interactive, `-- CMD` and `start` run one setup. Setup offers a profile (initially `default`; a set `PINFOLD_PROFILE` selects it without asking, naming it and the variable), prints the file path and active lines from the template, and asks to save. Confirmation writes the profile as an active line of the commented file `config edit` creates. `-- CMD` continues with the original command and arguments; `start` starts the box.
+When `pinfold.toml` is missing and I/O is interactive, `-- CMD` and `start` run one setup. Setup offers a profile (initially `default`), prints the file path and active lines from the template, and asks to save. Confirmation writes the profile as an active line of the commented file `config edit` creates. `-- CMD` continues with the original command and arguments; `start` starts the box.
 
 Refusal or EOF before confirmation exits `125` without creating the file. If another caller creates the file while the prompt is open, this launch refuses and leaves that file in place. Without interactive I/O, `-- CMD` and `start` refuse as `no-config` and leave stdin untouched. `build` and `config` always refuse as `no-config`. The diagnostic names `pinfold -p NAME -- pi` and `pinfold -p NAME -- sh`. `doctor` reports it as a finding when a project is selected. An unreadable file or dangling symlink fails.
 
@@ -74,37 +74,32 @@ Refusal or EOF before confirmation exits `125` without creating the file. If ano
 
 ### Precedence and keys
 
-Precedence: **environment > project `pinfold.toml` > selected profile `pinfold.toml` > built-in defaults**.
+Precedence: **project `pinfold.toml` > selected profile `pinfold.toml` > built-in defaults**.
 
 Each key takes the highest layer that sets it; a list replaces the ones below it (`allow = []` allows nothing). Exceptions and rules:
 
-- **`extra_allow`:** Project file only. Appends deduplicated entries to the selected profile's `allow` (empty when unset). Combining `allow` and `extra_allow` in the project file refuses as `spec`. A set `PINFOLD_ALLOW` still replaces the resulting list.
+- **`extra_allow`:** Project file only. Appends deduplicated entries to the selected profile's `allow` (empty when unset). Combining `allow` and `extra_allow` in the project file refuses as `spec`.
 - **`env`:** Merges name by name across layers, so a name set by a lower layer cannot be unset above it. A configured `HOME` is ignored (the project box sets it, like always-applied names) and omitted from `config --json`.
-- **`profile`:** Selected only by environment or project file; a profile's own `profile` value is ignored.
-- **Environment overrides:** Any set variable, even empty, sets its key. A non-UTF-8 override refuses, naming only its key. A `PINFOLD_ENV_` variable whose name is not UTF-8 refuses as `PINFOLD_ENV_*`, naming no part of its name or value; its value follows `from` value rules.
+- **`profile`:** Selected only by the project file; a profile's own `profile` value is ignored.
+- **Environment:** Only `PINFOLD_ENV_<NAME>` sets configuration, above the project file. With `PINFOLD_ALLOW`, `PINFOLD_ROUTES`, `PINFOLD_CPUS`, `PINFOLD_MEMORY`, or `PINFOLD_PROFILE` set on the host, `-- CMD`, `start`, `build`, and `config` refuse, naming it, so a box never silently gets more than the caller meant. A `PINFOLD_ENV_` variable whose name is not UTF-8 refuses as `PINFOLD_ENV_*`, naming no part of its name or value; its value follows `from` value rules.
 - **Unknown or misplaced keys:** Any unknown key in a project or profile `pinfold.toml`, or a key disallowed in that file (`mounts` or `extra_allow` in a profile's file), refuses, naming the file and key.
 
 | Key | Env | Default | Meaning |
 |---|---|---|---|
-| `profile` | `PINFOLD_PROFILE` | `default` | Profile name |
+| `profile` | — | `default` | Profile name |
 | `image` | — | — | Local image reference, independent of profile; project overrides profile |
-| `allow` | `PINFOLD_ALLOW` | `[]` | Hosts the proxy lets through |
+| `allow` | — | `[]` | Hosts the proxy lets through |
 | `extra_allow` | — | — | Project file only: hosts appended to profile's `allow` (not with `allow`) |
-| `routes` | `PINFOLD_ROUTES` | `{}` | Proxy routes: `name = "host:port"`, injecting `name = { to = "https://…", headers = { Authorization = { from = "VAR", prefix = "Bearer " } } }`, or login `name = { login = "pi", provider = "openrouter", from = "OPENROUTER_API_KEY" }` (`pi`, `claude`, `github`, or `codex`; see [proxy.md](proxy.md), [login-routes.md](login-routes.md)) |
+| `routes` | — | `{}` | Proxy routes: `name = "host:port"`, injecting `name = { to = "https://…", headers = { Authorization = { from = "VAR", prefix = "Bearer " } } }`, or login `name = { login = "pi", provider = "openrouter", from = "OPENROUTER_API_KEY" }` (`pi`, `claude`, `github`, or `codex`; see [proxy.md](proxy.md), [login-routes.md](login-routes.md)) |
 | `mounts` | — | `[]` | Extra host folders (below); project file only |
-| `cpus` | `PINFOLD_CPUS` | `4` | Guest vCPUs |
-| `memory` | `PINFOLD_MEMORY` | `8G` | Guest memory limit |
+| `cpus` | — | `4` | Guest vCPUs |
+| `memory` | — | `8G` | Guest memory limit |
 | `home_disk_size` | — | `64G` | Home disk `size` ([storage.md](storage.md)), used only when pinfold creates it |
 | `project_disk_size` | — | `64G` | Project disk `size`, used only when pinfold creates it |
 | `env` | — | `{}` | Box variables: `NAME = "literal"`, `NAME = { from = "VAR" }` (caller env at start), or `NAME = { from = "op://…" }` (1Password at start); see [box.md](box.md) |
 | — | `PINFOLD_ENV_<NAME>` | — | `<NAME>` in the box from caller's value, overriding `env`'s `NAME` |
 | — | `PINFOLD_PROJECT` | — | Default project name on the host when omitted from CLI |
 | — | `PINFOLD_NO_UPDATE_CHECK` | — | `1` disables interactive update checks and `bundled-profiles-changed` notices ([operations.md](operations.md#updates)) |
-
-Comma-separated environment lists:
-
-- `PINFOLD_ALLOW`: host names; a leading `.` makes a suffix entry.
-- `PINFOLD_ROUTES`: `name=host:port` pairs; injecting or login routes require a file.
 
 Invalid disk sizes refuse as `spec`, naming the key. When a size key is set and its disk already exists (filled) at another size, the starting client prints a notice naming the key, both sizes, and the disk on stderr and starts with the disk unchanged. A joining client is not refused for a changed size key. `disk rm` and a new start recreate it empty at the set size.
 
