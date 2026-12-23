@@ -38,6 +38,10 @@ fn cleanup_removes_only_pinfolds_garbage() {
     // Sabotage (not run): in core/image.rs's `build`, give an agent image
     // empty family labels. The idle project's agent image then stays after
     // its state is gone.
+    // Sabotage (not run): in core/image/preparation.rs, drop `every_cache`'s
+    // digest check. `clean` then removes the directory pinfold did not make
+    // from among the build caches. The other builder root's cache going is
+    // the control.
     // Its own cache root, so its `clean` empties only its own builder
     // cache and retires only its own images. Small images: the default
     // image's tools are not needed.
@@ -119,6 +123,13 @@ fn cleanup_removes_only_pinfolds_garbage() {
     let unpinned = env.cache_home().join("pinfold/artifacts/e2e-unpinned/0");
     fs::create_dir_all(&unpinned).unwrap();
     fs::write(unpinned.join("file"), "unpinned\n").unwrap();
+    // Another builder root's build cache, beside a directory of the user's.
+    let caches = env.cache_home().join("pinfold/builder");
+    let (cache, foreign) = (caches.join("0".repeat(64)), caches.join("e2e-foreign"));
+    for dir in [&cache, &foreign] {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join("cache.ext4"), "cache\n").unwrap();
+    }
     let fresh = env.root().join("fresh-state");
     fs::create_dir(&fresh).unwrap();
 
@@ -152,7 +163,14 @@ fn cleanup_removes_only_pinfolds_garbage() {
     let cleaned = run(env.command().arg("clean"), COMMAND);
     drop(hold);
     assert_eq!(cleaned.code, 0, "{cleaned:?}");
-    assert!(!unpinned.exists(), "clean kept {}", unpinned.display());
+    for path in [&unpinned, &cache] {
+        assert!(!path.exists(), "clean kept {}", path.display());
+    }
+    assert!(
+        foreign.join("cache.ext4").exists(),
+        "clean removed {}",
+        foreign.display()
+    );
     for path in idle.state().chain(live.state()) {
         assert!(path.exists(), "{} after clean", path.display());
     }

@@ -137,7 +137,8 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<String, String>
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let cancel = Arc::new(AtomicBool::new(false));
-    let (name, cache) = super::cache()?;
+    let (name, caches) = super::caches()?;
+    let cache = caches.join(artifacts::builder_identity());
     if !boxes::on_apfs(&cache)? {
         return Err(io::Error::other(
             "apfs: the cache root is not on APFS, which build disk cloning needs",
