@@ -110,6 +110,7 @@ fn main() -> ExitCode {
     }
     // Ignoring a removed override could give a box more than its user meant.
     if matches!(verb, "--" | "start" | "build" | "config")
+        && !(verb == "config" && args.first().is_some_and(|arg| arg == "edit"))
         && let Some(name) = ["ALLOW", "ROUTES", "CPUS", "MEMORY", "PROFILE"]
             .map(|key| format!("PINFOLD_{key}"))
             .into_iter()

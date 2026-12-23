@@ -30,7 +30,7 @@ The selected profile's `home.sh` and the project's `home.sh` install into the ho
 
 ### Admission and secret IPC
 
-Joining and keeping never change running policy or credentials. Different host roots or effective startup configuration refuse as `config-changed`, naming differing fields. On a known profile mismatch, the diagnostic identifies the running profile, the requested profile and its source, and how to retry. Other values and fingerprints are omitted.
+Joining and keeping never change running policy or credentials. Different host roots or effective startup configuration refuse as `config-changed`, naming differing fields. Values and fingerprints are omitted.
 
 Comparison uses the owner's in-memory startup snapshot, not its launch record:
 
@@ -81,7 +81,7 @@ Each key takes the highest layer that sets it; a list replaces the ones below it
 - **`extra_allow`:** Project file only. Appends deduplicated entries to the selected profile's `allow` (empty when unset). Combining `allow` and `extra_allow` in the project file refuses as `spec`.
 - **`env`:** Merges name by name across layers, so a name set by a lower layer cannot be unset above it. A configured `HOME` is ignored (the project box sets it, like always-applied names) and omitted from `config --json`.
 - **`profile`:** Selected only by the project file; a profile's own `profile` value is ignored.
-- **Environment:** Only `PINFOLD_ENV_<NAME>` sets configuration, above the project file. With `PINFOLD_ALLOW`, `PINFOLD_ROUTES`, `PINFOLD_CPUS`, `PINFOLD_MEMORY`, or `PINFOLD_PROFILE` set on the host, `-- CMD`, `start`, `build`, and `config` refuse, naming it, so a box never silently gets more than the caller meant. A `PINFOLD_ENV_` variable whose name is not UTF-8 refuses as `PINFOLD_ENV_*`, naming no part of its name or value; its value follows `from` value rules.
+- **Environment:** Only `PINFOLD_ENV_<NAME>` sets configuration, above the project file. With `PINFOLD_ALLOW`, `PINFOLD_ROUTES`, `PINFOLD_CPUS`, `PINFOLD_MEMORY`, or `PINFOLD_PROFILE` set on the host, `-- CMD`, `start`, `build`, and `config` (but not `config edit`) refuse, naming it, so a box never silently gets more than the caller meant. A `PINFOLD_ENV_` variable whose name is not UTF-8 refuses as `PINFOLD_ENV_*`, naming no part of its name or value; its value follows `from` value rules.
 - **Unknown or misplaced keys:** Any unknown key in a project or profile `pinfold.toml`, or a key disallowed in that file (`mounts` or `extra_allow` in a profile's file), refuses, naming the file and key.
 
 | Key | Env | Default | Meaning |
