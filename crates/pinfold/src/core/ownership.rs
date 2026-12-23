@@ -307,7 +307,7 @@ pub fn remove_record(name: &str, generation: &str) -> io::Result<()> {
 /// Name ownership precedes state creation.
 pub struct Claim {
     name: String,
-    _lock: Flock<File>,
+    lock: Flock<File>,
     record: Option<Record>,
     control: Option<StartupControl>,
     running: bool,
@@ -331,12 +331,17 @@ impl Claim {
         };
         Ok(Some(Claim {
             name: name.to_string(),
-            _lock: lock,
+            lock,
             record: None,
             control: None,
             running: false,
             unclean: false,
         }))
+    }
+
+    /// The name's lock, held for the claim's life.
+    pub(crate) fn lock(&self) -> &Flock<File> {
+        &self.lock
     }
 
     /// `images` is a build job's (`Record::images`).

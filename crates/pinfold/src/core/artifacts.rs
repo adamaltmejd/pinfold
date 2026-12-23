@@ -69,6 +69,10 @@ pub fn builder_identity() -> &'static str {
     &BUILDER.archive_sha256
 }
 
+pub fn kernel_identity() -> &'static str {
+    &VMM.version
+}
+
 fn builder_dir() -> io::Result<PathBuf> {
     Ok(dirs::artifacts_dir()?
         .join("builder")

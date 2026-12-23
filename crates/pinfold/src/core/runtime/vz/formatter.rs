@@ -217,8 +217,8 @@ fn publish_template(
 /// Make `image`, an empty build cache or converter work disk of `bytes`, an
 /// APFS clone of `template` when present. On first use under the build's
 /// claim, formats `image` itself (which the claim records for orphan
-/// recovery), syncs it, and best-effort publishes its clone at `template` by
-/// atomic rename.
+/// recovery), syncs it, and publishes its clone at `template` by atomic
+/// rename.
 pub(crate) fn work_image(
     template: &Path,
     image: &Path,
@@ -229,16 +229,12 @@ pub(crate) fn work_image(
     if let Ok(metadata) = fs::symlink_metadata(template)
         && metadata.is_file()
         && metadata.len() == bytes
-        && clone(template, image).is_ok()
     {
-        return Ok(());
+        return clone(template, image);
     }
     new_image_with(image, bytes, &[] as &[&str], None, artifacts, cancel)?;
-    // Publishing the template is a best-effort cache optimization; `image` is
-    // already formatted and valid even if caching fails (e.g. non-APFS cache).
     let staging = template.with_extension("ext4.staging");
-    let _ = publish_template(image, template, &staging, true);
-    Ok(())
+    publish_template(image, template, &staging, true)
 }
 
 /// Make `image`, a box's `/tmp` image, an APFS clone of the state root's
@@ -273,7 +269,7 @@ pub(crate) fn tmp_image(image: &Path, cancel: Option<&AtomicBool>) -> io::Result
 
 /// An APFS clone of `source` at `target`: it shares the source's blocks
 /// until either is written.
-fn clone(source: &Path, target: &Path) -> io::Result<()> {
+pub(crate) fn clone(source: &Path, target: &Path) -> io::Result<()> {
     let (source, target) = (
         CString::new(source.as_os_str().as_bytes())?,
         CString::new(target.as_os_str().as_bytes())?,
