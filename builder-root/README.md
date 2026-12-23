@@ -1,7 +1,7 @@
 # Builder bootstrap
 
 Image builds use the
-[digest-pinned archive](https://github.com/adamaltmejd/pinfold/releases/download/builder-root-cbe2bc647fdf8a32dee60d441ed488a34efca4cb3ca6a35235378ed989c7a4da/pinfold-builder-darwin-arm64-cbe2bc647fdf8a32dee60d441ed488a34efca4cb3ca6a35235378ed989c7a4da.tar.gz)
+[digest-pinned archive](https://github.com/adamaltmejd/pinfold/releases/download/builder-root-e39424f4e0d84c7b6b48ae646e839a2777caa17737eaf28f820cad9133b0bdac/pinfold-builder-darwin-arm64-e39424f4e0d84c7b6b48ae646e839a2777caa17737eaf28f820cad9133b0bdac.tar.gz)
 from a published prerelease or the verified offline cache.
 
 The `darwin-arm64` bootstrap builds an arm64 Linux guest root natively on
@@ -58,7 +58,7 @@ those bytes. The optional offline cache accepts the same exact archive,
 independently of its sidecar manifest. With `archive` naming the tar.gz:
 
 ```sh
-digest=cbe2bc647fdf8a32dee60d441ed488a34efca4cb3ca6a35235378ed989c7a4da
+digest=e39424f4e0d84c7b6b48ae646e839a2777caa17737eaf28f820cad9133b0bdac
 printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/pinfold/artifacts/builder/$digest"
 mkdir -p "$cache"
