@@ -19,27 +19,20 @@ use crate::pi::launch::utf8;
 /// `pinfold doctor [NAME]`: print one report of what project commands depend on and
 /// what state it is in. Reads only: nothing is created, downloaded or fixed.
 pub fn doctor(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
-    let mut json = false;
     let mut only_pins = false;
     let mut explicit = None;
     for arg in args {
         match arg.as_str() {
-            "--json" if !json => json = true,
             "--artifacts" if !only_pins => only_pins = true,
             name if !name.starts_with('-') && explicit.is_none() => explicit = Some(name),
             _ => return Err(usage("doctor", &format!("unexpected argument {arg:?}"))),
         }
     }
     if only_pins {
-        let pins = artifacts::pins()?;
-        if json {
-            println!("{}", serde_json::to_string(&pins)?);
-        } else {
-            for pin in pins {
-                let status = if pin.cached { "cached" } else { "not cached" };
-                println!("{}  {}  ({status})", pin.name, pin.version);
-                println!("  {}", terminal_text(&pin.path.to_string_lossy()));
-            }
+        for pin in artifacts::pins()? {
+            let status = if pin.cached { "cached" } else { "not cached" };
+            println!("{}  {}  ({status})", pin.name, pin.version);
+            println!("  {}", terminal_text(&pin.path.to_string_lossy()));
         }
         return Ok(0);
     }
@@ -65,27 +58,19 @@ pub fn doctor(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
         })
         .map_err(|e| findings.push(format!("Kernel: {e}")))
         .ok();
-    let pins = artifacts::pins()
-        .map_err(|e| findings.push(format!("Artifacts: {e}")))
-        .ok();
+    if let Err(error) = artifacts::pins() {
+        findings.push(format!("Artifacts: {error}"));
+    }
     let mut image = None;
-    let mut configuration = None;
     match &project {
         Some(Ok((name, config))) => {
             let reference = crate::pi::launch::resolve_image(config, name);
-            let resolved = image::resolve_image(&reference);
-            let found = match &resolved {
-                Ok(found) => {
-                    crate::pi::launch::outdated_images(config, name, &reference, found.as_ref())
-                }
-                Err(error) => Err(io::Error::other(error.to_string())),
-            };
+            let found = image::resolve_image(&reference).and_then(|found| {
+                crate::pi::launch::outdated_images(config, name, &reference, found.as_ref())
+            });
             match found {
                 Ok(found) => findings.extend(found),
                 Err(error) => findings.push(format!("Image: {error}")),
-            }
-            if json {
-                configuration = Some(config_report(name, config, &reference, &resolved)?);
             }
             image = Some(reference);
         }
@@ -109,30 +94,6 @@ pub fn doctor(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
         Some(plan) if ready => plan.boxes.running.clone(),
         _ => Vec::new(),
     };
-    if json {
-        let pins = serde_json::to_value(&pins)?;
-        let boxes: Vec<_> = boxes
-            .iter()
-            .map(|(name, limit)| serde_json::json!({"box": name, "memory_limit": limit}))
-            .collect();
-        let disk = disk.as_ref().map(|plan| {
-            serde_json::json!({
-                "automatic_bytes": plan.automatic_bytes, "run_bytes": plan.run_bytes,
-                "build_cache_bytes": plan.build_cache_bytes, "project_state_bytes": plan.project_state,
-                "disk_bytes": plan.disk_bytes
-            })
-        });
-        println!(
-            "{}",
-            serde_json::json!({
-                "project": selected, "runtime": runtime::describe(), "runtime_ready": ready,
-                "version": version, "kernel": kernel, "config": configuration, "image": image,
-                "artifacts": pins, "findings": findings, "boxes": boxes, "disk": disk
-            })
-        );
-        return Ok(0);
-    }
-
     if findings.is_empty() {
         println!("No issues found.");
     } else {

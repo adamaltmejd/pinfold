@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use ring::digest;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::dirs;
 
@@ -47,6 +47,8 @@ struct Builder {
     archive_bytes: u64,
     root_sha256: String,
     root_bytes: u64,
+    /// Kept in the pin for review; nothing reads it.
+    #[expect(dead_code)]
     recipe_sha256: String,
 }
 
@@ -337,9 +339,8 @@ pub fn initramfs() -> io::Result<PathBuf> {
     Ok(dir.join("initramfs.cpio"))
 }
 
-/// One pin's cache state, as `doctor` and `artifacts` report it. Nothing
+/// One pin's cache state, as `doctor --artifacts` reports it. Nothing
 /// here downloads.
-#[derive(Serialize)]
 pub struct Pin {
     pub name: &'static str,
     pub version: &'static str,
@@ -347,36 +348,17 @@ pub struct Pin {
     pub path: PathBuf,
     /// Whether the cache holds this host's assets.
     pub cached: bool,
-    /// This host's assets.
-    assets: Vec<PinAsset>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    recipe_sha256: Option<&'static str>,
-}
-
-#[derive(Serialize)]
-struct PinAsset {
-    url: &'static str,
-    sha256: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    bytes: Option<u64>,
 }
 
 /// The host helper and infrastructure cache state. Never downloads.
 pub fn pins() -> io::Result<Vec<Pin>> {
     let pin = |artifact: &'static Artifact| -> io::Result<Pin> {
         let dir = artifact.dir()?;
-        let asset = artifact.asset();
         Ok(Pin {
             name: &artifact.name,
             version: &artifact.version,
             path: dir.clone(),
             cached: dirs::installed(&dir)?,
-            assets: vec![PinAsset {
-                url: &asset.url,
-                sha256: &asset.sha256,
-                bytes: None,
-            }],
-            recipe_sha256: None,
         })
     };
     let mut helper = pin(&CODEX_HELPER)?;
@@ -394,12 +376,6 @@ pub fn pins() -> io::Result<Vec<Pin>> {
             )
             .is_ok(),
         path,
-        assets: vec![PinAsset {
-            url: &BUILDER.url,
-            sha256: &BUILDER.archive_sha256,
-            bytes: Some(BUILDER.archive_bytes),
-        }],
-        recipe_sha256: Some(&BUILDER.recipe_sha256),
     });
     Ok(pins)
 }

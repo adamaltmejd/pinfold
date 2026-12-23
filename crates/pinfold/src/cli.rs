@@ -328,7 +328,7 @@ pinfold profile
 pinfold profile list
 pinfold profile new NAME [--from PROFILE]
 pinfold clean [--dry-run] [--idle AGE (NAME|--all-projects)]   AGE is a whole number and s, m, h or d, like 30d
-pinfold doctor [NAME] [--artifacts] [--json]
+pinfold doctor [NAME] [--artifacts]
 pinfold update [--check]
 pinfold config [NAME] [--json]
 pinfold config edit [NAME]

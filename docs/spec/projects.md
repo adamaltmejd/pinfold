@@ -161,7 +161,7 @@ Resolution follows symlinked ancestors, including missing suffixes. `-- CMD` and
 | `pinfold profile new NAME [--from PROFILE]` | Copy a profile to edit as files | [images.md](images.md#profiles) |
 | `pinfold disk list\|rm\|resize\|export … [--json]` | List, remove, resize, or export managed disks | [storage.md](storage.md) |
 | `pinfold clean [--dry-run] [--idle AGE (NAME\|--all-projects)]` | Reclaim unused disk space | [operations.md](operations.md#maintenance) |
-| `pinfold doctor [NAME] [--artifacts] [--json]` | Diagnose host and optional project, or list artifact pins | [doctor](#list-and-doctor), [operations.md](operations.md#maintenance) |
+| `pinfold doctor [NAME] [--artifacts]` | Diagnose host and optional project, or list artifact pins | [doctor](#list-and-doctor), [operations.md](operations.md#maintenance) |
 | `pinfold update [--check]` | Check for a release, or download and install it | [operations.md](operations.md#updates) |
 | `pinfold config [NAME] [--json]` | Selected project settings and image | [Configuration](#configuration) |
 | `pinfold config edit [NAME]` | Create project config if missing and open in `$VISUAL` or `$EDITOR` | [Configuration](#configuration) |
@@ -183,6 +183,5 @@ Resolution follows symlinked ancestors, including missing suffixes. `-- CMD` and
 ### `list` and `doctor`
 
 - **`pinfold list [--json]`:** Lists configured and running projects with their status and profile. `--json` emits one JSON line per project: `name`, `status` (`running`, `starting`, `stopping`, `stopped`, or `unavailable`), `profile` (string or `null`), and `configured` (boolean).
-- **`pinfold doctor` (plain):** In a configured project, the `Logins` line names each effective login route (reads configuration only: no value, and not whether a variable is set). When the runtime is ready, lists each running pinfold box host-wide with its memory limit.
-- **`pinfold doctor --json`:** `config` has the shape of `config --json`, or `null` when there is no project report. `boxes` lists running boxes as `{box, memory_limit}` (limit in bytes). `config.egress.routes` holds each route as configured, login routes with their `login`.
-- **`pinfold doctor --artifacts --json`:** Prints one JSON array: the host `codex` helper, then `vmm`, then `builder`. Each entry has `name`, `version`, `path` (helper executable or install directory), `cached`, and `assets` (list of `{url, sha256}` for macOS ARM64). Nothing is downloaded. The `builder` asset also includes `bytes`, and its entry also reports the recipe identity.
+- **`pinfold doctor`:** In a configured project, the `Logins` line names each effective login route (reads configuration only: no value, and not whether a variable is set). When the runtime is ready, lists each running pinfold box host-wide with its memory limit.
+- **`pinfold doctor --artifacts`:** Lists the host `codex` helper, `vmm`, and `builder` with version, path (helper executable or install directory), and whether each is cached. Nothing is downloaded.
