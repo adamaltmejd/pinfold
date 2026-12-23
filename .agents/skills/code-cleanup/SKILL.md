@@ -180,11 +180,12 @@ with his answers, and the rejected list with its conditions.
 
 Before a minor or major release, the same file then carries the spec pass
 from AGENTS.md. A patch release skips the cleanup and the spec pass,
-writes no report, and starts at the next step. Run
-`scripts/bump-pins.py --suffix-list`: a release is how pins move, harnesses
-included. The allow entries it prints as newly refused or no
-longer refused go under the notes' "Caller changes". Commit the moved pins
-with the workspace version bump, tag `v<version>` and push the commit and tag
+writes no report, and starts at the next step.
+
+Every release runs `scripts/bump-pins.py`, then `cargo update`: no scheduled
+job moves the pins or the lockfile. The allow entries the script prints as newly
+refused or no longer refused go under the notes' "Caller changes". Commit what
+moved with the workspace version bump, tag `v<version>` and push the commit and tag
 together (the release workflow runs the full CI suite on the tag before
 publishing); the release workflow refuses a tag that does not match the
 version.

@@ -2,12 +2,10 @@
 """Repin repository dependencies and tools (docs/spec/operations.md, Pinned artifacts).
 
 Policy:
-- The host helper, Rust and Cargo pins move only with a
-  pinfold release.
-- The Public Suffix List moves only with `--suffix-list`, which a manual
-  release passes and the nightly does not. That run prints the allow entries
-  newly refused or no longer refused; the release notes name them under
-  "Caller changes".
+- Every pinfold release runs this first; pins move only with a release.
+- A new Public Suffix List changes which allow entries the box spec refuses.
+  The run prints the entries newly refused or no longer refused; the release
+  notes name them under "Caller changes".
 - Versions only move up to stable releases and are never rehashed at the
   same version.
 - The host helper takes the latest stable release once its assets exist.
@@ -15,7 +13,6 @@ Policy:
 - A publisher integrity failure aborts before any pin file is written.
 """
 
-import argparse
 import hashlib
 import json
 import os
@@ -165,7 +162,7 @@ def repin_build_tools(texts):
         print(f"{name} {current} -> {target}")
 
 
-def repin_suffix_list(texts, move):
+def repin_suffix_list(texts):
     path = SUFFIX_LIST
     target = fetch("https://publicsuffix.org/list/public_suffix_list.dat").decode()
     pattern = r"^// VERSION: (\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_UTC)$"
@@ -189,13 +186,6 @@ def repin_suffix_list(texts, move):
     ):
         raise ValueError("Public Suffix List is incomplete")
     if new[1] <= current[1]:
-        return
-    # A new list changes which allow entries the box spec refuses, a caller
-    # change the nightly's notes cannot name, so only a manual release moves it.
-    if not move:
-        print(
-            f"public suffix list {current[1]}: {new[1]} exists; --suffix-list moves it"
-        )
         return
     print(f"public suffix list {current[1]} -> {new[1]}")
     old, now = refused_suffixes(texts[path]), refused_suffixes(target)
@@ -225,13 +215,6 @@ def refused_suffixes(text):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument(
-        "--suffix-list",
-        action="store_true",
-        help="also move the Public Suffix List (a caller change; manual releases only)",
-    )
-    args = parser.parse_args()
     texts = {
         path: path.read_text()
         for path in [
@@ -267,10 +250,9 @@ def main():
         )
 
     repin_build_tools(texts)
-    repin_suffix_list(texts, args.suffix_list)
+    repin_suffix_list(texts)
     for path, text in texts.items():
-        if path != SUFFIX_LIST or args.suffix_list:
-            path.write_text(text)
+        path.write_text(text)
 
 
 if __name__ == "__main__":

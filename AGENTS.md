@@ -46,11 +46,10 @@ repository.
   reports the release's delete/add ratio, the largest source file,
   total spec line and byte counts, and how many findings became written
   tickets, in a dated `docs/archive` file.
-  Patch releases and nightly dependency and toolchain pin releases
-  inherit that audit from the latest minor or major release. No unreleased
-  implementation changes may accompany a nightly. A nightly requires the
-  full Mac suite and release build. Action commit pins change only in
-  reviewed manual updates.
+  Patch releases inherit that audit from the latest minor or major release.
+- Every release, patches included, first runs `scripts/bump-pins.py` and
+  `cargo update` and ships what they move; no scheduled job does.
+  Action commit pins change only in reviewed manual updates.
 - Every GitHub release's notes carry a "Caller changes" heading: each
   change to the box spec, a JSON line, an exit code or a CLI flag since
   the last release, or "None". A removal is a hard break named there.
@@ -60,7 +59,7 @@ repository.
 The suite is `crates/e2e`: one test per row of the Guarantees table in
 `docs/guarantees.md` (indexed in `docs/ARCHITECTURE.md`). It runs on the
 self-hosted Mac runner in CI for every
-same-repo pull request, nightly pin candidate and release tag.
+same-repo pull request and release tag.
 
 - **End-to-end only.** No unit tests, mocks, runtime stubs, or test-only code
   paths or flags in the binary. A test builds the real binary, starts real
