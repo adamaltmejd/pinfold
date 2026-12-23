@@ -594,7 +594,6 @@ async fn run_job(
                     kind: boot::AttachmentKind::Ext4,
                     guest: guest.into(),
                     writable: guest == "/work",
-                    deferred: false,
                 });
             let request = boot::BootFrame {
                 relay: phase.egress(),

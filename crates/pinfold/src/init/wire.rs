@@ -102,7 +102,6 @@ pub(crate) struct BootAttachment {
     pub(crate) kind: AttachmentKind,
     pub(crate) guest: PathBuf,
     pub(crate) writable: bool,
-    pub(crate) deferred: bool,
 }
 
 /// The `BOOT` frame's decoded payload (guest side).
@@ -114,14 +113,14 @@ pub(crate) struct BootRequest {
     pub(crate) root: String,
     pub(crate) tmp: Option<String>,
     pub(crate) attachments: Vec<BootAttachment>,
-    pub(crate) fills: Vec<(PathBuf, bool)>,
+    pub(crate) seeded: Option<PathBuf>,
     pub(crate) directories: Vec<(PathBuf, PathBuf)>,
     pub(crate) trust: Vec<u8>,
     pub(crate) status: Vec<u8>,
 }
 
 /// Host-side fields for encoding a `BOOT` frame payload. The default is a
-/// job VM's: root's ids, a tmpfs `/tmp`, nothing attached or filled, and no
+/// job VM's: root's ids, a tmpfs `/tmp`, nothing attached or seeded, and no
 /// box CA.
 #[derive(Default)]
 #[cfg(target_os = "macos")]
@@ -131,7 +130,8 @@ pub(crate) struct BootFrame<'a> {
     pub(crate) root: &'a str,
     pub(crate) tmp: &'a str,
     pub(crate) attachments: &'a [BootAttachment],
-    pub(crate) fills: &'a [(PathBuf, bool)],
+    /// The disk the home seeds go to.
+    pub(crate) seeded: Option<&'a Path>,
     pub(crate) directories: &'a [(&'a Path, &'a Path)],
     pub(crate) trust: &'a [u8],
     pub(crate) status: &'a [u8],
@@ -151,13 +151,11 @@ impl BootFrame<'_> {
             put(&mut payload, attachment.device.as_bytes());
             put(&mut payload, attachment.guest.as_os_str().as_bytes());
             payload.push(u8::from(attachment.writable));
-            payload.push(u8::from(attachment.deferred));
             payload.push(attachment.kind.code());
         }
-        payload.extend((self.fills.len() as u32).to_be_bytes());
-        for (guest, missing) in self.fills {
+        payload.push(u8::from(self.seeded.is_some()));
+        if let Some(guest) = self.seeded {
             put(&mut payload, guest.as_os_str().as_bytes());
-            payload.push(u8::from(*missing));
         }
         payload.extend((self.directories.len() as u32).to_be_bytes());
         for (disk, relative) in self.directories {
@@ -186,11 +184,7 @@ impl BootRequest {
         for _ in 0..fields.u32()? {
             let source = fields.bytes()?.to_vec();
             let guest = guest_path(&mut fields)?;
-            let (writable, deferred, kind) = (
-                fields.u8()? != 0,
-                fields.u8()? != 0,
-                AttachmentKind::decode(fields.u8()?)?,
-            );
+            let (writable, kind) = (fields.u8()? != 0, AttachmentKind::decode(fields.u8()?)?);
             attachments.push(BootAttachment {
                 device: if kind == AttachmentKind::Virtiofs {
                     tag(&source)?
@@ -200,13 +194,12 @@ impl BootRequest {
                 kind,
                 guest,
                 writable,
-                deferred,
             });
         }
-        let mut fills = Vec::new();
-        for _ in 0..fields.u32()? {
-            fills.push((guest_path(&mut fields)?, fields.u8()? != 0));
-        }
+        let seeded = match fields.u8()? {
+            0 => None,
+            _ => Some(guest_path(&mut fields)?),
+        };
         // The host checked this layout before it built the request.
         let mut directories = Vec::new();
         for _ in 0..fields.u32()? {
@@ -225,7 +218,7 @@ impl BootRequest {
             root,
             tmp,
             attachments,
-            fills,
+            seeded,
             directories,
             trust,
             status,

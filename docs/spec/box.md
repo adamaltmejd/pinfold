@@ -52,9 +52,9 @@ On refusal, `up` prints one line instead of `ready` and exits `1`:
 {"event":"refused","box":NAME,"reason":REASON,"detail":TEXT}
 ```
 
-- `REASON` is `spec`, `profile`, `runtime`, `image-missing`, `name-in-use`, `login`, `disk-in-use`, `disk-unclean`, `runtime-path`, or `limit` ([storage.md](storage.md)).
+- `REASON` is `spec`, `profile`, `runtime`, `image-missing`, `name-in-use`, `login`, `disk-in-use`, `disk-unclean` ([storage.md](storage.md)), or `runtime-path`.
 - `box` is the `name` of stdin's first JSON value when it is an object with a string `name`, else `null`.
-- Early refusals create no box, box state, disk, seeds, or extracted profile resources. `disk-in-use`, `disk-unclean`, and `limit` are decided after the claim; they release it and leave no state.
+- Early refusals create no box, box state, disk, seeds, or extracted profile resources. `disk-in-use` and `disk-unclean` are decided after the claim; they release it and leave no state.
 - `image-missing` means `up` could not resolve `image` in the local image catalog ([images.md](images.md)).
 
 When `up` fails after it began creating, it runs failed-start cleanup, prints one line instead of `ready` or `down`, and exits `1`:
@@ -132,7 +132,7 @@ Removes every pinfold box on the host whose `up` is gone and no VM holds. Report
   "image": "…",
   "mounts": [{ "host": "/…/fixtures", "guest": "/fixtures" }],
   "disks": [
-    { "name": "job-3f2a-work", "guest": "/workspace", "size": "20G", "from": "/…/clone" },
+    { "name": "job-3f2a-work", "guest": "/workspace", "size": "20G" },
     { "name": "job-3f2a-home", "guest": "/state" },
     { "name": "corpus", "guest": "/corpus", "readonly": true }
   ],
@@ -198,7 +198,6 @@ See [storage.md](storage.md) for disk admission and lifecycle, [projects.md#prot
 - **Disk references**:
   - `name`: validated like a profile name, named once per spec (`pin-` rejected above).
   - `size`: whole number followed by `G`, at least `1G`, default `64G`; malformed values are refused as `spec`, naming them. Caps a newly created disk and is ignored for an existing one (`disk list` reports its size).
-  - `from`: host directory (checked like a mount host), read only on creation and ignored afterward. Copied without following symlinks: directories and regular files with permission bits, symlinks as links, other file types skipped. File sizes summing past `size` are refused as `limit` before copying. `from` with `readonly` is refused as `spec`.
 - **Reserved guest paths**: after resolving `.` and `..`, a mount or disk guest path at or below `/proc`, `/sys`, `/dev`, `/tmp`, or `/etc/pinfold`, or at `/`, `/etc`, or `/etc/resolv.conf`, is refused as `spec`, naming it.
 - **Control characters**: a mount or disk path holding an ASCII control character is refused as `spec`, naming the path.
 

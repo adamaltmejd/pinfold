@@ -48,7 +48,6 @@ pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i3
             name: name.to_string(),
             guest: PathBuf::from("/export"),
             size: None,
-            from: None,
             readonly: true,
         }],
         ..Plan::default()

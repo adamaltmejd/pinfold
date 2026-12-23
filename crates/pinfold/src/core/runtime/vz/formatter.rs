@@ -339,7 +339,7 @@ fn run(
                 };
                 let never = AtomicBool::new(false);
                 if let Err(error) = disk::walk(tree, cancel.unwrap_or(&never))
-                    .and_then(|(entries, _)| disk::send(tree, &entries, &mut writer))
+                    .and_then(|entries| disk::send(tree, &entries, &mut writer))
                 {
                     check(deadline, cancel)?;
                     return Err(error);

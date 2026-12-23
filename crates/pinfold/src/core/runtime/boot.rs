@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicBool;
 
 use super::vsock;
 use super::vz::Connector;
-use crate::core::disk::{self, Directory, Fill, Seeding};
+use crate::core::disk::{self, Directory, Seeding};
 use crate::core::pipe::Bounded;
 use crate::core::plan::{Env, MountKind, Plan, Values};
 use crate::core::proxy::{NO_PROXY, PROXY_URL};
@@ -51,7 +51,7 @@ pub(crate) use wire::{AttachmentKind, BootAttachment as Attachment, BootFrame};
 
 impl Drives {
     /// Each mount's host directory is attached as a virtio-fs device.
-    pub(crate) fn new(plan: &Plan, generated: &[PathBuf], tmp: &Path) -> io::Result<Drives> {
+    pub(crate) fn new(plan: &Plan, tmp: &Path) -> io::Result<Drives> {
         let mut images = Vec::new();
         let mut directories = Vec::new();
         let mut attachments = Vec::new();
@@ -63,19 +63,16 @@ impl Drives {
                 kind: AttachmentKind::Xfs,
                 guest: crate::core::plan::guest_path(&disk.guest),
                 writable: !disk.readonly,
-                deferred: false,
             });
         }
         for (index, mount) in plan.mounts.iter().enumerate() {
             let writable = mount.kind == MountKind::Share;
             let tag = format!("m{index}");
             directories.push((tag.clone(), mount.host.clone(), writable));
-            let guest = crate::core::plan::guest_path(&mount.guest);
             attachments.push(Attachment {
                 device: tag,
                 kind: AttachmentKind::Virtiofs,
-                deferred: generated.contains(&guest),
-                guest,
+                guest: crate::core::plan::guest_path(&mount.guest),
                 writable,
             });
         }
@@ -91,7 +88,6 @@ impl Drives {
 /// What the boot connection carries.
 pub(crate) struct Boot {
     request: Vec<u8>,
-    fills: Vec<Fill>,
     seeding: Option<Seeding>,
     env: Vec<(OsString, OsString)>,
 }
@@ -106,22 +102,9 @@ impl Boot {
         relay: bool,
         drives: &Drives,
         generated: &[PathBuf],
-        fills: &[Fill],
         seeding: Option<&Seeding>,
         directories: &[Directory],
     ) -> io::Result<Boot> {
-        // Population precedes nested attachments, so its streams follow the
-        // same stable parent-first order as the guest's mount traversal.
-        let mut fills = fills.to_vec();
-        for fill in &mut fills {
-            fill.guest = crate::core::plan::guest_path(&fill.guest);
-        }
-        fills.sort_by_key(|fill| fill.guest.components().count());
-        let filled = fills
-            .iter()
-            .map(|fill| (fill.guest.clone(), false))
-            .chain(seeding.map(|seeding| (crate::core::plan::guest_path(&seeding.guest), true)));
-        let filled: Vec<_> = filled.collect();
         let dir_pairs: Vec<_> = directories
             .iter()
             .map(|d| (d.disk.as_path(), d.relative.as_path()))
@@ -136,20 +119,19 @@ impl Boot {
             root: &device(0),
             tmp: &device(drives.images.len()),
             attachments: &drives.attachments,
-            fills: &filled,
+            seeded: seeding.map(|seeding| seeding.guest.as_path()),
             directories: &dir_pairs,
             trust: plan.trust.as_deref().unwrap_or_default().as_bytes(),
             status: &status,
         };
         Ok(Boot {
             request: request.encode(),
-            fills,
             seeding: seeding.cloned(),
             env: env(plan, values, image_env)?,
         })
     }
 
-    /// Answer the guest's boot connection: BOOT, the fills' streams, then
+    /// Answer the guest's boot connection: BOOT, the seeds' stream, then
     /// READY or FAILED; then the box's environment over the exec port.
     pub(crate) fn run(
         self,
@@ -166,9 +148,6 @@ impl Boot {
         };
         let sent = (|| {
             write_frame(&mut transport, BOOT, &self.request)?;
-            for fill in &self.fills {
-                disk::send(&fill.from, &fill.entries, &mut transport)?;
-            }
             if let Some(seeding) = &self.seeding {
                 disk::send_seeds(&seeding.relative, &seeding.seeds, &mut transport)?;
             }

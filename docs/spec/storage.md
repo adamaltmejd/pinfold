@@ -21,8 +21,7 @@ Mounts, share admission, XFS disks, the disk CLI, and guest-to-host copy-stream 
 
 - A disk `name` is validated like a profile name and appears at most once per spec. A `name` starting with `pin-` refuses as `spec`: only a project creates such a disk (`pin-<name>-home`, `pin-<name>-project`; see [projects.md](projects.md)).
 - `size` is a whole number followed by `G`, at least `1G`, default `64G`. It caps a newly created disk and is ignored for one that exists (`disk list` reports its size). A malformed `size` refuses as `spec`, naming it.
-- A disk is created on first use, empty or populated from `from`.
-- `from` is a host directory checked like a mount host, read only when pinfold creates the disk and ignored afterward. Its tree is copied without following symlinks: directories and regular files with their permission bits, and symlinks as links; other file types are skipped. A tree whose file sizes sum past `size` refuses as `limit` before copying. `from` with `readonly` refuses as `spec`.
+- A disk is created on first use, empty.
 
 ### Format, templates, and durability
 
@@ -30,7 +29,7 @@ Mounts, share admission, XFS disks, the disk CLI, and guest-to-host copy-stream 
 - Each start's `/tmp` is an APFS clone of a 64 GiB template in the state root. Each 24 GiB build or converter work disk is an APFS clone of its builder cache template (formatted when absent, or directly off APFS).
 - `pinfold disk list` reads each filled disk's primary XFS superblock on the host to report filesystem used/free bytes and inode usage (advisory while attached writable).
 - The next `up` naming a disk pinfold created whose box never reached `ready` treats it as absent, removes it, and recreates it.
-- Before `ready`, the guest syncs each new disk's copy; pinfold then fsyncs the disk image so a disk whose box reached `ready` holds its whole `from` after host power loss.
+- Before `ready`, the guest syncs the home seeds; pinfold then fsyncs each new disk's image so a disk whose box reached `ready` holds them after host power loss.
 - Every VZ disk (in box and job VMs) attaches in VZ's cached caching mode, and each writable disk attaches in VZ's full synchronization mode so guest flushes reach stable storage.
 
 ### Space reclamation (`FITRIM`)

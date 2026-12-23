@@ -288,7 +288,6 @@ fn empty_writable_disk(name: String, guest: &Path, size: Option<String>) -> Disk
         name,
         guest: guest.to_path_buf(),
         size,
-        from: None,
         readonly: false,
     }
 }

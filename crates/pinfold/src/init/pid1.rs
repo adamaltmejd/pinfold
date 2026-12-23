@@ -266,8 +266,8 @@ pub(super) fn receive_into(
             for (path, mode) in directories.into_iter().rev() {
                 fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
             }
-            // Before ready, so the host can make a finished fill durable, and
-            // before `cp` renames the tree over its destination.
+            // Before ready, so the host can make a new disk's seeds durable,
+            // and before `cp` renames the tree over its destination.
             nix::unistd::syncfs(fs::File::open(root)?)?;
             return Ok(());
         }
