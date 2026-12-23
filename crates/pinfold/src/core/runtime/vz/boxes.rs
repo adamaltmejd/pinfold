@@ -176,7 +176,7 @@ fn entitled() -> bool {
 }
 
 /// Whether `path`, or its nearest existing ancestor, is on APFS.
-fn on_apfs(path: &Path) -> io::Result<bool> {
+pub(crate) fn on_apfs(path: &Path) -> io::Result<bool> {
     let existing = path
         .ancestors()
         .find(|ancestor| ancestor.exists())

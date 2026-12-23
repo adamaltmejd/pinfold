@@ -21,9 +21,12 @@ use super::LOCAL_BASE_BYTES;
 use super::catalog::{self, Verified};
 use super::vz;
 use crate::core::image::BuildRequest;
-use crate::core::ownership::{self, Claim};
+use crate::core::ownership::Claim;
 use crate::core::pipe::check_cancel;
-use crate::core::runtime::boot;
+use crate::core::runtime::{
+    boot,
+    vz::{boxes, formatter},
+};
 use crate::core::{artifacts, clean, pipe, proxy, sha256_hex};
 use crate::formatting::terminal_text;
 use crate::init::OCI_BYTES;
@@ -32,7 +35,10 @@ use crate::init::{BOOT, READY};
 
 /// The builder's `CACHE_KEEP_BYTES` (init/builder.rs) assumes this size.
 const CACHE_BYTES: u64 = 24 << 30;
-/// The build phase's work disk, in the cache directory.
+/// The build cache, in the cache directory. No VM attaches it: a build works
+/// on its APFS clone of the same name in the job's state directory, which
+/// replaces it after a clean stop. Work that ends any other way leaves it as
+/// it was.
 const CACHE_DISK: &str = "cache.ext4";
 /// The conversion's work disk, in the job's state directory. Shares the
 /// 24 GiB macOS work-disk template with [`CACHE_DISK`].
@@ -40,7 +46,7 @@ const CONVERTER_DISK: &str = "converter.ext4";
 /// A job's input disk, in its phase directory.
 const INPUT_DISK: &str = "input.ext4";
 const WORK_BYTES: u64 = CACHE_BYTES;
-/// A guard against a hung job, not a budget: passing it costs the cache.
+/// A guard against a hung job, not a budget.
 const JOB_TIME: Duration = Duration::from_secs(30 * 60);
 const INPUT_BYTES: u64 = 512 << 20;
 const JSON_BYTES: usize = 1 << 20;
@@ -77,9 +83,7 @@ struct Job<'a> {
 
 struct Prepared {
     boot: vz::Boot,
-    cache_disk: PathBuf,
     input: PathBuf,
-    dirty: PathBuf,
     /// Held until publication, so no removal takes a base from under the build.
     _leases: Vec<(String, PathBuf, Flock<File>)>,
 }
@@ -114,7 +118,7 @@ impl InputBudget {
 /// covers them (`runtime::vm_alive`).
 fn job_images(state: &Path) -> Vec<PathBuf> {
     vec![
-        state.parent().unwrap_or(state).join(CACHE_DISK),
+        state.join(CACHE_DISK),
         state.join(CONVERTER_DISK),
         state.join("build").join(INPUT_DISK),
         state.join("convert").join(INPUT_DISK),
@@ -134,6 +138,11 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<String, String>
     let mut terminate = signal(SignalKind::terminate())?;
     let cancel = Arc::new(AtomicBool::new(false));
     let (name, cache) = super::cache()?;
+    if !boxes::on_apfs(&cache)? {
+        return Err(io::Error::other(
+            "apfs: the cache root is not on APFS, which build disk cloning needs",
+        ));
+    }
     let mut claim = tokio::select! {
         result = Claim::take(&name) => result?,
         _ = interrupt.recv() => return Err(io::ErrorKind::Interrupted.into()),
@@ -141,12 +150,13 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<String, String>
     }
     .ok_or_else(|| io::Error::other("builder-in-use: another build owns the cache"))?;
     let state = cache.join("job");
-    // A dead build's claim stays until `clean` retires it.
-    if ownership::record(&name)?.is_some() {
-        return Err(io::Error::other(
-            "builder-in-use: an earlier build ended uncleanly; `pinfold clean` resolves it",
-        ));
-    }
+    // A dead build's claim and state, its cache clone included, go first,
+    // unless a VM of it may still run.
+    super::retire_orphan_job(&name, claim.lock()).map_err(|error| {
+        io::Error::other(format!(
+            "builder-in-use: an earlier build ended uncleanly: {error}"
+        ))
+    })?;
     claim.prepare(&state, job_images(&state))?;
     // Only a confirmed cleanup removes the record: a VM may hold its images.
     claim.starting();
@@ -245,7 +255,7 @@ async fn run_transaction(
     let built = run_job(
         &state.join("build"),
         &prepared,
-        &prepared.cache_disk,
+        &state.join(CACHE_DISK),
         &prepared.input,
         Phase::Build,
         &request.labels,
@@ -254,6 +264,8 @@ async fn run_transaction(
         port,
     )
     .await?;
+    // Clean, whether the recipe succeeded or failed.
+    keep_cache(&state).await?;
     let verified = match built {
         Received::Oci(verified) => verified,
         Received::Failed(detail) => return Err(io::Error::other(detail)),
@@ -319,17 +331,11 @@ async fn run_transaction(
 fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Result<Prepared> {
     check_cancel(cancel)?;
     let boot = vz::Boot::prepare(state, cancel)?;
-    let cache = state.parent().expect("the job is in the cache");
-    let cache_disk = cache.join(CACHE_DISK);
-    let dirty = cache.join("unclean");
-    if dirty.exists() {
-        crate::core::absent_ok(fs::remove_file(&cache_disk))?;
-        crate::core::absent_ok(fs::remove_file(cache.join("work-template.ext4")))?;
-    }
-    if !cache_disk.exists() {
-        // A kill or power loss may leave it half made.
-        mark_dirty(&dirty)?;
-        boot.empty_disk(&cache_disk, CACHE_BYTES, cancel)?;
+    let (kept, work) = cache_disks(state);
+    if kept.exists() {
+        formatter::clone(&kept, &work)?;
+    } else {
+        boot.empty_disk(&work, CACHE_BYTES, cancel)?;
     }
     let input = state.join("input");
     let mut budget = InputBudget::new(INPUT_BYTES);
@@ -420,9 +426,7 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
     check_cancel(cancel)?;
     Ok(Prepared {
         boot,
-        cache_disk,
         input,
-        dirty,
         _leases: bases.images,
     })
 }
@@ -560,9 +564,6 @@ async fn run_job(
     formatting.await.map_err(io::Error::other)??;
     check_cancel(cancel)?;
     let drives = [(work.to_path_buf(), true), (disk, false)];
-    if phase.egress() {
-        mark_dirty(&prepared.dirty)?;
-    }
     let mut vm = vz::Vm::start(
         &prepared.boot,
         state,
@@ -650,38 +651,27 @@ async fn run_job(
     // The job's own error says more than the VM's; the VM's still fails an
     // otherwise complete job.
     let stopped = vm.stop().await;
-    let received = received.and_then(|received| stopped.map(|()| received))?;
-    if phase.egress() && matches!(&received, Received::Oci(_) | Received::Failed(_)) {
-        clean_cache(prepared, cancel).await?;
-    }
-    Ok(received)
+    received.and_then(|received| stopped.map(|()| received))
 }
 
-/// Durably mark the cache as one the next build discards, until
-/// [`clean_cache`].
-fn mark_dirty(dirty: &Path) -> io::Result<()> {
-    let mut marker = File::create(dirty)?;
-    marker.write_all(b"in-use\n")?;
-    marker.sync_all()?;
-    File::open(dirty.parent().expect("cache marker has a parent"))?.sync_all()
+/// The build cache and the clone of it the job in `state` works on.
+fn cache_disks(state: &Path) -> (PathBuf, PathBuf) {
+    let cache = state.parent().expect("the job is in the cache");
+    (cache.join(CACHE_DISK), state.join(CACHE_DISK))
 }
 
-async fn clean_cache(prepared: &Prepared, cancel: &Arc<AtomicBool>) -> io::Result<()> {
-    let cache_disk = prepared.cache_disk.clone();
-    let dirty = prepared.dirty.clone();
-    let worker_cancel = cancel.clone();
+/// Replace the build cache with the job's clone, once the guest unmounted it
+/// and its VM stopped. Its bytes are durable before the rename frees the old
+/// cache.
+async fn keep_cache(state: &Path) -> io::Result<()> {
+    let (kept, work) = cache_disks(state);
     tokio::task::spawn_blocking(move || {
-        check_cancel(&worker_cancel)?;
-        File::open(cache_disk)?.sync_all()?;
-        check_cancel(&worker_cancel)?;
-        fs::remove_file(&dirty)?;
-        File::open(dirty.parent().expect("cache marker has a parent"))?.sync_all()
+        File::open(&work)?.sync_all()?;
+        fs::rename(&work, &kept)?;
+        File::open(kept.parent().expect("the cache has a directory"))?.sync_all()
     })
     .await
-    .map_err(io::Error::other)??;
-    // The marker goes only after the VM's stop and the cache's sync, so a
-    // failure here leaves a clean cache or its marker; neither needs undoing.
-    check_cancel(cancel)
+    .map_err(io::Error::other)?
 }
 
 async fn cancelled(cancel: &AtomicBool) {

@@ -26,7 +26,7 @@ Mounts, share admission, XFS disks, the disk CLI, and guest-to-host copy-stream 
 ### Format, templates, and durability
 
 - Each disk is an XFS image with reflink at `~/.local/state/pinfold/disks/<name>.xfs`, mode `0600`, formatted with `mkfs.xfs -m reflink=1` in the formatter VM. It has no labels and no owner beyond its attachments; its file, its attachments, and its records belong to one state root (another root naming the same disk gets its own).
-- Each start's `/tmp` is an APFS clone of a 64 GiB template in the state root. Each 24 GiB build or converter work disk is an APFS clone of its builder cache template (formatted when absent, or directly off APFS).
+- Each start's `/tmp` is an APFS clone of a 64 GiB template in the state root. A build's 24 GiB work disk is an APFS clone of the build cache. Without a cache, and for each converter, it is a clone of an empty template beside the cache (formatted when absent).
 - `pinfold disk list` reads each filled disk's primary XFS superblock on the host to report filesystem used/free bytes and inode usage (advisory while attached writable).
 - The next `up` naming a disk pinfold created whose box never reached `ready` treats it as absent, removes it, and recreates it.
 - Before `ready`, the guest syncs the home seeds; pinfold then fsyncs each new disk's image so a disk whose box reached `ready` holds them after host power loss.

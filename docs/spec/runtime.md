@@ -32,7 +32,7 @@ The box owner runs steps 1–5, holds the proxy, and runs step 7 on shutdown. Pu
 
 ### Fail-closed owner death
 
-An abnormal end leaves its claim in place; pinfold recovers nothing automatically. A dead owner's claim keeps its disks attached and unclean; `box list` shows `unclean`, and conflicting starts or cache builds refuse until `clean`, `box down NAME`, `pinfold stop`, or `pinfold rm` retires it (a build's, only `clean`) at least `5 s` after first seeing the owner dead, once no VM holds an image (see [VM liveness](#vm-liveness)). A detached project owner uses the same lifecycle. A reboot voids every claim ([box.md](box.md#box-down)).
+An abnormal end leaves its claim in place; pinfold recovers nothing automatically, except that a build retires a dead build's claim on its cache. A dead owner's claim keeps its disks attached and unclean; `box list` shows `unclean`, and conflicting starts refuse until `clean`, `box down NAME`, `pinfold stop`, or `pinfold rm` retires it. A claim is retired at least `5 s` after first seeing the owner dead, once no VM holds an image (see [VM liveness](#vm-liveness)). A detached project owner uses the same lifecycle. A reboot voids every claim ([box.md](box.md#box-down)).
 
 ## Transport
 
