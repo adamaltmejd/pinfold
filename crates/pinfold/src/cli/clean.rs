@@ -1,6 +1,5 @@
 //! `pinfold clean` orchestration and disk-usage measurement shared with `doctor`.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -115,8 +114,8 @@ fn disks_text(count: usize) -> String {
 pub(super) struct CleanPlan {
     /// The pass's box list from `measure`.
     pub(super) boxes: clean::Boxes,
-    /// Unpinned artifact versions. Dead boxes' state dirs and leftover
-    /// socket dirs count in `automatic_bytes` only.
+    /// Unpinned artifact versions. Dead boxes' state dirs count in
+    /// `automatic_bytes` only.
     automatic: Vec<PathBuf>,
     /// Retired runs' directories.
     runs: Vec<PathBuf>,
@@ -131,12 +130,6 @@ pub(super) struct CleanPlan {
 impl CleanPlan {
     pub(super) fn measure() -> io::Result<CleanPlan> {
         let boxes = clean::boxes()?;
-        let box_paths: BTreeSet<PathBuf> = boxes
-            .dead
-            .iter()
-            .cloned()
-            .chain(clean::leftover_socket_dirs()?)
-            .collect();
         let automatic = artifacts::unpinned_versions()?;
         let runs = match runs::retired() {
             Ok(runs) => runs,
@@ -155,13 +148,13 @@ impl CleanPlan {
 
         let disks = runtime::list_disks()?;
         Ok(CleanPlan {
-            boxes,
             build_cache_bytes: image::build_cache_bytes()?,
             automatic_bytes: automatic
                 .iter()
-                .chain(&box_paths)
+                .chain(&boxes.dead)
                 .map(|path| clean::path_bytes(path))
                 .sum(),
+            boxes,
             automatic,
             run_bytes,
             runs,

@@ -172,7 +172,7 @@ pub(crate) fn project_status(project: &str) -> io::Result<ProjectStatus> {
             .ok_or_else(timed_out)
     };
     let result = (|| -> io::Result<Reply> {
-        let mut stream = sockets::Sockets::open(generation)?.connect_control_until(deadline)?;
+        let mut stream = sockets::connect(&sockets::control(generation))?;
         wire::peer(&stream)?;
         stream.set_write_timeout(Some(remaining()?))?;
         wire::write_blocking(

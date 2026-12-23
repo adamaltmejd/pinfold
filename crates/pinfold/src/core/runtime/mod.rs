@@ -237,9 +237,7 @@ pub fn exec(
     context: &ExecContext<'_>,
     argv: &[String],
 ) -> io::Result<ExitStatus> {
-    let sockets = sockets::Sockets::open(generation)?;
-    let deadline = Instant::now() + vsock::EXEC_DEADLINE;
-    let connection = sockets.connect(deadline, context.cancel)?;
+    let connection = sockets::connect(&sockets::exec(generation))?;
     let code = exec_transport::exec(&connection, context, argv)?;
     Ok(<ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw((code & 0xff) << 8))
 }
@@ -259,9 +257,9 @@ pub fn exec_command(generation: &str, argv: &[String]) -> io::Result<std::proces
 /// `list` names. Fields init cannot answer are `None`.
 pub fn stat(name: &str) -> io::Result<BoxStat> {
     let record = record(name)?;
-    let sockets = sockets::Sockets::open(&record.generation)?;
     let memory = record.described.and_then(|described| described.memory);
-    let [current, peak, pids, pids_max, oom_kills, pids_rejected] = vsock::stat(&sockets)?;
+    let [current, peak, pids, pids_max, oom_kills, pids_rejected] =
+        vsock::stat(&record.generation)?;
     Ok(BoxStat {
         name: name.to_string(),
         oom_kills,

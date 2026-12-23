@@ -18,7 +18,7 @@ use crate::core::r#box::Signals;
 use crate::core::ownership;
 use crate::core::process::{AsyncCommandGuard, Listener};
 use crate::core::runtime;
-use crate::core::runtime::sockets::HostSocket;
+use crate::core::runtime::sockets::{self, HostSocket};
 use crate::pi::session::forward_diagnostics;
 use crate::pi::session_wire as wire;
 
@@ -62,7 +62,7 @@ fn leaf(id: &str) -> String {
 /// Remove this project's socket. Only a caller that has established that
 /// no owner is live, and none can start, may call this.
 pub(crate) fn remove_left(id: &str) {
-    let _ = HostSocket::remove_left(&leaf(id));
+    let _ = sockets::remove(&leaf(id));
 }
 
 /// Print a start's outcome on stderr. An absent `rex` prints nothing.

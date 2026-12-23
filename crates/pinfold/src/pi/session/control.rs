@@ -109,8 +109,7 @@ pub(super) async fn connect(
 ) -> io::Result<UnixStream> {
     let generation = generation.to_string();
     let socket = control_work(signals, Some(deadline), move || {
-        let socket =
-            sockets::Sockets::open(&generation)?.connect_control_until(deadline.into_std())?;
+        let socket = sockets::connect(&sockets::control(&generation))?;
         wire::peer(&socket)?;
         socket.set_nonblocking(true)?;
         Ok(socket)

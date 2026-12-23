@@ -10,8 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use nix::fcntl::Flock;
 
 use crate::core::image::{self, ImageInfo};
-use crate::core::runtime::sockets::Sockets;
-use crate::core::runtime::{self, BoxInfo};
+use crate::core::runtime::{self, BoxInfo, sockets};
 use crate::core::{artifacts, ownership, runs};
 use crate::dirs;
 
@@ -135,27 +134,6 @@ pub fn remove_orphan(
     Ok(false)
 }
 
-/// Measured leftovers; removal must reacquire ownership and recheck.
-pub fn leftover_socket_dirs() -> io::Result<Vec<PathBuf>> {
-    let mut protected = BTreeSet::new();
-    for record in ownership::readable_records("socket measurement")? {
-        let alive = match ownership::name_alive(&record.name) {
-            Ok(alive) => alive,
-            Err(error) => {
-                eprintln!("pinfold: socket measurement {:?}: {error}", record.name);
-                true
-            }
-        };
-        if alive {
-            protected.insert(record.generation);
-        }
-    }
-    Ok(Sockets::leftovers(&protected)?
-        .into_iter()
-        .map(|(_, path)| path)
-        .collect())
-}
-
 /// Retire every dead claim no VM holds, then sweep leftover sockets.
 pub fn retire_dead_claims() -> io::Result<()> {
     for record in ownership::readable_records("dead claims")? {
@@ -183,9 +161,12 @@ pub fn retire_dead_claims() -> io::Result<()> {
     sweep_sockets()
 }
 
-/// Remove generation socket directories no claim names.
+/// Remove generation sockets no claim of any state root names.
 fn sweep_sockets() -> io::Result<()> {
-    let protected = match ownership::records() {
+    // Read before the claims: a claim is published before its sockets are
+    // bound, so a listed socket without one belongs to no start.
+    let bound = sockets::generations()?;
+    let claimed: BTreeSet<String> = match ownership::records() {
         Ok(records) => records
             .into_iter()
             .map(|record| record.generation)
@@ -195,19 +176,10 @@ fn sweep_sockets() -> io::Result<()> {
             return Ok(());
         }
     };
-    for (generation, _) in Sockets::leftovers(&protected)? {
-        let result = (|| {
-            // Publication precedes generation-directory creation. A directory
-            // with no matching claim cannot belong to an unpublished start.
-            if ownership::records()?
-                .iter()
-                .any(|record| record.generation == generation)
-            {
-                return Ok(());
-            }
-            Sockets::remove(&generation)
-        })();
-        if let Err(error) = result {
+    for (generation, path) in bound {
+        if !claimed.contains(&generation)
+            && let Err(error) = sockets::unlink(&path)
+        {
             eprintln!("pinfold: socket cleanup: {error}");
         }
     }

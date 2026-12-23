@@ -113,7 +113,7 @@ pub(super) async fn stop_target(
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Err(error),
             // Between publish() and bind_control(), or during teardown before
-            // retiring is visible, r-<gen>/ or c.sock can be transiently absent
+            // retiring is visible, the control socket can be transiently absent
             // (wrapped by sockets.rs as ErrorKind::Other). Retry until deadline.
             Err(_) => {}
         }
