@@ -22,7 +22,7 @@ use super::session::Session;
 pub(super) fn relay(
     connection: UnixStream,
     child: Child,
-    pty: Option<File>,
+    pty: Option<(File, File)>,
     project: bool,
 ) -> io::Result<()> {
     let mut session = Some(Session::new(child)?);
@@ -32,7 +32,8 @@ pub(super) fn relay(
         child.stdout.take().map(OwnedFd::from),
         child.stderr.take().map(OwnedFd::from),
     ];
-    let mut terminal = pty.map(OwnedFd::from);
+    let (master, mut slave) = pty.unzip();
+    let mut terminal = master.map(OwnedFd::from);
     for fd in input
         .iter()
         .chain(outputs.iter().flatten())
@@ -57,6 +58,11 @@ pub(super) fn relay(
 
     loop {
         observe(&mut session, &mut exit, &mut drain)?;
+        // Held until the command ends: with no slave open the master reads as
+        // ended, and closing it then would send a running command SIGHUP.
+        if session.is_none() {
+            slave.take();
+        }
         flush_control(
             &connection,
             &mut connected,

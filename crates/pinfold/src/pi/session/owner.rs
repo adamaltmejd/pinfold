@@ -1,4 +1,4 @@
-//! Project owner daemon: startup supervision, `c.sock` admission, and teardown drain.
+//! Project owner daemon: startup supervision, control socket admission, and teardown drain.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -607,7 +607,7 @@ async fn accept_stop(mut stream: UnixStream, generation: &str, stop_waiters: &mu
     stop_waiters.push(stream);
 }
 
-/// Handle a `c.sock` request arriving before `serve()` begins. Returns `true`
+/// Handle a control request arriving before `serve()` begins. Returns `true`
 /// when `Request::Stop` was accepted.
 async fn handle_startup_request(
     mut stream: UnixStream,
@@ -636,7 +636,7 @@ async fn handle_startup_request(
     false
 }
 
-/// Keep answering `c.sock` while teardown runs: `Request::Stop` waits for
+/// Keep answering control requests while teardown runs: `Request::Stop` waits for
 /// `Reply::Stopped`, other valid requests receive `Reply::Draining`.
 fn spawn_drain(
     mut control: ControlPlane,

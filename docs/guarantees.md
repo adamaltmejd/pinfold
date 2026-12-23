@@ -303,7 +303,8 @@ each test's sabotage lives in its comment. See
     refused `config-changed` naming `allow`, and the started allowlist still
     decides for the running session.
   - Commands receive literal argv, including empty arguments and `--help`; exits
-    `0`, `23`, `126`, and `127` pass through.
+    `0`, `23`, `126`, and `127` pass through, and so does the `0` of a command
+    that closed its terminal before it exited.
   - A client that reads a finished command's output only after the `1 s` limit
     on background output has passed gets every line.
 - **Positive control:**

@@ -110,6 +110,7 @@ A box's wall clock tracks the host's; no guest process uses the network for time
 - When a project client departs, its unprivileged guest helper sends `SIGTERM` to that command's process group, then `SIGKILL` `2 s` later if it remains. A terminal departure first closes its PTY master, hanging up the guest terminal.
 - Client signals, Leave after a signal, lease EOF, and control connection loss are departures. The guest helper watches connection loss independently of command I/O. Helper setup or relay failure also ends the command group and reaps its leader.
 - The process group comes from the helper's own child, never workload data. Other sessions, the helper, and the relay are untouched.
+- A command that closes its terminal keeps running, and its status is its own; the guest terminal stays open until it exits or its client departs.
 - Everything a command wrote before it exited reaches a caller that keeps reading, however slowly. Closing a non-TTY output, cancellation, or departure ends delivery at once.
 - Normal command completion leaves background children running. Output that is still open `1 s` after exit ends with what its pipe or terminal then holds; pinfold cannot tell a background child's bytes there from the command's. Later output is discarded. pinfold does not signal a surviving process holding output or a terminal, and its guest relay ends when the last such descriptor closes.
 - For `box exec` and project commands, the caller receives the command's status once that output is delivered.
