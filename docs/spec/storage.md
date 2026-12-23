@@ -108,7 +108,7 @@ Copies a stopped disk's files into a new host directory (explicitly requested un
 
 ## Copy-stream validation
 
-Canonical untrusted guest-to-host transfer contract used by `disk export` and `box cp` (box-to-host). (The formatter uses the same stream format host→guest; see [images.md](images.md#roles-and-lifecycle).)
+Canonical untrusted guest-to-host transfer contract used by `disk export` and `box cp` (box-to-host). (The formatter, see [images.md](images.md#roles-and-lifecycle), and `box cp` into a box use the same stream format host→guest.)
 
 | Limit | Value |
 |---|---|

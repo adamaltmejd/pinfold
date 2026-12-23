@@ -6,26 +6,27 @@
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Stdio;
 
 use nix::dir::Dir;
 use nix::errno::Errno;
-use nix::fcntl::{AtFlags, OFlag, open, openat, readlinkat, renameat};
+use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, open, openat, readlinkat, renameat};
 use nix::sys::stat::{Mode, fchmod, fstatat, mkdirat};
 use nix::unistd::{UnlinkatFlags, symlinkat, unlinkat};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::r#box::Signals;
-use super::disk_export::{self, CONTENT_BYTES, cstring, open_dir};
+use super::disk::header;
+use super::disk_export::{self, CONTENT_BYTES, cstring, open_dir, root_entry};
 use super::process::AsyncCommandGuard;
 use super::runtime;
 use crate::formatting::terminal_text;
 use crate::init::{
-    ABORT, STREAM_CHUNKED_FILE, STREAM_DIR, STREAM_END, STREAM_EXECUTABLE, STREAM_FILE,
+    ABORT, CP_ROOT, STREAM_CHUNKED_FILE, STREAM_DIR, STREAM_END, STREAM_EXECUTABLE, STREAM_FILE,
     STREAM_SYMLINK,
 };
 
@@ -109,15 +110,7 @@ async fn from_box_stdout(
     let mut helper = spawn_helper(options.box_name, &args, Stdio::null(), Stdio::piped())?;
     let mut output = helper.child.stdout.take().expect("piped cp-send stdout");
     let transfer = async {
-        let tag = output.read_u8().await?;
-        if tag == ABORT {
-            return Err(abort_error(output.read_u8().await?));
-        }
-        let mut metadata = 0u64;
-        let path = disk_export::bytes(&mut output, &mut metadata).await?;
-        if path != b"." {
-            return Err(io::Error::other("spec: invalid copy stream root"));
-        }
+        let tag = root_entry(&mut output).await?;
         if !matches!(tag, STREAM_FILE | STREAM_EXECUTABLE) {
             return Err(io::Error::other(
                 "spec: cannot copy a directory or symlink to stdout",
@@ -191,15 +184,7 @@ async fn from_box_path(
     let mut active_file: Option<tokio::fs::File> = None;
 
     let transfer = async {
-        let tag = output.read_u8().await?;
-        if tag == ABORT {
-            return Err(abort_error(output.read_u8().await?));
-        }
-        let mut metadata = 0u64;
-        let path = disk_export::bytes(&mut output, &mut metadata).await?;
-        if path != b"." {
-            return Err(io::Error::other("spec: invalid copy stream root"));
-        }
+        let tag = root_entry(&mut output).await?;
         match tag {
             STREAM_DIR => {
                 mkdirat(&staging.parent, staging.name.as_c_str(), Mode::S_IRWXU)?;
@@ -209,7 +194,7 @@ async fn from_box_path(
                 fchmod(&root, Mode::from_bits_truncate(0o755))?;
             }
             STREAM_SYMLINK => {
-                let target = disk_export::bytes(&mut output, &mut metadata).await?;
+                let target = disk_export::bytes(&mut output, &mut 0).await?;
                 expect_end_async(&mut output).await?;
                 symlinkat(
                     cstring(&target)?.as_c_str(),
@@ -320,9 +305,11 @@ async fn to_box(
             let mut writer = ChannelWriter(tx);
             let res = match src_owned {
                 None => send_host_stdin(&mut writer),
-                Some(ref path) => send_host_path(path, &mut writer),
+                Some(ref path) => cstring(path.as_os_str().as_bytes()).and_then(|name| {
+                    send_host_entry(AT_FDCWD, &name, Path::new(CP_ROOT), &mut writer)
+                }),
             };
-            if let Err(error) = res {
+            if let Err(error) = res.and_then(|()| writer.write_all(&[STREAM_END])) {
                 let _ = writer.0.blocking_send(Err(error));
             }
         });
@@ -380,7 +367,8 @@ impl Write for ChannelWriter {
 }
 
 fn send_host_stdin(out: &mut impl Write) -> io::Result<()> {
-    write_header(out, STREAM_CHUNKED_FILE, b".")?;
+    header(out, STREAM_CHUNKED_FILE, Path::new(CP_ROOT))?;
+    out.write_all(&0o644u32.to_be_bytes())?;
     let mut stdin = io::stdin().lock();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -391,115 +379,66 @@ fn send_host_stdin(out: &mut impl Write) -> io::Result<()> {
         out.write_all(&(n as u32).to_be_bytes())?;
         out.write_all(&buf[..n])?;
     }
-    out.write_all(&0u32.to_be_bytes())?;
-    out.write_all(&[STREAM_END])?;
-    out.flush()
+    out.write_all(&0u32.to_be_bytes())
 }
 
-fn send_host_path(src: &Path, out: &mut impl Write) -> io::Result<()> {
-    let meta = fs::symlink_metadata(src)?;
-    let kind = meta.file_type();
-    if kind.is_dir() {
-        let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
-        let dir = File::from(open(src, flags, Mode::empty())?);
-        write_header(out, STREAM_DIR, b".")?;
-        send_host_dir_fd(&dir, Path::new(""), out)?;
-    } else if kind.is_symlink() {
-        write_header(out, STREAM_SYMLINK, b".")?;
-        let target = fs::read_link(src)?;
-        let bytes = target.as_os_str().as_bytes();
-        out.write_all(&(bytes.len() as u32).to_be_bytes())?;
-        out.write_all(bytes)?;
-    } else if kind.is_file() {
-        let mut file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
-            .open(src)?;
-        let fmeta = file.metadata()?;
-        if !fmeta.is_file() {
-            return Err(io::Error::other("spec: copy source changed type"));
-        }
-        let tag = if fmeta.permissions().mode() & 0o111 == 0 {
-            STREAM_FILE
-        } else {
-            STREAM_EXECUTABLE
-        };
-        write_header(out, tag, b".")?;
-        send_open_file(&mut file, fmeta.len(), out)?;
-    } else {
-        return Err(io::Error::other("spec: source is a special file"));
-    }
-    out.write_all(&[STREAM_END])?;
-    out.flush()
-}
-
-/// Walk a host directory strictly through pinned directory descriptors and
-/// `O_NOFOLLOW`, so a concurrent rename inside a share can never redirect a
-/// read outside the directory tree.
-fn send_host_dir_fd(dir: &File, relative: &Path, out: &mut impl Write) -> io::Result<()> {
-    let mut iter = Dir::from_fd(dir.try_clone()?.into())?;
-    for entry in iter.iter() {
-        let entry = entry?;
-        let raw_name = entry.file_name();
-        let name_bytes = raw_name.to_bytes();
-        if name_bytes == b"." || name_bytes == b".." {
-            continue;
-        }
-        let rel = relative.join(OsStr::from_bytes(name_bytes));
-        let rel_bytes = rel.as_os_str().as_bytes();
-        let stat = fstatat(dir, raw_name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
-        match stat.st_mode & nix::libc::S_IFMT {
-            nix::libc::S_IFDIR => {
-                let child = open_dir_cstr(dir, raw_name)?;
-                write_header(out, STREAM_DIR, rel_bytes)?;
-                send_host_dir_fd(&child, &rel, out)?;
-            }
-            nix::libc::S_IFLNK => {
-                let target = readlinkat(dir, raw_name)?;
-                let target = target.as_bytes();
-                write_header(out, STREAM_SYMLINK, rel_bytes)?;
-                out.write_all(&(target.len() as u32).to_be_bytes())?;
-                out.write_all(target)?;
-            }
-            nix::libc::S_IFREG => {
-                let flags =
-                    OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
-                let mut file = File::from(openat(dir, raw_name, flags, Mode::empty())?);
-                let fmeta = file.metadata()?;
-                if !fmeta.is_file() {
-                    return Err(io::Error::other("spec: copy source changed type"));
+/// Send the host entry `name` of `dir` as `path`, strictly through pinned
+/// directory descriptors and `O_NOFOLLOW`, so a concurrent rename inside a
+/// share can never redirect a read outside the directory tree. Files become
+/// 0644 or 0755 by their executable bit, directories 0755.
+fn send_host_entry(
+    dir: BorrowedFd<'_>,
+    name: &CStr,
+    path: &Path,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let stat = fstatat(dir, name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
+    match stat.st_mode & nix::libc::S_IFMT {
+        nix::libc::S_IFDIR => {
+            let child = open_dir_cstr(dir, name)?;
+            header(out, STREAM_DIR, path)?;
+            out.write_all(&0o755u32.to_be_bytes())?;
+            let mut iter = Dir::from_fd(child.try_clone()?.into())?;
+            for entry in iter.iter() {
+                let entry = entry?;
+                let name = entry.file_name();
+                if name != c"." && name != c".." {
+                    let path = path.join(OsStr::from_bytes(name.to_bytes()));
+                    send_host_entry(child.as_fd(), name, &path, out)?;
                 }
-                let tag = if fmeta.permissions().mode() & 0o111 == 0 {
-                    STREAM_FILE
-                } else {
-                    STREAM_EXECUTABLE
-                };
-                write_header(out, tag, rel_bytes)?;
-                send_open_file(&mut file, fmeta.len(), out)?;
             }
-            _ => return Err(io::Error::other("spec: source contains a special file")),
         }
+        nix::libc::S_IFLNK => {
+            let target = readlinkat(dir, name)?;
+            header(out, STREAM_SYMLINK, path)?;
+            out.write_all(&(target.len() as u32).to_be_bytes())?;
+            out.write_all(target.as_bytes())?;
+        }
+        nix::libc::S_IFREG => {
+            let flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+            let mut file = File::from(openat(dir, name, flags, Mode::empty())?);
+            let metadata = file.metadata()?;
+            if !metadata.is_file() {
+                return Err(io::Error::other("spec: copy source changed type"));
+            }
+            let executable = metadata.permissions().mode() & 0o111 != 0;
+            let mode: u32 = if executable { 0o755 } else { 0o644 };
+            let size = metadata.len();
+            header(out, STREAM_FILE, path)?;
+            out.write_all(&mode.to_be_bytes())?;
+            out.write_all(&size.to_be_bytes())?;
+            if io::copy(&mut Read::by_ref(&mut file).take(size), out)? != size {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+        }
+        _ => return Err(io::Error::other("spec: source contains a special file")),
     }
     Ok(())
 }
 
-fn open_dir_cstr(parent: &File, name: &CStr) -> io::Result<File> {
+fn open_dir_cstr(parent: impl AsFd, name: &CStr) -> io::Result<File> {
     let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
     Ok(openat(parent, name, flags, Mode::empty())?.into())
-}
-
-fn send_open_file(file: &mut File, size: u64, out: &mut impl Write) -> io::Result<()> {
-    out.write_all(&size.to_be_bytes())?;
-    if io::copy(&mut Read::by_ref(file).take(size), out)? != size {
-        return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    Ok(())
-}
-
-fn write_header(out: &mut impl Write, tag: u8, bytes: &[u8]) -> io::Result<()> {
-    out.write_all(&[tag])?;
-    out.write_all(&(bytes.len() as u32).to_be_bytes())?;
-    out.write_all(bytes)
 }
 
 /// Resolve a host destination without following a symlink at `dest`.

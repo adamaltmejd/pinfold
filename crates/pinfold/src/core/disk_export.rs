@@ -63,7 +63,7 @@ pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i3
             Err(UpError::Signal) => return Ok(128 + signals.last().unwrap_or(nix::sys::signal::Signal::SIGTERM) as i32),
             Err(error) => return Err(error.into()),
         };
-        let args = ["/proc/self/exe".to_string(), "init".to_string(), "send".to_string(), "/export".to_string()];
+        let args = ["/proc/self/exe".to_string(), "init".to_string(), "cp-send".to_string(), String::new(), "/export".to_string()];
         let mut command = runtime::exec_command(&plan.name, &args)?;
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut active_file = None;
@@ -75,6 +75,9 @@ pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i3
             Ok(mut child) => {
                 let mut output = child.stdout.take().expect("piped export stdout");
                 let transfer = async {
+                    if root_entry(&mut output).await? != STREAM_DIR {
+                        return Err(io::Error::other("spec: export root is not a directory"));
+                    }
                     receive(&staging.root, &mut output, &mut active_file).await?;
                     if !child.wait().await?.success() {
                         return Err(io::Error::other("failed: disk export helper failed"));
@@ -261,6 +264,15 @@ pub(crate) async fn bytes(
         return Err(io::Error::other("limit: export metadata"));
     }
     Ok(bytes)
+}
+
+/// The type of the tree's root, the first entry `init cp-send` writes.
+pub(crate) async fn root_entry(input: &mut (impl AsyncRead + Unpin)) -> io::Result<u8> {
+    let tag = input.read_u8().await?;
+    if bytes(input, &mut 0).await? != b"." {
+        return Err(io::Error::other("spec: invalid copy stream root"));
+    }
+    Ok(tag)
 }
 
 pub(crate) async fn receive(

@@ -17,7 +17,8 @@ use std::thread;
 use std::time::Duration;
 
 use super::{
-    Deadline, STREAM_DIR, STREAM_END, STREAM_FILE, STREAM_SYMLINK, export, formatting, guest,
+    Deadline, STREAM_CHUNKED_FILE, STREAM_DIR, STREAM_END, STREAM_FILE, STREAM_SYMLINK, export,
+    formatting, guest,
 };
 
 /// The guest Rex server's socket. pinfold fixes it; guest output never names it.
@@ -44,7 +45,6 @@ pub(super) const RELAY_LISTEN: &str = "127.0.0.1:3128";
 pub fn run(args: &[String]) -> ! {
     match args.first().map(String::as_str) {
         Some("exec") => exec(&args[1..]),
-        Some("send") => exit_with("send", export::run(&args[1..])),
         Some("cp-send") => exit_with("cp-send", export::cp_send(&args[1..])),
         Some("cp-recv") => exit_with("cp-recv", export::cp_recv(&args[1..])),
         Some("rex-dial") => exit_with("rex-dial", rex_dial()),
@@ -266,7 +266,8 @@ pub(super) fn receive_into(
             for (path, mode) in directories.into_iter().rev() {
                 fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
             }
-            // Before ready, so the host can make a finished fill durable.
+            // Before ready, so the host can make a finished fill durable, and
+            // before `cp` renames the tree over its destination.
             nix::unistd::syncfs(fs::File::open(root)?)?;
             return Ok(());
         }
@@ -299,28 +300,39 @@ pub(super) fn receive_into(
                     directories.push((path, mode));
                 }
             }
-            STREAM_FILE => {
+            STREAM_FILE | STREAM_CHUNKED_FILE => {
                 let mode = read_u32(&mut input)? & 0o7777;
-                let size = u64::from_be_bytes(read_bytes(&mut input, 8)?.try_into().unwrap());
-                let mut payload = (&mut input).take(size);
                 let file = fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
                     .mode(0o600)
                     .open(&path);
                 let mut file = match file {
-                    Err(error) if missing && error.kind() == io::ErrorKind::AlreadyExists => {
-                        // Present, whatever it is; drain its payload.
-                        io::copy(&mut payload, &mut io::sink())?;
-                        continue;
-                    }
-                    file => file?,
+                    // Present, whatever it is; drain its payload.
+                    Err(error) if missing && error.kind() == io::ErrorKind::AlreadyExists => None,
+                    file => Some(file?),
                 };
-                let copied = io::copy(&mut payload, &mut file)?;
-                if copied != size {
-                    return Err(io::ErrorKind::UnexpectedEof.into());
+                loop {
+                    let size = if tag == STREAM_FILE {
+                        u64::from_be_bytes(read_bytes(&mut input, 8)?.try_into().unwrap())
+                    } else {
+                        read_u32(&mut input)?.into()
+                    };
+                    let mut payload = (&mut input).take(size);
+                    let copied = match &mut file {
+                        Some(file) => io::copy(&mut payload, file)?,
+                        None => io::copy(&mut payload, &mut io::sink())?,
+                    };
+                    if copied != size {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                    if tag == STREAM_FILE || size == 0 {
+                        break;
+                    }
                 }
-                file.set_permissions(fs::Permissions::from_mode(mode))?;
+                if let Some(file) = file {
+                    file.set_permissions(fs::Permissions::from_mode(mode))?;
+                }
             }
             STREAM_SYMLINK => {
                 let length = read_u32(&mut input)? as usize;
