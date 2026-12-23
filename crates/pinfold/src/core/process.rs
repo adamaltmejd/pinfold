@@ -2,16 +2,18 @@
 
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, poll};
-use nix::sys::signal::{Signal, kill};
-use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
-use nix::unistd::Pid;
+use nix::sys::select::{FD_SETSIZE, FdSet, select};
+use nix::sys::signal::SigSet;
+use nix::sys::time::{TimeVal, TimeValLike};
 use std::cell::RefCell;
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Output};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 static FORK: Mutex<()> = Mutex::new(());
@@ -62,182 +64,117 @@ pub(crate) fn open_descriptors(_guard: &MutexGuard<'_, ()>) -> io::Result<Vec<Ra
         .collect()
 }
 
-/// Resolve the pure descriptor-query syscall wrapper before forking.
-pub(crate) fn prepare_fork() -> io::Result<()> {
-    if unsafe {
-        nix::libc::proc_pidinfo(
-            nix::libc::getpid(),
-            nix::libc::PROC_PIDLISTFDS,
-            0,
-            std::ptr::null_mut(),
-            0,
-        )
-    } <= 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-/// Close every inherited descriptor from `first` in a fork-only helper.
-/// The helper is single-threaded; this performs no userspace allocation.
-unsafe fn close_fds_from(first: RawFd) -> bool {
-    let mut entries = [nix::libc::proc_fdinfo {
-        proc_fd: 0,
-        proc_fdtype: 0,
-    }; 256];
-    loop {
-        // proc_pidinfo is a thin __proc_info syscall wrapper. Query the
-        // child, not the parent: concurrent CLOEXEC opens also reach fork.
-        let bytes = unsafe {
-            nix::libc::proc_pidinfo(
-                nix::libc::getpid(),
-                nix::libc::PROC_PIDLISTFDS,
-                0,
-                entries.as_mut_ptr().cast(),
-                std::mem::size_of_val(&entries) as _,
-            )
-        };
-        if bytes <= 0
-            || !(bytes as usize).is_multiple_of(std::mem::size_of::<nix::libc::proc_fdinfo>())
-        {
-            return false;
-        }
-        let count = bytes as usize / std::mem::size_of::<nix::libc::proc_fdinfo>();
-        if count > entries.len() {
-            return false;
-        }
-        for entry in &entries[..count] {
-            if entry.proc_fd >= first {
-                unsafe { nix::libc::close(entry.proc_fd) };
-            }
-        }
-        // A full batch may have omitted descriptors. Closing its entries
-        // moves the remaining ones into the next query, including sparse fds.
-        if count < entries.len() {
-            return true;
-        }
-    }
-}
-
-/// Place descriptors in a fork-only child: slot `i` gets `slots[i]`, or is
-/// closed when it is -1, and every descriptor above the slots is closed.
-/// Sources are duplicated above the slots first, so a source may sit in any
-/// slot. Async-signal-safe: no allocation, no locks.
-pub(crate) unsafe fn place(slots: &[RawFd]) -> bool {
-    let mut held = [-1; 6];
-    if slots.len() > held.len() {
-        return false;
-    }
-    let count = slots.len() as RawFd;
-    for (held, &source) in held.iter_mut().zip(slots) {
-        if source >= 0 {
-            *held = unsafe { nix::libc::fcntl(source, nix::libc::F_DUPFD_CLOEXEC, count) };
-            if *held < 0 {
-                return false;
-            }
-        }
-    }
-    for (slot, &held) in (0..count).zip(&held) {
-        if held < 0 {
-            unsafe { nix::libc::close(slot) };
-        } else if unsafe { nix::libc::dup2(held, slot) } < 0 {
-            return false;
-        }
-    }
-    unsafe { close_fds_from(count) }
-}
-
-/// A private pipe to a blocking stdio copier. Only this pipe's flags change;
-/// a shell may share the caller's open file description with other clients.
+/// A private pipe to a thread that copies to or from the caller's stdio.
+/// Only this pipe's flags change; a shell may share the caller's open file
+/// description with other clients. The thread can block on the caller, so
+/// nothing joins it before it has finished.
 pub(crate) struct StdioRelay {
     endpoint: Option<OwnedFd>,
-    pid: Option<nix::libc::pid_t>,
+    copier: Option<JoinHandle<io::Result<()>>>,
+    input: bool,
+    stop: Arc<AtomicBool>,
 }
 
 impl StdioRelay {
     pub(crate) fn new(caller: RawFd, input: bool) -> io::Result<Self> {
-        Self::until(caller, input, Instant::now() + Duration::from_secs(5))
-    }
-
-    fn until(caller: RawFd, input: bool, deadline: Instant) -> io::Result<Self> {
-        super::pipe::remaining(deadline, None, "stdio relay setup")?;
-        let _guard = fork_guard();
-        if unsafe { nix::libc::fcntl(caller, nix::libc::F_GETFL) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let (read, write) = io::pipe()?;
-        let (mut ready, report) = io::pipe()?;
-        let (parent, child) = if input {
-            (OwnedFd::from(read), OwnedFd::from(write))
+        // SAFETY: the caller keeps its descriptor open during this call.
+        let caller = unsafe { BorrowedFd::borrow_raw(caller) }.try_clone_to_owned()?;
+        let (read, write) = pipe()?;
+        let (endpoint, source, sink) = if input {
+            (read.into(), caller, write.into())
         } else {
-            (OwnedFd::from(write), OwnedFd::from(read))
+            (write.into(), read.into(), caller)
         };
-        let source = if input { caller } else { child.as_raw_fd() };
-        let target = if input { child.as_raw_fd() } else { caller };
-        prepare_fork()?;
-        let parent_pid = unsafe { nix::libc::getpid() };
-        let pid = unsafe { nix::libc::fork() };
-        if pid < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if pid == 0 {
-            // The fork-only copier carries neither a lease nor containment
-            // authority, and never calls an allocator or inherited lock.
-            unsafe {
-                if !place(&[source, target, report.as_raw_fd()]) {
-                    nix::libc::_exit(1);
-                }
-                prepare_stdio();
-                loop {
-                    if nix::libc::write(2, b"R".as_ptr().cast(), 1) == 1 {
-                        break;
-                    }
-                    if nix::errno::Errno::last_raw() != nix::libc::EINTR {
-                        nix::libc::_exit(1);
-                    }
-                }
-                nix::libc::close(2);
-                copy_stdio(parent_pid);
-            }
-        }
-        drop(_guard);
-        drop((child, report));
-        let relay = Self {
-            endpoint: Some(parent),
-            pid: Some(pid),
-        };
-        super::pipe::nonblocking(&relay, "stdio relay")?;
-        super::pipe::nonblocking(&ready, "stdio relay setup")?;
-        let mut answer = [0];
-        if super::pipe::read(&mut ready, &mut answer, deadline, None, "stdio relay setup")? != 1
-            || answer != *b"R"
-        {
-            return Err(io::Error::other("stdio relay setup failed"));
-        }
-        Ok(relay)
+        super::pipe::nonblocking(&endpoint, "stdio relay")?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let copier = std::thread::Builder::new()
+            .name("stdio".into())
+            .spawn(move || copy_stdio(source.into(), sink.into(), input, &stopped))?;
+        Ok(Self {
+            endpoint: Some(endpoint),
+            copier: Some(copier),
+            input,
+            stop,
+        })
     }
 
+    /// End the input, or the output once what was written is copied.
     pub(crate) fn close(&mut self) {
         self.endpoint.take();
+        if self.input {
+            self.stop.store(true, Ordering::Release);
+        }
     }
 
     pub(crate) fn finished(&mut self) -> io::Result<bool> {
-        let Some(pid) = self.pid else { return Ok(true) };
-        let status = loop {
-            match waitpid(Pid::from_raw(pid), Some(WaitPidFlag::WNOHANG)) {
-                Err(Errno::EINTR) => {}
-                result => break result?,
-            }
-        };
-        if status == WaitStatus::StillAlive {
+        if self
+            .copier
+            .as_ref()
+            .is_some_and(|copier| !copier.is_finished())
+        {
             return Ok(false);
         }
-        self.pid.take();
-        if matches!(status, WaitStatus::Exited(_, 0)) {
-            Ok(true)
-        } else {
-            Err(io::Error::other("stdio relay failed"))
+        self.copier.take().map_or(Ok(true), |copier| {
+            copier
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("stdio relay failed")))
+                .map(|()| true)
+        })
+    }
+}
+
+/// Whether to read the caller's input now, after waiting up to 100 ms: a
+/// blocked read would take input typed after the command ended. A background
+/// job's read fails at once. `select`, unlike `poll`, handles `/dev/tty`.
+fn readable(source: &File) -> io::Result<bool> {
+    if source.as_raw_fd() as usize >= FD_SETSIZE
+        || nix::unistd::tcgetpgrp(source).is_ok_and(|group| group != nix::unistd::getpgrp())
+    {
+        return Ok(true);
+    }
+    let mut set = FdSet::new();
+    set.insert(source.as_fd());
+    match select(None, &mut set, None, None, &mut TimeVal::milliseconds(100)) {
+        Ok(ready) => Ok(ready > 0),
+        Err(Errno::EINTR) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn copy_stdio(mut source: File, mut sink: File, input: bool, stop: &AtomicBool) -> io::Result<()> {
+    // With SIGTTIN and SIGTTOU blocked, a background job's read fails and its
+    // write succeeds; neither stops the job.
+    SigSet::all().thread_block()?;
+    let mut bytes = [0u8; 16384];
+    loop {
+        while input && !readable(&source)? {
+            if stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+        }
+        let count = super::pipe::read(&mut source, &mut bytes, None, Some(stop), "stdio relay")?;
+        if count == 0 {
+            return Ok(());
+        }
+        let mut rest = &bytes[..count];
+        while !rest.is_empty() {
+            super::pipe::check_cancel(stop)?;
+            match sink.write(rest) {
+                Ok(written) => rest = &rest[written..],
+                Err(error) => match error.kind() {
+                    io::ErrorKind::BrokenPipe => return Ok(()),
+                    io::ErrorKind::Interrupted => {}
+                    io::ErrorKind::WouldBlock => super::pipe::wait_ready(
+                        Some(sink.as_fd()),
+                        PollFlags::POLLOUT,
+                        None,
+                        Some(stop),
+                        "stdio relay",
+                    )?,
+                    _ => return Err(error),
+                },
+            }
         }
     }
 }
@@ -246,7 +183,7 @@ impl StdioRelay {
 pub(crate) fn diagnostic(message: impl std::fmt::Display) {
     let deadline = Instant::now() + Duration::from_secs(1);
     let _ = (|| -> io::Result<()> {
-        let mut relay = StdioRelay::until(2, false, deadline)?;
+        let mut relay = StdioRelay::new(2, false)?;
         super::pipe::write_all(
             &mut relay,
             // One record per line: interpolated text, a tool's stderr
@@ -293,112 +230,7 @@ impl Write for StdioRelay {
 
 impl Drop for StdioRelay {
     fn drop(&mut self) {
-        self.close();
-        if let Some(pid) = self.pid.take() {
-            let pid = Pid::from_raw(pid);
-            let _ = kill(pid, Signal::SIGKILL);
-            while waitpid(pid, None) == Err(Errno::EINTR) {}
-        }
-    }
-}
-
-extern "C" fn stdio_tick(_: nix::libc::c_int) {}
-
-unsafe fn prepare_stdio() {
-    unsafe {
-        let mut action: nix::libc::sigaction = std::mem::zeroed();
-        nix::libc::sigemptyset(&mut action.sa_mask);
-        action.sa_sigaction = nix::libc::SIG_DFL;
-        for signal in 1..32 {
-            nix::libc::sigaction(signal, &action, std::ptr::null_mut());
-        }
-        action.sa_sigaction = nix::libc::SIG_IGN;
-        for signal in [nix::libc::SIGPIPE, nix::libc::SIGTTIN, nix::libc::SIGTTOU] {
-            nix::libc::sigaction(signal, &action, std::ptr::null_mut());
-        }
-        action.sa_sigaction = stdio_tick as extern "C" fn(nix::libc::c_int) as usize;
-        if nix::libc::sigaction(nix::libc::SIGALRM, &action, std::ptr::null_mut()) < 0 {
-            nix::libc::_exit(1);
-        }
-        let mut mask = std::mem::zeroed();
-        nix::libc::sigemptyset(&mut mask);
-        nix::libc::sigprocmask(nix::libc::SIG_SETMASK, &mask, std::ptr::null_mut());
-        // Interrupt a blocked caller read/write after abrupt client death.
-        // Otherwise a copier could retain a shell endpoint indefinitely.
-        let interval = nix::libc::timeval {
-            tv_sec: 0,
-            tv_usec: 100_000,
-        };
-        let timer = nix::libc::itimerval {
-            it_interval: interval,
-            it_value: interval,
-        };
-        if nix::libc::setitimer(nix::libc::ITIMER_REAL, &timer, std::ptr::null_mut()) < 0 {
-            nix::libc::_exit(1);
-        }
-    }
-}
-
-unsafe fn copy_stdio(parent: nix::libc::pid_t) -> ! {
-    let mut bytes = [0u8; 16384];
-    loop {
-        if unsafe { nix::libc::getppid() } != parent {
-            unsafe { nix::libc::_exit(0) }
-        }
-        let read = unsafe { nix::libc::read(0, bytes.as_mut_ptr().cast(), bytes.len()) };
-        if read == 0 {
-            unsafe { nix::libc::_exit(0) }
-        }
-        if read < 0 {
-            let error = nix::errno::Errno::last_raw();
-            if error == nix::libc::EINTR {
-                continue;
-            }
-            if error == nix::libc::EAGAIN {
-                let mut poll = nix::libc::pollfd {
-                    fd: 0,
-                    events: nix::libc::POLLIN,
-                    revents: 0,
-                };
-                unsafe { nix::libc::poll(&mut poll, 1, -1) };
-                continue;
-            }
-            unsafe { nix::libc::_exit(1) }
-        }
-        let mut written = 0;
-        while written < read as usize {
-            if unsafe { nix::libc::getppid() } != parent {
-                unsafe { nix::libc::_exit(0) }
-            }
-            let count = unsafe {
-                nix::libc::write(
-                    1,
-                    bytes[written..read as usize].as_ptr().cast(),
-                    read as usize - written,
-                )
-            };
-            if count > 0 {
-                written += count as usize;
-                continue;
-            }
-            let error = nix::errno::Errno::last_raw();
-            if error == nix::libc::EINTR {
-                continue;
-            }
-            if error == nix::libc::EPIPE {
-                unsafe { nix::libc::_exit(0) }
-            }
-            if error == nix::libc::EAGAIN {
-                let mut poll = nix::libc::pollfd {
-                    fd: 1,
-                    events: nix::libc::POLLOUT,
-                    revents: 0,
-                };
-                unsafe { nix::libc::poll(&mut poll, 1, -1) };
-                continue;
-            }
-            unsafe { nix::libc::_exit(1) }
-        }
+        self.stop.store(true, Ordering::Release);
     }
 }
 
