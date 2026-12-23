@@ -220,9 +220,9 @@ fn remove_vars(command: &mut Command, prefix: &str) {
     }
 }
 
-/// `clean` and `box prune` retire every dead box on the host. A test runs
-/// them only under this lock, so a test holding it (from an owner's SIGKILL
-/// to its own `box prune`) keeps its leftover until then.
+/// `clean` retires every dead box on the host. A test runs it only under
+/// this lock, so a test holding it (from an owner's SIGKILL to its own `box
+/// down`) keeps its leftover until then.
 static MAINTENANCE: Mutex<()> = Mutex::new(());
 
 pub fn hold_maintenance() -> MutexGuard<'static, ()> {

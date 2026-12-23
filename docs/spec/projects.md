@@ -6,7 +6,7 @@ Owns the pi layer, detached project owners, the Rex relay, project configuration
 
 - **Command:** `pinfold [-p NAME] -- CMD [args…]` runs the complete literal argv in the image, including empty arguments and `--help`. No shell or implicit agent is added.
 - **State:** A project stores host state under `~/.local/state/pinfold/projects/<name>/`, a persistent `pin-<name>-home` disk at `/home/pinfold`, and a persistent project disk `pin-<name>-project` at `/work` (`<name>` is the project name). Agent settings, sessions, and caches sit at their default paths in the home disk.
-- **Project disk:** A new project disk starts empty; code enters by cloning or initializing in the box, or via `pinfold cp`. Export, `disk rm`, and `clean --idle` take every folder in `/work`. Configured folders appear at their guest paths.
+- **Project disk:** A new project disk starts empty; code enters by cloning or initializing in the box, or via `pinfold cp`. Export, `disk rm`, and `rm` take every folder in `/work`. Configured folders appear at their guest paths.
 - **Detached owner and lifetime:** One detached owner serves a named project host-wide, independently of `HOME` and XDG roots. A session ends when its command returns or its client disconnects. A departed session's command group is asked to stop ([runtime.md](runtime.md)), even while a keep request retains the box. With no session or keep request, the owner closes admission and tears down the box. Bootstrap death or a final departure racing a join, keep, or stop never admits two writable generations.
 - **Startup:** The project's box is named `pin-<name>`, so its claim is what every command looks up. After bootstrap validation, the owner claims that name and publishes control before runtime checks and image leasing. An existing name record refuses.
 - **Keep and stop:** `pinfold start [NAME]` keeps the project box past its last session; repeated matching starts succeed. On success `start` prints one stderr line — `pinfold start: started` or `pinfold start: already running` — before any Rex lines. `pinfold stop [NAME]` targets the observed generation and succeeds only after teardown or confirmed absence, printing on stderr `pinfold stop: stopped` or `pinfold stop: no box running for <name>`, then any other running project boxes by name and how to stop one. `stop` never stops a replacement. Both take at most a project name and print nothing to stdout on success. Listing and lookup never start a box. A silent owner has a 10-second control deadline; timeout leaves ownership intact. The last client and `stop` wait for acknowledged, owner-bounded teardown (not the control deadline) and remain signal-cancellable. Teardown failure is reported as `teardown-failed` on stderr and in the run record. After an unclean stop ([box.md](box.md#box-up)), `stop` and the last client report it on stderr; `stop` exits `125`, and the client keeps its command's status.
@@ -155,7 +155,8 @@ Resolution follows symlinked ancestors, including missing suffixes. `-- CMD` and
 | `pinfold profile [list]` | List profiles (editable directory or built-in) | [images.md](images.md#profiles) |
 | `pinfold profile new NAME [--from PROFILE]` | Copy a profile to edit as files | [images.md](images.md#profiles) |
 | `pinfold disk list\|rm\|resize\|export … [--json]` | List, remove, resize, or export managed disks | [storage.md](storage.md) |
-| `pinfold clean [--dry-run] [--idle AGE (NAME\|--all-projects)]` | Reclaim unused disk space | [operations.md](operations.md#maintenance) |
+| `pinfold clean [--dry-run]` | Reclaim unused disk space | [operations.md](operations.md#maintenance) |
+| `pinfold rm NAME [--yes]` | Delete a project's disks, images, and state | [operations.md](operations.md#image-rm-clean-and-rm) |
 | `pinfold doctor [NAME] [--artifacts]` | Diagnose host and optional project, or list artifact pins | [doctor](#list-and-doctor), [operations.md](operations.md#maintenance) |
 | `pinfold update [--check]` | Check for a release, or download and install it | [operations.md](operations.md#updates) |
 | `pinfold config [NAME] [--json]` | Selected project settings and image | [Configuration](#configuration) |
@@ -172,7 +173,7 @@ Resolution follows symlinked ancestors, including missing suffixes. `-- CMD` and
 - **Literal separator (`--`):** The first top-level `--` introduces literal command argv; subsequent arguments are never interpreted as pinfold help. Bare `pinfold --` or an empty command name exits `125` before project setup.
 - **UTF-8:** Arguments must be UTF-8.
 - **Output and escaping:** Report commands use human output unless `--json` is requested, even when stdout is redirected. The box protocol and guest stdio retain their own output contracts. Host paths and box text in human reports and diagnostics are control-character escaped; JSON uses normal serialization.
-- **`SIGPIPE`:** When stdout's reader closes early, `box`, `disk`, `image`, `clean`, `build`, and `update` finish their work quietly with their own exit status. Other commands, and every command's help, die of `SIGPIPE` (or exit `141` where blocked) without a diagnostic.
+- **`SIGPIPE`:** When stdout's reader closes early, `box`, `disk`, `image`, `clean`, `rm`, `build`, and `update` finish their work quietly with their own exit status. Other commands, and every command's help, die of `SIGPIPE` (or exit `141` where blocked) without a diagnostic.
 - **`start` and `stop`:** Take at most a project name; neither prints to stdout on success. A project infrastructure failure exits `125`.
 
 ### `list` and `doctor`

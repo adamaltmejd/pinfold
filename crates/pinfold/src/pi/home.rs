@@ -117,7 +117,7 @@ pub(crate) fn run(
     runtime.block_on(async {
         let mut signals = Signals::new()?;
         let result = async {
-            // Held through the record's publication: `clean --idle` cannot remove
+            // Held through the record's publication: `rm` cannot remove
             // the state before the box claims its disk, and no start joins.
             let Some(_ownership) = session::home_ownership(project_name, &mut signals).await? else {
                 let line = format!(
@@ -138,7 +138,7 @@ pub(crate) fn run(
             let steps = steps
                 .as_deref()
                 .map_err(|name| failed(format!("{name}: path-not-utf8")))?;
-            state::record_run(project_name)?;
+            state::create_state(project_name)?;
             state::remove_home_record(id)?;
             let plan = launch::home_plan(config, id, image)?;
             eprintln!("pinfold: running home.sh in a box");

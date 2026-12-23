@@ -1262,7 +1262,10 @@ async fn take_claim(
         return Err(refused(
             plan,
             RefusalReason::NameInUse,
-            "the box's last owner ended uncleanly; `pinfold box prune` or `pinfold clean` resolves it".to_string(),
+            format!(
+                "the box's last owner ended uncleanly; `pinfold box down {}` resolves it",
+                plan.name
+            ),
         ));
     }
     claim

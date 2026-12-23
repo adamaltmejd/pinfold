@@ -1,5 +1,5 @@
 //! Guarantee 8: if the owner dies the box loses its way out, its claim
-//! stays unclean until a prune, and the leftover can be removed.
+//! stays unclean until `box down`, and the leftover can be removed.
 
 use e2e::{
     Answer, COMMAND, Client, Fixture, Held, Leftover, Project, TestEnv, base_image, box_name,
@@ -9,13 +9,13 @@ use serde_json::json;
 
 #[test]
 fn losing_the_owner_fails_closed() {
-    // Sabotage (run): skip `core_clean::prune_boxes` in cli.rs's `prune`. The
+    // Sabotage (not run): skip `remove_orphan` in core/box.rs's `down`. The
     // other root then still lists the leftover. Sabotage (run):
     // in core/ownership.rs's `Claim::prepare`, retire an old record again
     // instead of refusing, and drop the record check before it in
     // core/box.rs's `take_claim`. The restart then comes ready. The other root
     // seeing the owner alive before the kill, and the name coming up again
-    // after the prune, are the positive controls.
+    // after `box down`, are the positive controls.
     let image = base_image();
     let env = TestEnv::new("owner");
     // A second state root, created before the hold below.
@@ -83,7 +83,7 @@ fn losing_the_owner_fails_closed() {
         "{}",
         listed[0]
     );
-    // A restart of the name is refused until a prune.
+    // A restart of the name is refused until `box down`.
     match env.start(&spec) {
         Ok(up) => panic!("came ready over an unclean claim: {}", up.ready()),
         Err(line) => assert_eq!(
@@ -92,9 +92,9 @@ fn losing_the_owner_fails_closed() {
             "{line}"
         ),
     }
-    // The prune removes the leftover.
-    let pruned = run(other.command().args(["box", "prune"]), COMMAND);
-    assert_eq!(pruned.code, 0, "{pruned:?}");
+    // `box down` removes the leftover, from the other root too.
+    let down = run(other.command().args(["box", "down", &name]), COMMAND);
+    assert_eq!(down.code, 0, "{down:?}");
     assert!(other.listed(leftover.run_id()).is_empty());
     drop(hold);
     drop(leftover);

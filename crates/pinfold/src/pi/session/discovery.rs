@@ -100,13 +100,19 @@ pub(super) async fn locked_discovery(
     Ok((launch, deadline, discovered))
 }
 
-/// Under launch ownership, find the live owner. A dead claim on the name or
-/// the project's disks (an export's) refuses a launch; `stop` (`resolve`)
-/// retires it. Also returns whether it removed an orphan box.
+/// Under launch or exclusive project ownership, find the live owner. An
+/// unfinished `rm`, or a dead claim on the name or the project's disks (an
+/// export's), refuses a launch; `stop` and `rm` (`resolve`) retire the claim.
+/// Also returns whether it removed an orphan box.
 pub(super) fn discover(
     project: &str,
     resolve: bool,
 ) -> io::Result<(Option<ownership::Record>, bool)> {
+    if !resolve && state::removing(project)? {
+        return Err(io::Error::other(format!(
+            "project-removing: an earlier `pinfold rm {project}` did not finish; run it again"
+        )));
+    }
     let name = state::box_name(project);
     let disks = state::disk_names(project);
     let (mut live, mut removed) = (None, false);

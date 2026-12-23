@@ -67,7 +67,7 @@ fn hide_claim(name: &str) -> Vec<(PathBuf, PathBuf)> {
 #[test]
 fn disks_persist_and_attach_exclusively() {
     // Sabotage (run): delete the `disk-unclean` refusal in core/disk.rs's
-    // `claim`. The read-only attachment after the prune then comes ready.
+    // `claim`. The read-only attachment after `box down` then comes ready.
     // Sabotage (run): open each writable root in init's
     // `unmount` instead of at mount; PID 1 cannot open the private root.
     // Sabotage (run): stop init's `trim` after its first range. One range
@@ -117,7 +117,7 @@ fn disks_persist_and_attach_exclusively() {
     );
     assert_eq!(write.code, 0, "{write:?}");
 
-    // The dead writer's claim pins the disk until a prune retires it; then
+    // The dead writer's claim pins the disk until `box down` retires it; then
     // the disk is unclean until a writable run ends.
     let reader = box_name("attach-reader");
     let hold = hold_maintenance();
@@ -161,8 +161,8 @@ fn disks_persist_and_attach_exclusively() {
         "{}",
         lines[0]
     );
-    let pruned = run(env.command().args(["box", "prune"]), COMMAND);
-    assert_eq!(pruned.code, 0, "{pruned:?}");
+    let down = run(env.command().args(["box", "down", writer_name]), COMMAND);
+    assert_eq!(down.code, 0, "{down:?}");
     assert_eq!(
         refusal(env.start(&spec(&reader, &disk, true))),
         "disk-unclean"
@@ -242,7 +242,7 @@ fn disks_persist_and_attach_exclusively() {
     // removes the running box's disk. With a shared probe instead, it
     // removes the read-only box's.
     let refused_unclaimed = |name: &str| {
-        // Another test's prune would sweep the box's sockets meanwhile.
+        // Another test's `clean` would sweep the box's sockets meanwhile.
         let _hold = hold_maintenance();
         let hidden = hide_claim(name);
         for (code, lines) in [rm(&env), resize(&env, "3G")] {

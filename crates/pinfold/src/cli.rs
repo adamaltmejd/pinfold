@@ -5,6 +5,7 @@ mod config;
 mod disk;
 mod image;
 mod profile;
+mod rm;
 
 pub use boxes::{project_cp, project_events, project_stat, run};
 pub use build::build;
@@ -13,6 +14,7 @@ pub use config::{config, doctor};
 pub use disk::disk;
 pub use image::image;
 pub use profile::profile;
+pub use rm::rm;
 
 use std::collections::BTreeSet;
 use std::io::{self, Write};
@@ -298,7 +300,8 @@ Project (pass NAME, -p NAME, or set PINFOLD_PROJECT; list takes none)
 
 Maintenance
   doctor          Check the runtime, project setup and disk use
-  clean           Reclaim unused space and idle project state/disks
+  clean           Reclaim unused space
+  rm              Remove a project's disks, images and state
   update          Check for or install a release
 
 Advanced
@@ -324,7 +327,8 @@ pinfold image rm NAME [--json]
 pinfold profile
 pinfold profile list
 pinfold profile new NAME [--from PROFILE]
-pinfold clean [--dry-run] [--idle AGE (NAME|--all-projects)]   AGE is a whole number and s, m, h or d, like 30d
+pinfold clean [--dry-run]
+pinfold rm NAME [--yes]
 pinfold doctor [NAME] [--artifacts]
 pinfold update [--check]
 pinfold config [NAME] [--json]
@@ -341,7 +345,6 @@ pinfold box cp BOX [--force|-f] SRC DST
 pinfold box stat BOX
 pinfold box down BOX
 pinfold box list --label KEY[=VALUE]…
-pinfold box prune
 pinfold box inspect RUN";
 
 pub fn report(verb: &str, result: io::Result<i32>) -> i32 {

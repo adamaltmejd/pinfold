@@ -467,7 +467,7 @@ pub(crate) fn guest_path(path: &Path) -> PathBuf {
 }
 
 /// Refuse a caller label in pinfold's `dev.pinfold.` namespace:
-/// `dev.pinfold.owner` drives `list`'s owner and `prune`, and the identity
+/// `dev.pinfold.owner` drives `list`'s owner, and the identity
 /// labels name the image.
 pub fn check_reserved_labels(labels: &BTreeMap<String, String>) -> Result<(), String> {
     match labels.keys().find(|key| key.starts_with("dev.pinfold.")) {

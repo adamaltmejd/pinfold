@@ -600,7 +600,7 @@ fn read_catalog() -> io::Result<Catalog> {
     Ok(catalog)
 }
 
-fn image_dir(id: &str) -> io::Result<PathBuf> {
+pub(crate) fn image_dir(id: &str) -> io::Result<PathBuf> {
     Ok(store()?.join(digest_hex(id)?))
 }
 
