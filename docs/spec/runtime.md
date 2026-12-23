@@ -14,7 +14,7 @@ Preflight refuses box startup with `reason: "runtime"` and one of these tokens:
 | `entitlement` | Binary not signed with `com.apple.security.virtualization` |
 | `apfs` | State root not on APFS (required for `/tmp` cloning) |
 
-There is no unsigned fallback; the release binary is signed and `update` installs it unchanged. Inventory and cleanup remain available on older macOS.
+There is no unsigned fallback; the release binary is signed. Inventory and cleanup remain available on older macOS.
 
 Cancellation reaps preparation helpers and joins startup, proxy, and diagnostic workers before completed teardown, except a host DNS lookup still in the system resolver (see [proxy.md](proxy.md) for the lookup timeout, concurrency cap, and abandonment contract). Unmount has a `30 s` absolute deadline.
 
@@ -110,7 +110,7 @@ A box's wall clock tracks the host's; no guest process uses the network for time
 - When a project client departs, its unprivileged guest helper sends `SIGTERM` to that command's process group, then `SIGKILL` `2 s` later if it remains. A terminal departure first closes its PTY master, hanging up the guest terminal.
 - Client signals, Leave after a signal, lease EOF, and control connection loss are departures. The guest helper watches connection loss independently of command I/O. Helper setup or relay failure also ends the command group and reaps its leader.
 - The process group comes from the helper's own child, never workload data. Other sessions, the helper, and the relay are untouched.
-- A command that closes its terminal keeps running, and its status is its own; the guest terminal stays open until it exits or its client departs.
+- A command that closes its terminal keeps running, and its status is its own; the guest terminal stays open until it exits or its project client departs.
 - Everything a command wrote before it exited reaches a caller that keeps reading, however slowly. Closing a non-TTY output, cancellation, or departure ends delivery at once.
 - Normal command completion leaves background children running. Output that is still open `1 s` after exit ends with what its pipe or terminal then holds; pinfold cannot tell a background child's bytes there from the command's. Later output is discarded. pinfold does not signal a surviving process holding output or a terminal, and its guest relay ends when the last such descriptor closes.
 - For `box exec` and project commands, the caller receives the command's status once that output is delivered.

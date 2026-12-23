@@ -191,7 +191,6 @@ pub(super) fn spawn_owner(
     snapshot: &Snapshot,
     values: &crate::core::plan::Values,
     launch: &File,
-    executable: &File,
     maintenance: &File,
 ) -> io::Result<(UnixStream, Diagnostics)> {
     let (client, owner) = {
@@ -203,7 +202,6 @@ pub(super) fn spawn_owner(
     let descriptors = [
         owner.as_raw_fd(),
         launch.as_raw_fd(),
-        executable.as_raw_fd(),
         maintenance.as_raw_fd(),
     ];
     let guard = crate::core::process::fork_guard();
@@ -211,6 +209,7 @@ pub(super) fn spawn_owner(
     let mut command = Command::new(std::env::current_exe()?);
     command
         .arg("__project-owner")
+        .arg(env!("CARGO_PKG_VERSION"))
         .args(descriptors.map(|fd| fd.to_string()))
         .env_clear()
         .envs(snapshot.owner_environment(values))

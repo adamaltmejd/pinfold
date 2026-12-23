@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Output};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -282,7 +282,6 @@ impl Listener {
 
 pub(crate) trait CommandGuard {
     fn spawn_guarded(&mut self) -> io::Result<Child>;
-    fn output_guarded(&mut self) -> io::Result<Output>;
 }
 
 pub(crate) trait AsyncCommandGuard {
@@ -300,12 +299,6 @@ impl CommandGuard for Command {
     fn spawn_guarded(&mut self) -> io::Result<Child> {
         let _guard = fork_guard();
         self.spawn()
-    }
-
-    fn output_guarded(&mut self) -> io::Result<Output> {
-        self.stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        self.spawn_guarded()?.wait_with_output()
     }
 }
 

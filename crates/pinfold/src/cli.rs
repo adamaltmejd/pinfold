@@ -302,7 +302,6 @@ Maintenance
   doctor          Check the runtime, project setup and disk use
   clean           Reclaim unused space
   rm              Remove a project's disks, images and state
-  update          Check for or install a release
 
 Advanced
   profile         List profiles, or copy one to customize
@@ -330,7 +329,6 @@ pinfold profile new NAME [--from PROFILE]
 pinfold clean [--dry-run]
 pinfold rm NAME [--yes]
 pinfold doctor [NAME] [--artifacts]
-pinfold update [--check]
 pinfold config [NAME] [--json]
 pinfold config edit [NAME]
 pinfold events [NAME] [--follow]

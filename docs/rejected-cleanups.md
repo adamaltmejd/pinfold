@@ -15,7 +15,7 @@ An audit adds what it rejects and deletes a line once the code it names is gone.
 ## Behavior or wire format would change
 
 - Drop `Drop for Daemon` in `init/builder.rs`: init aborts on panic; until then it is the only cleanup.
-- Drop the session frame's `version`: `update` refuses while an owner runs.
+- Drop the session frame's `version`: a client can no longer meet an owner of another version; today Homebrew can upgrade pinfold under a live one.
 - Drop `serde(default)` on the claim record's `images`: no owner that omits the field can still be running.
 - Drop `Image.sources`, which `catalog.json` only records: a spec change to the catalog.
 - Store `session_snapshot.rs`'s `Bytes` as `Vec<u8>` instead of hex: admission stops using JSON.

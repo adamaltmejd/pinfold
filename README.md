@@ -28,21 +28,7 @@ With [Homebrew](https://brew.sh):
 brew install adamaltmejd/tap/pinfold
 ```
 
-Or download the `aarch64-apple-darwin` binary and `SHA256SUMS` from [GitHub Releases](https://github.com/adamaltmejd/pinfold/releases), verify, and install:
-
-```sh
-shasum -a 256 -c --ignore-missing SHA256SUMS
-mkdir -p ~/.local/bin
-install -m 0755 pinfold-*-aarch64-apple-darwin ~/.local/bin/pinfold
-```
-
-The binary is ad-hoc signed, not notarized. Clear quarantine after a browser download:
-
-```sh
-xattr -d com.apple.quarantine ~/.local/bin/pinfold
-```
-
-Upgrade later with `brew upgrade pinfold` (or `pinfold update` for manual installs; `--check` checks without installing—stop running boxes first).
+Upgrade later with `brew upgrade pinfold` (stop running boxes first).
 
 ## Quickstart
 
@@ -183,7 +169,6 @@ pinfold disk list|rm|resize|export        # manage persistent project disks
 pinfold clean [--dry-run]                 # reclaim unused images and build state
 pinfold rm NAME [--yes]                   # delete a project's disks, images and state
 pinfold doctor [NAME]                     # check environment and artifacts
-pinfold update [--check]                  # update pinfold
 ```
 
 Run `pinfold --help` or `pinfold <command> --help` for full usage.
@@ -214,6 +199,7 @@ pinfold rm myproj
   scripts/sign.sh target/release/pinfold
   install -m 0755 target/release/pinfold ~/.local/bin/pinfold
   ```
+  Update such an install by rebuilding; `PINFOLD_NO_UPDATE_CHECK=1` silences the notice that names `brew`.
 - **Rex terminal integration:** If you install the Linux Rex server in your profile and run `pinfold start NAME` inside the Mac Rex app (with Remote Control off), pinfold relays the guest session into Rex, where clicking a `localhost` URL forwards it to your Mac browser. See [docs/spec/projects.md#rex-relay](docs/spec/projects.md#rex-relay).
 - **Fake-IP DNS proxies:** The proxy blocks destinations in `198.18.0.0/15`. If you use a host fake-IP proxy (such as Surge or Clash), disable fake-IP for pinfold's hosts.
 - **State and specification:** Disks and runtime state live under `~/.local/state/pinfold` (requires APFS). For the full specification—including the programmatic `pinfold box` / `pinfold image` interface, disk internals, memory management, threat model, and guarantees—see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

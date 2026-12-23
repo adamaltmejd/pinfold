@@ -158,7 +158,6 @@ Resolution follows symlinked ancestors, including missing suffixes. `-- CMD` and
 | `pinfold clean [--dry-run]` | Reclaim unused disk space | [operations.md](operations.md#maintenance) |
 | `pinfold rm NAME [--yes]` | Delete a project's disks, images, and state | [operations.md](operations.md#image-rm-clean-and-rm) |
 | `pinfold doctor [NAME] [--artifacts]` | Diagnose host and optional project, or list artifact pins | [doctor](#list-and-doctor), [operations.md](operations.md#maintenance) |
-| `pinfold update [--check]` | Check for a release, or download and install it | [operations.md](operations.md#updates) |
 | `pinfold config [NAME] [--json]` | Selected project settings and image | [Configuration](#configuration) |
 | `pinfold config edit [NAME]` | Create project config if missing and open in `$VISUAL` or `$EDITOR` | [Configuration](#configuration) |
 | `pinfold events [NAME] [--follow]` | Newest egress events for the project's running or latest box | [box.md](box.md#run-records) |
@@ -173,7 +172,7 @@ Resolution follows symlinked ancestors, including missing suffixes. `-- CMD` and
 - **Literal separator (`--`):** The first top-level `--` introduces literal command argv; subsequent arguments are never interpreted as pinfold help. Bare `pinfold --` or an empty command name exits `125` before project setup.
 - **UTF-8:** Arguments must be UTF-8.
 - **Output and escaping:** Report commands use human output unless `--json` is requested, even when stdout is redirected. The box protocol and guest stdio retain their own output contracts. Host paths and box text in human reports and diagnostics are control-character escaped; JSON uses normal serialization.
-- **`SIGPIPE`:** When stdout's reader closes early, `box`, `disk`, `image`, `clean`, `rm`, `build`, and `update` finish their work quietly with their own exit status. Other commands, and every command's help, die of `SIGPIPE` (or exit `141` where blocked) without a diagnostic.
+- **`SIGPIPE`:** When stdout's reader closes early, `box`, `disk`, `image`, `clean`, `rm`, and `build` finish their work quietly with their own exit status. Other commands, and every command's help, die of `SIGPIPE` (or exit `141` where blocked) without a diagnostic.
 - **`start` and `stop`:** Take at most a project name; neither prints to stdout on success. A project infrastructure failure exits `125`.
 
 ### `list` and `doctor`

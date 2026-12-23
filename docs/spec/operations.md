@@ -1,6 +1,6 @@
 # Operations
 
-Owns maintenance, cleanup, project removal, project and executable locks, self-updates, and pinned host and guest artifacts. Back to [ARCHITECTURE.md](../ARCHITECTURE.md).
+Owns maintenance, cleanup, project removal, project locks, the update notice, and pinned host and guest artifacts. Back to [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 ## Maintenance
 
@@ -12,7 +12,7 @@ Automatic passes never prompt:
 
 - **After a build:** Keep only the newest build per repository (profile, project, agent, or caller image name), ordered by tag. Remove older builds' tags; an image goes with its last tag, along with its dangling layers. An image a box still uses keeps its last tag and pins only itself; usage is read from every box claim, including dead owners'. A caller build created in the last hour stays so the ref named by its `built` line can still start; past the hour, the newest-build rule applies.
 - **Daily pass:** Runs at most once a day at the start of a working command. It prunes leftover sockets named by no claim, artifact `<name>/<version>` directories named by no pin (`init/` aside), builds older than each repository's newest (the after-build rule, applied even when no build follows), and inactive runs' records (below).
-  - **Skipped by:** `--version`, `--help`, `doctor`, `config`, `cp`, `events`, `list`, `stat`, `profile`, `profile list`, `update`, `box list`, `box down`, `box inspect`, `box stat`, `box cp`, `clean`, `rm`, `stop`, and the private owner entrypoint.
+  - **Skipped by:** `--version`, `--help`, `doctor`, `config`, `cp`, `events`, `list`, `stat`, `profile`, `profile list`, `box list`, `box down`, `box inspect`, `box stat`, `box cp`, `clean`, `rm`, `stop`, and the private owner entrypoint.
   - **`box up`:** Runs after admission, before startup preparation; an admission refusal runs no pass.
   - **Project commands:** Defer until their session lease has ended.
   - **`start`:** Runs after keep is committed, without a client lease.
@@ -49,19 +49,15 @@ A run is inactive when its generation owns no lifetime lock. An inactive run's d
 
 A launch holds shared project ownership from before its box starts through teardown. Deleting project state or caches requires exclusive project ownership and fresh eligibility checks while holding it; a cleanup measurement does not authorize a later deletion.
 
-A detached owner's box holds shared project-maintenance ownership through teardown, including while kept without clients, so `rm` refuses its project. Completed teardown releases it before the owner releases its name or acknowledges teardown. The owner holds shared executable ownership until it exits.
+A detached owner's box holds shared project-maintenance ownership through teardown, including while kept without clients, so `rm` refuses its project. Completed teardown releases it before the owner releases its name or acknowledges teardown.
 
 ## Updates
 
-`pinfold update --check` reports whether a newer stable GitHub release is available. `pinfold update` downloads its host binary and `SHA256SUMS` from `adamaltmejd/pinfold` over HTTPS, verifies the binary, and atomically replaces the resolved executable. Command symlinks stay intact. Failed verification or installation leaves the installed binary intact.
+Releases install and upgrade with Homebrew. A project start whose executable changed version after its client began refuses as `executable-replaced`; rerun it.
 
-Neither command needs a runtime or runs maintenance. There is no downgrade, automatic installation, or privilege escalation. An executable under Cargo's `target/.../debug` or `target/.../release` is not replaced.
+Before interactive `pinfold -- CMD` launches (stdin, stdout, and stderr all terminals), pinfold checks at most once per 24 hours and prints an update notice naming `brew upgrade pinfold` on stderr. The request has a 1-second total timeout. Failed checks are silent and count toward the interval. Top-level help and version, development builds, and noninteractive commands do not check.
 
-Working host commands hold a shared lock on their executable for their lifetime. Installation requires an exclusive lock (`flock`) and refuses as `update-busy` while another working command is active, including across XDG state roots. A process whose executable was replaced before it acquired the lock must be rerun. Checksum failures name `checksum-mismatch`; development builds name `development-build`.
-
-Before interactive `pinfold -- CMD` launches (stdin, stdout, and stderr all terminals), pinfold checks at most once per 24 hours and prints an update notice on stderr. The request has a 1-second total timeout. Failed checks are silent and count toward the interval. Top-level help and version, development builds, and noninteractive commands do not check.
-
-Each such launch also compares all bundled profiles against their last observed fingerprint. Changes print `bundled-profiles-changed` once, independently of the network interval. No history creates a silent baseline; self-update records a missing baseline before replacement. Saved project settings and user profiles are preserved. `PINFOLD_NO_UPDATE_CHECK=1` disables both the update check and the `bundled-profiles-changed` notice.
+Each such launch also compares all bundled profiles against their last observed fingerprint. Changes print `bundled-profiles-changed` once, independently of the network interval. No history creates a silent baseline. Saved project settings and user profiles are preserved. `PINFOLD_NO_UPDATE_CHECK=1` disables both the update check and the `bundled-profiles-changed` notice.
 
 ## Pinned artifacts
 
@@ -69,7 +65,7 @@ Image agents report their own versions ([images.md](images.md#agent-stage)). The
 
 ### Shared downloader
 
-Artifact and update downloads share a bounded HTTPS-only downloader. It ignores curl configuration, rejects HTTP redirects, caps artifact transfers at 512 MiB and 5 minutes, and checks SHA-256 before installation. Cancellation kills and reaps the transfer before startup cleanup.
+Artifact downloads and the release check share a bounded HTTPS-only downloader. It ignores curl configuration, rejects HTTP redirects, caps artifact transfers at 512 MiB and 5 minutes, and checks SHA-256 before installation. Cancellation kills and reaps the transfer before startup cleanup.
 
 ### Pin files and embedded init
 

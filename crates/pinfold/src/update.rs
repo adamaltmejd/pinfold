@@ -1,23 +1,16 @@
-//! Host release checks and replacement of the installed executable.
-
-use crate::core::process::CommandGuard;
+//! The daily release check and its notice.
 
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read, Seek, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use std::time::Duration;
 
 use nix::fcntl::{Flock, FlockArg};
 use serde::{Deserialize, Serialize};
 
-use crate::cli::println;
-use crate::formatting::terminal_text;
-use crate::{cli, core, dirs};
+use crate::{core, dirs};
 
 const REPOSITORY: &str = "https://api.github.com/repos/adamaltmejd/pinfold";
-const DOWNLOADS: &str = "https://github.com/adamaltmejd/pinfold/releases/download";
 const DAY: u64 = 24 * 60 * 60;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -43,10 +36,10 @@ fn version(value: &str) -> io::Result<[u64; 3]> {
         .ok_or_else(|| io::Error::other(format!("invalid stable release version: {value}")))
 }
 
-fn latest(timeout: u64) -> io::Result<String> {
+fn latest() -> io::Result<String> {
     let bytes = core::download::bytes(
         &format!("{REPOSITORY}/releases/latest"),
-        Duration::from_secs(timeout),
+        Duration::from_secs(1),
         1024 * 1024,
     )?;
     let release: Release = serde_json::from_slice(&bytes)?;
@@ -74,10 +67,10 @@ pub fn notice() {
     {
         return;
     }
-    let _ = notice_due(false);
+    let _ = notice_due();
 }
 
-fn notice_due(record_only: bool) -> io::Result<()> {
+fn notice_due() -> io::Result<()> {
     if development(&std::env::current_exe()?) {
         return Ok(());
     }
@@ -95,13 +88,10 @@ fn notice_due(record_only: bool) -> io::Result<()> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     let mut previous: Check = serde_json::from_slice(&bytes).unwrap_or_default();
-    if record_only && !previous.profile.is_empty() {
-        return Ok(());
-    }
     let profile = core::profile::builtin_hash()?;
     let profile_changed = !previous.profile.is_empty() && previous.profile != profile;
     let now = core::now();
-    let due = !record_only && now.saturating_sub(previous.checked_at) >= DAY;
+    let due = now.saturating_sub(previous.checked_at) >= DAY;
     if previous.profile == profile && !due {
         return Ok(());
     }
@@ -121,146 +111,11 @@ fn notice_due(record_only: bool) -> io::Result<()> {
     if !due {
         return Ok(());
     }
-    let release = latest(1)?;
+    let release = latest()?;
     if version(&release)? > version(VERSION)? {
-        eprintln!("pinfold {release} is available (installed: {VERSION}). Run `pinfold update`.");
+        eprintln!(
+            "pinfold {release} is available (installed: {VERSION}). Run `brew upgrade pinfold`."
+        );
     }
     Ok(())
-}
-
-/// Lock the executable itself, so different XDG roots still coordinate.
-/// The host owner retains this lock for the lifetime of its box.
-pub fn working() -> io::Result<Flock<File>> {
-    let (path, lock) = executable_lock(FlockArg::LockSharedNonblock)?;
-    loaded_version(&path)?;
-    Ok(lock)
-}
-
-fn loaded_version(path: &Path) -> io::Result<()> {
-    use std::os::unix::process::CommandExt;
-    // macOS reports the executable's path, not its loaded inode. A process
-    // delayed until after replacement must not start with its old pins.
-    let output = Command::new(path)
-        .arg0("pinfold")
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .output_guarded()?;
-    if !output.status.success() || output.stdout != format!("pinfold {VERSION}\n").as_bytes() {
-        return Err(io::Error::other("executable-replaced: rerun the command"));
-    }
-    Ok(())
-}
-
-fn executable_lock(mode: FlockArg) -> io::Result<(PathBuf, Flock<File>)> {
-    let path = installed()?;
-    let file = File::open(&path)?;
-    let lock = core::ownership::try_flock(file, mode)?.ok_or_else(|| {
-        io::Error::other("update-busy: another pinfold command is active; close boxes and retry")
-    })?;
-    let opened = lock.metadata()?;
-    let installed = fs::metadata(&path)?;
-    if (opened.dev(), opened.ino()) != (installed.dev(), installed.ino()) {
-        return Err(io::Error::other("executable-replaced: rerun the command"));
-    }
-    Ok((path, lock))
-}
-
-pub fn run(args: &[String]) -> io::Result<i32> {
-    let check_only = match args {
-        [] => false,
-        [flag] if flag == "--check" => true,
-        _ => return Err(cli::usage("update", "update takes only --check")),
-    };
-    let release = latest(15)?;
-    if version(&release)? <= version(VERSION)? {
-        println!("pinfold {VERSION} is up to date.");
-        return Ok(0);
-    }
-    if check_only {
-        println!("pinfold {release} is available (installed: {VERSION}). Run `pinfold update`.");
-        return Ok(0);
-    }
-    let path = installed()?;
-    if development(&path) {
-        return Err(io::Error::other(
-            "development-build: install a release binary outside the Cargo target directory first",
-        ));
-    }
-    // Fail promptly for an active box; recheck after downloading as well.
-    drop(installation_lock(&path)?);
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("executable has no parent"))?;
-    let staging = parent.join(format!(".pinfold-update-{}", std::process::id()));
-    fs::create_dir(&staging).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!(
-                "cannot stage update beside {}: {error}",
-                terminal_text(&path.to_string_lossy())
-            ),
-        )
-    })?;
-    let result = (|| -> io::Result<()> {
-        let name = format!("pinfold-{release}-aarch64-apple-darwin");
-        let base = format!("{DOWNLOADS}/v{release}");
-        let sums = staging.join("SHA256SUMS");
-        let binary = staging.join("pinfold");
-        eprintln!("Downloading pinfold {release}…");
-        core::download::file(
-            &format!("{base}/SHA256SUMS"),
-            &sums,
-            Duration::from_secs(300),
-            1024 * 1024,
-            None,
-        )?;
-        let (_, binary_sha) = core::download::file(
-            &format!("{base}/{name}"),
-            &binary,
-            Duration::from_secs(300),
-            256 * 1024 * 1024,
-            None,
-        )?;
-        let sums = fs::read_to_string(sums)?;
-        let mut checksums = sums.lines().filter_map(|line| {
-            let (digest, filename) = line.split_once(char::is_whitespace)?;
-            (filename.trim_start().trim_start_matches('*') == name).then_some(digest)
-        });
-        let expected = checksums
-            .next()
-            .ok_or_else(|| io::Error::other("checksum-mismatch: asset absent from SHA256SUMS"))?;
-        if checksums.next().is_some() || expected != binary_sha {
-            return Err(io::Error::other(
-                "checksum-mismatch: downloaded binary differs from SHA256SUMS",
-            ));
-        }
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755))?;
-        File::open(&binary)?.sync_all()?;
-        let _lock = installation_lock(&path)?;
-        // Preserve a missing old baseline before replacement. Notice bookkeeping
-        // must not make a verified installation fail.
-        let _ = notice_due(true);
-        fs::rename(binary, &path)
-    })();
-    let _ = fs::remove_dir_all(&staging);
-    result?;
-    println!(
-        "Updated pinfold {VERSION} to {release} at {}.",
-        terminal_text(&path.to_string_lossy())
-    );
-    Ok(0)
-}
-
-/// The installed executable, resolved as `update` replaces it.
-pub(crate) fn installed() -> io::Result<PathBuf> {
-    fs::canonicalize(std::env::current_exe()?)
-}
-
-fn installation_lock(path: &Path) -> io::Result<Flock<File>> {
-    let (installed, lock) = executable_lock(FlockArg::LockExclusiveNonblock)?;
-    if installed != path {
-        return Err(io::Error::other("executable-replaced: rerun the update"));
-    }
-    loaded_version(path)?;
-    Ok(lock)
 }
