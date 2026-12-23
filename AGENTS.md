@@ -36,7 +36,7 @@ they are not a spec.
   tangled module boundary). Speculative abstractions and unmeasured
   speedups are rejected.
 - Before each minor or major release, the `code-cleanup` skill with
-  `test-audit`'s sweep: a whole-tree read for yagni, duplication, wrong-altitude fixes,
+  its test sweep: a whole-tree read for yagni, duplication, wrong-altitude fixes,
   unmeasured cost and assertion blocks under the bar, landed one commit
   per module, or recorded as a written ticket when a module needs rework; then the
   operator's spec pass over the spec files (`docs/ARCHITECTURE.md`,
