@@ -165,7 +165,7 @@ Resolution follows symlinked ancestors, including missing suffixes. `-- CMD` and
 | `pinfold update [--check]` | Check for a release, or download and install it | [operations.md](operations.md#updates) |
 | `pinfold config [NAME] [--json]` | Selected project settings and image | [Configuration](#configuration) |
 | `pinfold config edit [NAME]` | Create project config if missing and open in `$VISUAL` or `$EDITOR` | [Configuration](#configuration) |
-| `pinfold events [NAME] [--limit N] [--after CURSOR] [--follow] [--json]` | Egress events for the project's running or latest box | [box.md](box.md#run-records) |
+| `pinfold events [NAME] [--follow]` | Newest egress events for the project's running or latest box | [box.md](box.md#run-records) |
 | `pinfold stat [NAME] [--json]` | Memory, PIDs, and OOM kills for the project's running box | [box.md](box.md#process-interface) |
 | `pinfold box …` | Boxes from a box spec | [box.md](box.md) |
 | `pinfold image build\|rm NAME … [--json]` | Build or retire a caller image | [images.md](images.md#caller-images-image-build-and-image-rm) |

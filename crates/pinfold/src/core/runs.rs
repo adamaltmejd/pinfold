@@ -4,13 +4,10 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::os::fd::AsFd;
+use std::io::{self, Read};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
 use crate::core::{now, ownership, rfc3339, write_atomic};
 use crate::dirs;
@@ -19,9 +16,8 @@ pub const EGRESS_LOG: &str = "egress.jsonl";
 const LAUNCH: &str = "launch.json";
 const TERMINAL: &str = "terminal.json";
 const TEARDOWN: &str = "teardown.json";
-/// The bound on a record, an events line and an events page.
+/// The bound on a record.
 const LIMIT_BYTES: usize = 64 << 10;
-pub const MAX_EVENTS: usize = 100;
 const INACTIVE_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 const INACTIVE_QUOTA: u64 = 128 << 20;
 
@@ -242,23 +238,6 @@ pub fn inspect(run_id: &str) -> io::Result<Option<serde_json::Value>> {
     Ok(Some(result))
 }
 
-/// An `events` position: a byte offset in one run's log. The run's prefix
-/// makes another run's cursor a malformed argument.
-pub struct Cursor(pub u64);
-
-impl Cursor {
-    pub fn parse(run_id: &str, cursor: &str) -> Option<Cursor> {
-        let (offset, run) = cursor.split_once('-')?;
-        (run == &run_id[..16] && offset.bytes().all(|byte| byte.is_ascii_digit()))
-            .then(|| offset.parse().ok().map(Cursor))
-            .flatten()
-    }
-
-    fn format(&self, run_id: &str) -> String {
-        format!("{}-{}", self.0, &run_id[..16])
-    }
-}
-
 /// The newest run id with an egress log recorded for `project_id`, if any.
 pub fn latest_for_project(project_id: &str) -> io::Result<Option<String>> {
     let mut best: Option<(String, Option<std::time::SystemTime>, String)> = None;
@@ -290,172 +269,20 @@ pub fn latest_for_project(project_id: &str) -> io::Result<Option<String>> {
     Ok(best.map(|(_, _, run_id)| run_id))
 }
 
-/// `box events`: the log's complete lines after `after`, at most `limit`
-/// and [`LIMIT_BYTES`]. `None` for a run with no records.
-pub fn events(
-    run_id: &str,
-    limit: usize,
-    after: Option<Cursor>,
-) -> io::Result<Option<serde_json::Value>> {
-    let Some(records) = Records::read(run_id)? else {
-        return Ok(None);
-    };
-    let page = |state: &str, events: Vec<serde_json::Value>, next: Option<u64>, more: bool| {
-        serde_json::json!({
-            "run_id": run_id,
-            "state": state,
-            "events": events,
-            "next": next.map(|offset| Cursor(offset).format(run_id)),
-            "more": more,
-        })
-    };
+/// The run's egress log, or `None` for a run without egress.
+pub fn read_log(run_id: &str) -> io::Result<Option<File>> {
+    let unavailable = || io::Error::other("egress log is unavailable");
+    let records = Records::read(run_id)?.ok_or_else(unavailable)?;
     if records.no_egress() {
-        return Ok(Some(page("not-applicable", Vec::new(), None, false)));
-    }
-    let log = match records.log() {
-        Ok(Some(log)) => log,
-        Ok(None) if records.launch.is_none() => return Ok(None),
-        _ => return Ok(Some(page("unavailable", Vec::new(), None, false))),
-    };
-    let mut offset = after.map_or(0, |cursor| cursor.0);
-    let mut reader = BufReader::new(log);
-    if reader.seek(SeekFrom::Start(offset)).is_err() {
-        return Ok(Some(page("unavailable", Vec::new(), None, false)));
-    }
-    let (mut events, mut bytes, mut more) = (Vec::new(), 0, false);
-    loop {
-        let (event, consumed) = match next_event(&mut reader) {
-            Ok(Some(item)) => item,
-            Ok(None) => break,
-            Err(_) => return Ok(Some(page("unavailable", Vec::new(), None, false))),
-        };
-        let size = event.to_string().len();
-        if events.len() == limit || (!events.is_empty() && bytes + size > LIMIT_BYTES) {
-            more = true;
-            break;
-        }
-        events.push(event);
-        bytes += size;
-        offset += consumed;
-    }
-    let next = (!events.is_empty()).then_some(offset);
-    Ok(Some(page("available", events, next, more)))
-}
-
-/// `box events --follow`: stream complete egress-log lines as JSON lines
-/// `{"next":CURSOR,"event":{…}}` from `after` until `terminal.json` appears,
-/// the run is no longer live, or stdout closes. `None` for a run with no records.
-pub fn follow_events(run_id: &str, after: Option<Cursor>) -> io::Result<Option<()>> {
-    let mut stdout = io::stdout();
-    follow_events_with(run_id, after, |cursor, event| {
-        let record = serde_json::json!({
-            "next": cursor,
-            "event": event,
-        });
-        writeln!(stdout, "{record}")?;
-        stdout.flush()
-    })
-}
-
-/// Stream complete egress-log lines from `after` to `emit`, returning `Ok(Some(()))`
-/// when `terminal.json` appears, the run's box ends, `emit` hits `BrokenPipe`,
-/// or stdout closes. `None` for a run with no records.
-pub fn follow_events_with(
-    run_id: &str,
-    after: Option<Cursor>,
-    mut emit: impl FnMut(&str, &serde_json::Value) -> io::Result<()>,
-) -> io::Result<Option<()>> {
-    let Some(records) = Records::read(run_id)? else {
         return Ok(None);
-    };
-    if records.no_egress() {
-        return Ok(Some(()));
     }
-    let log = match records.log() {
-        Ok(Some(log)) => log,
-        Ok(None) if records.launch.is_none() => return Ok(None),
-        _ => {
-            return Err(io::Error::other(format!(
-                "egress log for run {run_id:?} is unavailable"
-            )));
-        }
-    };
-    let mut offset = after.map_or(0, |cursor| cursor.0);
-    let mut reader = BufReader::new(log);
-    let stdout = io::stdout();
-    let mut done_once = false;
-    loop {
-        reader.seek(SeekFrom::Start(offset))?;
-        while let Some((event, consumed)) = next_event(&mut reader)? {
-            offset += consumed;
-            let cursor = Cursor(offset).format(run_id);
-            match emit(&cursor, &event) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(Some(())),
-                Err(error) => return Err(error),
-            }
-        }
-        if done_once {
-            return Ok(Some(()));
-        }
-        let ended = fs::symlink_metadata(records.dir.join(TERMINAL)).is_ok()
-            || !launched_box_alive(&records.dir, run_id);
-        if ended {
-            // One final drain after observing the terminal record or run exit.
-            done_once = true;
-            continue;
-        }
-        let mut fds = [PollFd::new(stdout.as_fd(), PollFlags::empty())];
-        match poll(&mut fds, PollTimeout::from(50u16)) {
-            Ok(0) | Err(nix::errno::Errno::EINTR) => {}
-            Ok(_)
-                if fds[0].revents().is_some_and(|flags| {
-                    flags.intersects(PollFlags::POLLERR | PollFlags::POLLHUP | PollFlags::POLLNVAL)
-                }) =>
-            {
-                return Ok(Some(()));
-            }
-            Ok(_) => {}
-            Err(_) => std::thread::sleep(Duration::from_millis(50)),
-        }
-    }
+    records.log()?.ok_or_else(unavailable).map(Some)
 }
 
-/// The next complete event line as `(event, bytes_consumed)`, or `None` at
-/// EOF or before an incomplete final line. An oversized or non-object line is
-/// read through to its newline and returned as `{"unreadable":true}`.
-fn next_event(reader: &mut impl BufRead) -> io::Result<Option<(serde_json::Value, u64)>> {
-    let mut text = Vec::new();
-    let mut consumed = 0u64;
-    let mut oversized = false;
-    loop {
-        let buffer = reader.fill_buf()?;
-        if buffer.is_empty() {
-            return Ok(None);
-        }
-        let (chunk, done) = match buffer.iter().position(|&byte| byte == b'\n') {
-            Some(end) => (&buffer[..end], Some(end + 1)),
-            None => (buffer, None),
-        };
-        if !oversized {
-            text.extend_from_slice(chunk);
-            if text.len() > LIMIT_BYTES {
-                oversized = true;
-                text = Vec::new();
-            }
-        }
-        let used = done.unwrap_or(buffer.len());
-        consumed += used as u64;
-        reader.consume(used);
-        if done.is_some() {
-            let event = (!oversized)
-                .then(|| serde_json::from_slice::<serde_json::Value>(&text).ok())
-                .flatten()
-                .filter(serde_json::Value::is_object)
-                .unwrap_or_else(|| serde_json::json!({ "unreadable": true }));
-            return Ok(Some((event, consumed)));
-        }
-    }
+/// Whether the run has its terminal record or its box is no longer live.
+pub fn ended(run_id: &str) -> io::Result<bool> {
+    let dir = dir(run_id)?;
+    Ok(fs::symlink_metadata(dir.join(TERMINAL)).is_ok() || !launched_box_alive(&dir, run_id))
 }
 
 /// The run directories maintenance removes: inactive runs whose newest file

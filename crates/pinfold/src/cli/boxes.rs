@@ -1,6 +1,8 @@
 //! `pinfold box …` process interface and project `events`/`stat` commands.
 
-use std::io::{self, IsTerminal, Write};
+use std::collections::VecDeque;
+use std::io::{self, BufRead, BufReader, IsTerminal, Write};
+use std::time::Duration;
 
 use super::{human_size, println, refused, usage};
 use crate::core::r#box::{Box, Refusal, Shutdown, Signals, UpError};
@@ -24,7 +26,6 @@ pub fn run(args: &[String]) -> io::Result<i32> {
         Some("list") => list(&args[1..]),
         Some("prune") => prune(&args[1..]),
         Some("inspect") => inspect(&args[1..]),
-        Some("events") => events(&args[1..]),
         Some(verb) => Err(usage("box", &format!("unknown box verb {verb:?}"))),
         None => Err(usage("box", "a box verb is required")),
     }
@@ -379,101 +380,18 @@ fn inspect(args: &[String]) -> io::Result<i32> {
     let [run_id] = args else {
         return Err(usage("box inspect", "inspect needs exactly one run id"));
     };
-    let run_id = parse_run_id("box inspect", run_id)?;
-    answer("inspect", run_id, runs::inspect(run_id)?)
-}
-
-/// `box events RUN [--limit N] [--after CURSOR] [--follow]`: one page of
-/// the run's egress log, or a live JSON-lines stream with `--follow`. Every
-/// argument is checked before any path is built.
-struct EventsOptions<'a> {
-    limit: usize,
-    after: Option<&'a str>,
-    follow: bool,
-    json: bool,
-}
-
-impl EventsOptions<'_> {
-    fn cursor(&self, verb: &str, run_id: &str) -> io::Result<Option<runs::Cursor>> {
-        self.after
-            .map(|value| {
-                runs::Cursor::parse(run_id, value).ok_or_else(|| {
-                    usage(
-                        verb,
-                        &format!("--after {value:?} is not a cursor of this run"),
-                    )
-                })
-            })
-            .transpose()
+    if !runs::valid_id(run_id) {
+        return Err(usage(
+            "box inspect",
+            &format!("run id {run_id:?} is not 64 lowercase hex characters"),
+        ));
     }
-}
-
-fn parse_events_options<'a>(
-    verb: &str,
-    args: &'a [String],
-    allow_json: bool,
-) -> io::Result<EventsOptions<'a>> {
-    let mut limit = None;
-    let mut after = None;
-    let mut follow = false;
-    let mut json = false;
-    let mut options = args.iter();
-    while let Some(option) = options.next() {
-        match option.as_str() {
-            "--follow" => follow = true,
-            "--json" if allow_json => json = true,
-            "--limit" => {
-                let value = options
-                    .next()
-                    .ok_or_else(|| usage(verb, "--limit needs a value"))?;
-                limit = Some(
-                    value
-                        .parse()
-                        .ok()
-                        .filter(|limit| (1..=runs::MAX_EVENTS).contains(limit))
-                        .ok_or_else(|| {
-                            usage(verb, &format!("--limit {value:?} is not 1 to 100"))
-                        })?,
-                );
-            }
-            "--after" => {
-                let value = options
-                    .next()
-                    .ok_or_else(|| usage(verb, "--after needs a value"))?;
-                after = Some(value.as_str());
-            }
-            _ => return Err(usage(verb, &format!("unknown events option {option:?}"))),
-        }
-    }
-    if follow && limit.is_some() {
-        return Err(usage(verb, "--follow cannot be combined with --limit"));
-    }
-    Ok(EventsOptions {
-        limit: limit.unwrap_or(runs::MAX_EVENTS),
-        after,
-        follow,
-        json,
-    })
-}
-
-fn events(args: &[String]) -> io::Result<i32> {
-    let Some((run_id, options)) = args.split_first() else {
-        return Err(usage("box events", "events needs a run id"));
+    let Some(answer) = runs::inspect(run_id)? else {
+        eprintln!("pinfold box inspect: no run {run_id:?}");
+        return Ok(3);
     };
-    let run_id = parse_run_id("box events", run_id)?;
-    let options = parse_events_options("box events", options, false)?;
-    let after = options.cursor("box events", run_id)?;
-    if options.follow {
-        return match runs::follow_events(run_id, after)? {
-            Some(()) => Ok(0),
-            None => no_run("events", run_id),
-        };
-    }
-    answer(
-        "events",
-        run_id,
-        runs::events(run_id, options.limit, after)?,
-    )
+    println!("{answer}");
+    Ok(0)
 }
 
 /// `pinfold stat [NAME] [--json]`: memory, PIDs and OOM kills for a project's running box.
@@ -525,65 +443,76 @@ pub fn project_stat(project_flag: Option<&str>, args: &[String]) -> io::Result<i
     Ok(0)
 }
 
-/// `pinfold events [NAME] [--limit N] [--after CURSOR] [--follow] [--json]`:
-/// egress events for a project's running or latest box run.
+/// `pinfold events [NAME] [--follow]`: the newest egress events of a
+/// project's running or latest box, then each later one with `--follow`.
 pub fn project_events(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
-    let (explicit, option_args) = match args.first().map(String::as_str) {
-        Some(name) if !name.starts_with('-') => (Some(name), &args[1..]),
-        _ => (None, args),
-    };
-    let options = parse_events_options("events", option_args, true)?;
+    const NEWEST: usize = 100;
+    let mut follow = false;
+    let mut explicit = None;
+    for arg in args {
+        match arg.as_str() {
+            "--follow" if !follow => follow = true,
+            arg if !arg.starts_with('-') && explicit.is_none() => explicit = Some(arg),
+            _ => return Err(usage("events", &format!("unexpected argument {arg:?}"))),
+        }
+    }
     let project = crate::pi::state::select_project(explicit, project_flag)?;
     let run_id = match crate::pi::session::live_box(&project)? {
         Some((_, Some(generation))) => generation,
         _ => runs::latest_for_project(&project)?
             .ok_or_else(|| io::Error::other(format!("no runs found for project {project:?}")))?,
     };
-    let after = options.cursor("events", &run_id)?;
-    let no_runs = || io::Error::other(format!("no runs found for project {project:?}"));
-    if options.follow {
-        let outcome = if options.json {
-            runs::follow_events(&run_id, after)?
-        } else {
-            let mut stdout = io::stdout();
-            runs::follow_events_with(&run_id, after, |_cursor, event| {
-                writeln!(stdout, "{}", format_event(event))?;
-                stdout.flush()
-            })?
-        };
-        return outcome.map(|()| 0).ok_or_else(no_runs);
+    let Some(log) = runs::read_log(&run_id)? else {
+        println!("No egress log for this run.");
+        return Ok(0);
+    };
+    let mut log = BufReader::new(log);
+    let mut line = Vec::new();
+    let mut newest = VecDeque::new();
+    while complete_line(&mut log, &mut line)? {
+        if newest.len() == NEWEST {
+            newest.pop_front();
+        }
+        newest.push_back(std::mem::take(&mut line));
     }
-    let page = runs::events(&run_id, options.limit, after)?.ok_or_else(no_runs)?;
-    if options.json {
-        println!("{page}");
+    if newest.is_empty() && !follow {
+        println!("No egress events.");
+    }
+    for event in &newest {
+        println!("{}", format_event(event));
+    }
+    eprintln!(
+        "Showing at most the newest {NEWEST} events. Full log: {}",
+        terminal_text(&runs::egress_log(&run_id)?.to_string_lossy())
+    );
+    if !follow {
         return Ok(0);
     }
-    match page["state"].as_str() {
-        Some("not-applicable") => println!("No egress log for this run."),
-        Some("available") => {
-            let items = page["events"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-            if items.is_empty() {
-                println!("No egress events.");
-            } else {
-                for event in items {
-                    println!("{}", format_event(event));
-                }
-            }
-            if page["more"].as_bool() == Some(true)
-                && let Some(next) = page["next"].as_str()
-            {
-                println!("More events available (--after {}).", terminal_text(next));
-            }
+    loop {
+        // Checked first, so the pass below shows everything logged before the end.
+        let ended = runs::ended(&run_id)?;
+        while complete_line(&mut log, &mut line)? {
+            println!("{}", format_event(&line));
+            line.clear();
         }
-        _ => return Err(io::Error::other("egress log is unavailable")),
+        if ended {
+            return Ok(0);
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
-    Ok(0)
 }
 
-fn format_event(event: &serde_json::Value) -> String {
-    if event["unreadable"].as_bool() == Some(true) {
+/// Read on to the end of `line`. `false` at the end of the log, where an
+/// incomplete line stays in `line` for the next call.
+fn complete_line(log: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
+    log.read_until(b'\n', line)?;
+    Ok(line.ends_with(b"\n"))
+}
+
+fn format_event(line: &[u8]) -> String {
+    let Ok(event) = serde_json::from_slice::<serde_json::Value>(line) else {
         return "<unreadable event>".to_string();
-    }
+    };
     let field = |name: &str| {
         event[name]
             .as_str()
@@ -608,32 +537,6 @@ fn format_event(event: &serde_json::Value) -> String {
         }
     }
     line
-}
-
-fn parse_run_id<'a>(verb: &str, run_id: &'a str) -> io::Result<&'a str> {
-    if runs::valid_id(run_id) {
-        Ok(run_id)
-    } else {
-        Err(usage(
-            verb,
-            &format!("run id {run_id:?} is not 64 lowercase hex characters"),
-        ))
-    }
-}
-
-fn no_run(verb: &str, run_id: &str) -> io::Result<i32> {
-    eprintln!("pinfold box {verb}: no run {run_id:?}");
-    Ok(3)
-}
-
-fn answer(verb: &str, run_id: &str, answer: Option<serde_json::Value>) -> io::Result<i32> {
-    match answer {
-        Some(answer) => {
-            println!("{answer}");
-            Ok(0)
-        }
-        None => no_run(verb, run_id),
-    }
 }
 
 fn parse_exec(args: &[String]) -> io::Result<(String, bool, Vec<String>)> {

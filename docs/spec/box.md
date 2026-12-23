@@ -13,7 +13,6 @@ pinfold box down BOX                                           # ask owner to te
 pinfold box list --label KEY[=VALUE]…                          # JSON lines; repeat --label to AND
 pinfold box prune                                              # remove boxes whose up is gone
 pinfold box inspect RUN                                        # one JSON object of retained records
-pinfold box events RUN [--limit N] [--after CURSOR] [--follow] # JSON page, or JSON lines with --follow
 ```
 
 See [storage.md](storage.md) for `pinfold disk *` (`list`, `rm`, `resize`, `export`) and [images.md](images.md) for `pinfold image *` (`build`, `rm`).
@@ -234,7 +233,7 @@ The terminal record (`terminal.json`) is written once, after teardown, before th
 - A failed teardown attempt writes a separate `teardown.json` with run id, time, and reason `teardown-failed`; it does not assert runtime removal or authorize disk recovery.
 - **Write failures**: no record write failure except an audit failure ([proxy.md](proxy.md)) stops a running box. A launch-record write failure fails the start with `failed`, naming it. A terminal-record write failure is reported on stderr without changing `down`, its reason, or the exit code. A run-record write never delays or alters an audit append.
 
-### Queries (`box inspect` and `box events`)
+### Queries (`box inspect` and `pinfold events`)
 
 Record `STATE` values:
 
@@ -245,10 +244,10 @@ Record `STATE` values:
 | `not-applicable` | Run has no egress |
 | `unavailable` | Unreadable, malformed, or over `64 KiB` |
 
-Neither query reports liveness (`box list` does). Both queries take no lifetime lock, start no runtime client, and read only the run's directory, so they answer offline and while the runtime stalls.
+`box inspect` does not report liveness (`box list` does). It takes no lifetime lock, starts no runtime client, and reads only the run's directory, so it answers offline and while the runtime stalls.
 
-- A `RUN` that is not 64 lowercase hex characters, a `--limit` out of range, or a cursor from another run exits `1` before any path is built.
-- A run with no records (never existed or removed, [operations.md](operations.md)) exits `3` with `pinfold box inspect: no run ...` (or `events`).
+- A `RUN` that is not 64 lowercase hex characters exits `1` before any path is built.
+- A run with no records (never existed or removed, [operations.md](operations.md)) exits `3` with `pinfold box inspect: no run ...`.
 
 `box inspect RUN` prints:
 
@@ -258,12 +257,4 @@ Neither query reports liveness (`box list` does). Both queries take no lifetime 
 
 When `teardown.json` is present, `inspect` includes it under `teardown` with the same `state`/`record` shape.
 
-`box events RUN` prints complete egress-log lines from `--after`, oldest first, bounded to `--limit` lines (`1`–`100`, default `100`) and `64 KiB`:
-
-```json
-{"run_id":ID,"state":STATE,"events":[{…},…],"next":CURSOR|null,"more":BOOL}
-```
-
-- `next` is an opaque cursor after the last returned line; `more` is `true` when complete lines remained past it at the read.
-- A line that is not a JSON object or exceeds `64 KiB` appears in place as `{"unreadable":true}`. An incomplete final line is omitted.
-- With `--follow` (mutually exclusive with `--limit`), `events` streams each complete line from `--after` as `{"next":CURSOR,"event":{…}}` until `terminal.json` appears, the run's box is no longer live, or stdout closes. Unlike paged `events`, `--follow` errors instead of returning `"state":"unavailable"` when the egress log cannot be read; a run without egress exits `0` with no output; an absent launch record with an existing egress log drains once and exits `0`; an absent launch record with no egress log exits `3`.
+`pinfold events [NAME]` prints the newest 100 complete egress-log lines of the project's running or latest box, oldest first, as escaped text, and names the full log on stderr. With `--follow` it then prints each new line until `terminal.json` appears or the run's box is no longer live. A program reads the log file itself, at the path `ready` and `box inspect` give.

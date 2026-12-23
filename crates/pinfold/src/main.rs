@@ -125,7 +125,7 @@ fn main() -> ExitCode {
         // A profile listing only reads.
         | ("profile", None | Some("list"))
         // `box prune` reports each box it removes; the pass would remove them silently.
-        | ("box", Some("up" | "list" | "down" | "inspect" | "events" | "stat" | "prune" | "cp"))
+        | ("box", Some("up" | "list" | "down" | "inspect" | "stat" | "prune" | "cp"))
         // `clean` removes everything automatic itself; `--dry-run` only lists.
         | ("clean", _) => {}
         _ => crate::core::clean::maintain(),

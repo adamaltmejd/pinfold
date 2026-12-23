@@ -332,7 +332,7 @@ pinfold doctor [NAME] [--artifacts] [--json]
 pinfold update [--check]
 pinfold config [NAME] [--json]
 pinfold config edit [NAME]
-pinfold events [NAME] [--limit N] [--after CURSOR] [--follow] [--json]
+pinfold events [NAME] [--follow]
 pinfold stat [NAME] [--json]
 pinfold disk list [--json]
 pinfold disk rm NAME|--all [--json]
@@ -345,8 +345,7 @@ pinfold box stat BOX
 pinfold box down BOX
 pinfold box list --label KEY[=VALUE]…
 pinfold box prune
-pinfold box inspect RUN
-pinfold box events RUN [--limit N] [--after CURSOR] [--follow]";
+pinfold box inspect RUN";
 
 pub fn report(verb: &str, result: io::Result<i32>) -> i32 {
     result.unwrap_or_else(|error| {
