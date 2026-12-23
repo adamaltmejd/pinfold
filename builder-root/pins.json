@@ -3,28 +3,9 @@
   "release_sha256": "4a04448a82727a76452dbe2473b50f3d1f9ec5421fe7f3457b2b03b8673b1e8d",
   "release_signature_sha256": "7ec70d2e520dc452a2412d044007ea6ca1cce24816bec944a896504a09e05883",
   "keyring_sha256": "312f12f3a3043d9aadc5ba532410dab2b45f91eb76230e7509bf6ced903738d4",
-  "go": {
-    "version": "1.26.12",
-    "published": "2026-12-08"
-  },
-  "buildkit": {
-    "version": "0.35.2",
-    "commit": "44bd8481ac316b532d5514834d7796cfcd1f4ec6",
-    "source_url": "https://codeload.github.com/moby/buildkit/tar.gz/44bd8481ac316b532d5514834d7796cfcd1f4ec6",
-    "source_sha256": "0827665ca1560fa68978d53f9c2b7ea8b4c952f2c1a22d794bd749cd39af7483",
-    "source_files": {
-      "go.mod": "ae44eded0fdc5ce94e93fab61d8f0bdc6e820d405dcc6ded0791ceaa68fe9574",
-      "go.sum": "8acab7402d68d575300d0089eb2d0cf59c6c7f874aa2de5f2e5cf27a52368396",
-      "vendor/modules.txt": "a7a9ff4538f33cd193cdbc0d30ba69cd561349c5a75d975c51795ba1b63822aa"
-    }
-  },
   "targets": {
     "darwin-arm64": {
       "packages_sha256": "5b9a010e6730e4019e90fcb81c92ad59f061955890d691b7d111637d3f8d3dab",
-      "go": {
-        "url": "https://go.dev/dl/go1.26.12.linux-arm64.tar.gz",
-        "sha256": "f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428"
-      },
       "buildkit": {
         "url": "https://github.com/moby/buildkit/releases/download/v0.35.2/buildkit-v0.35.2.linux-arm64.tar.gz",
         "sha256": "57def7822b3159b49843bcce41adde80f5622d0f28352acd5779a082b6ab9eb1"

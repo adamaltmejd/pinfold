@@ -14,8 +14,8 @@ permissions:
 jobs:
   build:
     name: Build bootstrap (darwin-arm64)
-    # Builds natively: debootstrap's second stage, the closure check and
-    # the pinned Go compiler run on the guest's architecture.
+    # Builds natively: debootstrap's second stage and the closure
+    # check run on the guest's architecture.
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
     steps:
