@@ -14,7 +14,6 @@ use tokio::net::UnixStream;
 use tokio::sync::watch;
 use tokio::time::{Instant, timeout_at};
 
-use super::discovery::{Locator, retired_or_removing};
 use super::ended_line;
 use crate::core::r#box::{RefusalReason, Signals};
 use crate::core::ownership;
@@ -123,14 +122,13 @@ pub(super) async fn connect(
 /// With `reply_bound`, the reply may idle that long instead of one frame's
 /// timeout: relay setup answers within its own bound.
 pub(super) async fn exchange(
-    locator: &Locator,
+    record: &ownership::Record,
     request: Request,
     signals: &mut Signals,
     deadline: Instant,
     reply_bound: Option<Duration>,
 ) -> io::Result<(UnixStream, Reply)> {
-    let generation = locator.generation.as_deref().ok_or_else(unavailable)?;
-    let mut stream = connect(generation, signals, deadline)
+    let mut stream = connect(&record.generation, signals, deadline)
         .await
         .map_err(|error| match error.kind() {
             io::ErrorKind::Interrupted => error,
@@ -154,31 +152,33 @@ pub(super) async fn exchange(
 /// drain, `launch` is released before the stream closes, so a racing stop
 /// takes the lock instead of timing out on it.
 pub(super) async fn admission(
-    locator: &Locator,
+    record: &ownership::Record,
     request: Request,
     signals: &mut Signals,
     deadline: Instant,
     reply_bound: Option<Duration>,
 ) -> io::Result<Option<(UnixStream, Reply)>> {
-    let (stream, reply) = match exchange(locator, request, signals, deadline, reply_bound).await {
+    let (stream, reply) = match exchange(record, request, signals, deadline, reply_bound).await {
         Ok(value) => value,
-        Err(_error) if retired_or_removing(locator)? => {
-            wait_name(&locator.name, signals, None).await?;
+        Err(_error)
+            if ownership::record(&record.name)?.is_none_or(|current| {
+                current.generation != record.generation || current.retiring
+            }) =>
+        {
+            wait_gone(record, signals, None).await?;
             return Ok(None);
         }
         Err(error) => return Err(error),
     };
     match &reply {
-        Reply::Draining { generation } if Some(generation) == locator.generation.as_ref() => {
-            wait_name(&locator.name, signals, None).await?;
+        Reply::Draining { generation } if *generation == record.generation => {
+            wait_gone(record, signals, None).await?;
             Ok(None)
         }
         Reply::Admitted { name, generation }
         | Reply::Kept {
             name, generation, ..
-        } if name != &locator.name || Some(generation) != locator.generation.as_ref() => {
-            Err(reply_error(reply))
-        }
+        } if *name != record.name || *generation != record.generation => Err(reply_error(reply)),
         _ => Ok(Some((stream, reply))),
     }
 }
@@ -384,12 +384,17 @@ pub(super) async fn wait_tick(signals: &mut Signals, deadline: Option<Instant>) 
     }
 }
 
-pub(super) async fn wait_name(
-    name: &str,
+/// Wait until the observed owner released its name. A replacement takes the
+/// same name, so its published claim ends the wait too.
+pub(super) async fn wait_gone(
+    observed: &ownership::Record,
     signals: &mut Signals,
     deadline: Option<Instant>,
 ) -> io::Result<()> {
-    while ownership::name_alive(name)? {
+    while ownership::name_alive(&observed.name)?
+        && ownership::record(&observed.name)?
+            .is_none_or(|current| current.generation == observed.generation)
+    {
         wait_tick(signals, deadline).await?;
     }
     Ok(())

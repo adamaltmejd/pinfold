@@ -31,7 +31,7 @@ use crate::init::{
 };
 
 pub struct CopyOptions<'a> {
-    pub box_name: &'a str,
+    pub generation: &'a str,
     pub base: &'a str,
     pub force: bool,
 }
@@ -74,12 +74,12 @@ struct SpawnedHelper {
 }
 
 fn spawn_helper(
-    box_name: &str,
+    generation: &str,
     args: &[String],
     stdin: Stdio,
     stdout: Stdio,
 ) -> io::Result<SpawnedHelper> {
-    let mut command = runtime::exec_command(box_name, args)?;
+    let mut command = runtime::exec_command(generation, args)?;
     command.stdin(stdin).stdout(stdout).stderr(Stdio::piped());
     let mut child = tokio::process::Command::from(command)
         .kill_on_drop(true)
@@ -107,7 +107,7 @@ async fn from_box_stdout(
         options.base.to_string(),
         guest.to_string(),
     ];
-    let mut helper = spawn_helper(options.box_name, &args, Stdio::null(), Stdio::piped())?;
+    let mut helper = spawn_helper(options.generation, &args, Stdio::null(), Stdio::piped())?;
     let mut output = helper.child.stdout.take().expect("piped cp-send stdout");
     let transfer = async {
         let tag = root_entry(&mut output).await?;
@@ -171,7 +171,7 @@ async fn from_box_path(
         options.base.to_string(),
         guest.to_string(),
     ];
-    let mut helper = spawn_helper(options.box_name, &args, Stdio::null(), Stdio::piped())?;
+    let mut helper = spawn_helper(options.generation, &args, Stdio::null(), Stdio::piped())?;
     let mut output = helper.child.stdout.take().expect("piped cp-send stdout");
 
     let staging_name = cstring(format!(".pinfold-cp-{}", super::random_hex()?).as_bytes())?;
@@ -295,7 +295,7 @@ async fn to_box(
         source_name,
         if options.force { "1" } else { "0" }.to_string(),
     ];
-    let mut helper = spawn_helper(options.box_name, &args, Stdio::piped(), Stdio::null())?;
+    let mut helper = spawn_helper(options.generation, &args, Stdio::piped(), Stdio::null())?;
     let mut stdin = helper.child.stdin.take().expect("piped cp-recv stdin");
 
     let src_owned = host.map(Path::to_path_buf);

@@ -158,7 +158,7 @@ pub(crate) fn run(
             let mut failure = None;
             let mut terminal = Some(Shutdown::Signal.terminal());
             for step in steps {
-                match run_step(&mut box_, &plan.name, step, &mut signals).await {
+                match run_step(&mut box_, step, &mut signals).await {
                     Ran::Exited(Ok(status)) if status.success() => {}
                     Ran::Exited(Ok(status)) => {
                         failure = Some(format!(
@@ -228,7 +228,7 @@ enum Ran {
 /// Copy `step`'s bytes into the box from stdin, then run its shell with
 /// output on stderr. A script runs under `/bin/sh` in `$HOME` with stdin
 /// empty. The box's end or a signal stops it.
-async fn run_step(box_: &mut Box, name: &str, step: &Step, signals: &mut Signals) -> Ran {
+async fn run_step(box_: &mut Box, step: &Step, signals: &mut Signals) -> Ran {
     let (reader, mut writer) = match crate::core::process::pipe() {
         Ok(pipe) => pipe,
         Err(error) => return Ran::Exited(Err(error)),
@@ -253,11 +253,11 @@ async fn run_step(box_: &mut Box, name: &str, step: &Step, signals: &mut Signals
     ];
     let cancel = Arc::new(AtomicBool::new(false));
     let worker_cancel = cancel.clone();
-    let name = name.to_string();
+    let generation = box_.run_id.clone();
     let mut worker = tokio::task::spawn_blocking(move || {
         let stderr = io::stderr();
         runtime::exec(
-            &name,
+            &generation,
             &ExecContext {
                 cancel: Some(&worker_cancel),
                 stdio: Some([reader.as_fd(), stderr.as_fd(), stderr.as_fd()]),

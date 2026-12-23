@@ -227,26 +227,30 @@ pub fn finish_start(name: &str) -> io::Result<BoxInfo> {
         })
 }
 
-/// Run `argv` in a running box with inherited or given stdio, through
+/// Run `argv` in the running box `generation` with inherited or given stdio, through
 /// the box's exec service: it raises the command's `oom_score_adj` to
 /// 1000, so the kernel's OOM killer takes a box process before init.
 /// The process runs as the run's user, so box-created files stay the
 /// host user's. TTY exec preserves the host's terminal identity.
-pub fn exec(name: &str, context: &ExecContext<'_>, argv: &[String]) -> io::Result<ExitStatus> {
-    let sockets = sockets::Sockets::open(&record(name)?.generation)?;
+pub fn exec(
+    generation: &str,
+    context: &ExecContext<'_>,
+    argv: &[String],
+) -> io::Result<ExitStatus> {
+    let sockets = sockets::Sockets::open(generation)?;
     let deadline = Instant::now() + vsock::EXEC_DEADLINE;
     let connection = sockets.connect(deadline, context.cancel)?;
     let code = exec_transport::exec(&connection, context, argv)?;
     Ok(<ExitStatus as std::os::unix::process::ExitStatusExt>::from_raw((code & 0xff) << 8))
 }
 
-/// `box exec` of this executable, for a caller that pipes its stdio.
-pub fn exec_command(name: &str, argv: &[String]) -> io::Result<std::process::Command> {
+/// [`exec`] through this executable, for a caller that pipes its stdio.
+pub fn exec_command(generation: &str, argv: &[String]) -> io::Result<std::process::Command> {
     let program = std::env::current_exe()?;
     let mut command = std::process::Command::new(program);
     command
         .process_group(0)
-        .args(["box", "exec", name, "--"])
+        .args(["box", "__exec", generation, "--"])
         .args(argv);
     Ok(command)
 }

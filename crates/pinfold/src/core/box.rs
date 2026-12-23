@@ -305,7 +305,6 @@ impl Box {
             let (claim, listener) = take_claim(
                 &plan,
                 &state_dir,
-                true,
                 control_ready.is_some(),
                 signals,
                 &mut cancel_start,
@@ -399,7 +398,7 @@ impl Box {
         let mut claim = match early_claim {
             Some(claim) => claim,
             None => {
-                take_claim(&plan, &state_dir, false, false, signals, &mut cancel_start)
+                take_claim(&plan, &state_dir, false, signals, &mut cancel_start)
                     .await?
                     .0
             }
@@ -1241,7 +1240,6 @@ fn home_disk(plan: &Plan, seeds: Vec<Seed>) -> io::Result<Seeding> {
 async fn take_claim(
     plan: &Plan,
     state_dir: &Path,
-    fresh: bool,
     bind_control: bool,
     signals: &mut Signals,
     cancel_start: &mut Option<tokio::sync::watch::Receiver<bool>>,
@@ -1268,7 +1266,7 @@ async fn take_claim(
         ));
     }
     claim
-        .prepare(state_dir, fresh, Vec::new())
+        .prepare(state_dir, Vec::new())
         .map_err(|error| ownership_error(plan, error))?;
     let listener = if bind_control {
         Some(

@@ -9,16 +9,15 @@ mod stop;
 pub(crate) use control::forward_diagnostics;
 use control::{
     OutputFailure, admission, bootstrap_diagnostics, control_work, join_changed, protocol,
-    reply_error, spawn_owner, timed_out, unavailable, wait_name, wait_tick,
+    reply_error, spawn_owner, timed_out, unavailable, wait_tick,
 };
+pub(crate) use discovery::{ProjectStatus, live_box, project_status, running_projects};
 use discovery::{
-    Locator, close_only, discover, elsewhere, launch_key, locked_discovery, maintenance,
-    read_locator, try_launch,
+    close_only, discover, elsewhere, launch_key, locked_discovery, maintenance, try_launch,
 };
-pub(crate) use discovery::{ProjectStatus, live_box, live_locator, project_status, running_owners};
 pub(crate) use owner::owner;
 use setup::{confirm_first_run, confirm_setup, missing_image, run_setup_build};
-use stop::{remove_orphan_box, stop_target};
+use stop::stop_target;
 
 use std::fs::File;
 use std::io::{self, IsTerminal};
@@ -50,7 +49,6 @@ pub(crate) fn ended_line(reason: &str, generation: &str) -> String {
 }
 
 struct Lease {
-    name: String,
     generation: String,
     writer: OwnedWriteHalf,
     replies: mpsc::Receiver<io::Result<Reply>>,
@@ -61,7 +59,7 @@ struct Lease {
 }
 
 impl Lease {
-    fn new(stream: UnixStream, name: String, generation: String) -> Self {
+    fn new(stream: UnixStream, generation: String) -> Self {
         let (mut read, writer) = stream.into_split();
         let (send, replies) = mpsc::channel(2);
         let reader = tokio::spawn(async move {
@@ -75,7 +73,6 @@ impl Lease {
             }
         });
         Self {
-            name,
             generation,
             writer,
             replies,
@@ -182,19 +179,19 @@ async fn admit(
     loop {
         let (launch, deadline, discovered) =
             locked_discovery(project, signals, &mut noticed).await?;
-        if let Some(locator) = discovered {
+        if let Some(record) = discovered {
             let request = Request::Probe {
                 project: project.to_string(),
-                generation: locator.generation.clone().ok_or_else(unavailable)?,
+                generation: record.generation.clone(),
                 roots: Roots::resolve()?,
             };
-            match admission(&locator, request, signals, deadline, None).await? {
+            match admission(&record, request, signals, deadline, None).await? {
                 Some((_, Reply::Compatible {})) => {}
                 Some((_, other)) => return Err(reply_error(other)),
                 None => continue,
             }
             let Resolved { snapshot, .. } = resolve_spec(project, false, signals).await?;
-            let generation = locator.generation.clone().ok_or_else(unavailable)?;
+            let generation = record.generation.clone();
             let request = match intent {
                 Intent::Join => Request::Join {
                     project: project.to_string(),
@@ -210,13 +207,13 @@ async fn admit(
             };
             let reply_bound = matches!(intent, Intent::KeepRex).then_some(rex::REPLY_DEADLINE);
             let Some((stream, reply)) =
-                admission(&locator, request, signals, deadline, reply_bound).await?
+                admission(&record, request, signals, deadline, reply_bound).await?
             else {
                 continue;
             };
             match reply {
-                Reply::Admitted { name, generation } => {
-                    return Ok(Some(Lease::new(stream, name, generation)));
+                Reply::Admitted { generation, .. } => {
+                    return Ok(Some(Lease::new(stream, generation)));
                 }
                 Reply::Kept { rex, .. } => {
                     drop(launch);
@@ -311,8 +308,8 @@ async fn admit(
         };
         bootstrap_diagnostics(&mut diagnostics, signals).await?;
         match reply {
-            Reply::Admitted { name, generation } => {
-                return Ok(Some(Lease::new(stream, name, generation)));
+            Reply::Admitted { generation, .. } => {
+                return Ok(Some(Lease::new(stream, generation)));
             }
             Reply::Kept { rex, .. } => {
                 let _ = forward_diagnostics("pinfold start: started", signals).await;
@@ -433,12 +430,12 @@ fn client(project: &str, args: Option<&[String]>) -> io::Result<i32> {
         crate::update::notice();
         let argv = args.expect("join has a command").to_vec();
         let guest = state::guest_root(project);
-        let name = lease.name.clone();
+        let generation = lease.generation.clone();
         let tty = io::stdin().is_terminal() && io::stdout().is_terminal();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let mut exec = tokio::task::spawn_blocking(move || {
-            runtime::exec(&name, &ExecContext {
+            runtime::exec(&generation, &ExecContext {
                 project_directory: Some(&guest), tty, agent: Some(&argv[0]), cancel: Some(&worker_cancel),
                 stdio: None,
             }, &argv)
@@ -508,6 +505,7 @@ async fn finish_client(
 
 pub(crate) fn stop(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     let project = select_optional_arg("stop", project_flag, args)?;
+    let name = state::box_name(&project);
     let executor = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -518,67 +516,34 @@ pub(crate) fn stop(project_flag: Option<&str>, args: &[String]) -> io::Result<i3
             let _maintenance = maintenance(&project, &mut signals).await?;
             let stopped = async {
                 let deadline = Instant::now() + CONTROL;
-                let mut target: Option<Locator> = None;
                 loop {
-                    if target.is_none() {
-                        target = read_locator(&project)?;
+                    if let Some(record) = ownership::record(&name)? {
+                        return stop_target(project.clone(), record, &mut signals, deadline).await;
                     }
-                    if let Some(locator) = &target {
-                        if let Some(record) = ownership::record(&locator.name)? {
-                            if locator
-                                .generation
-                                .as_ref()
-                                .is_some_and(|g| g != &record.generation)
-                            {
-                                return Ok(false);
-                            }
-                            return stop_target(project.clone(), record, &mut signals, deadline)
-                                .await;
-                        }
-                        if locator.generation.is_some() {
-                            // A completed observation remains the target across replacement.
-                            wait_name(&locator.name, &mut signals, Some(deadline)).await?;
-                            let Some(lock) = ownership::try_name_lock(&locator.name)? else {
-                                continue;
-                            };
-                            if ownership::record(&locator.name)?.is_some() {
-                                continue;
-                            }
-                            return remove_orphan_box(locator, lock, &mut signals, deadline).await;
-                        }
-                    }
-                    if let Some(_launch) = try_launch(&project)? {
-                        if let Some(locator) = &target {
-                            if ownership::record(&locator.name)?.is_some() {
-                                continue;
-                            }
-                            let Some(lock) = ownership::try_name_lock(&locator.name)? else {
-                                return Err(unavailable());
-                            };
-                            return remove_orphan_box(locator, lock, &mut signals, deadline).await;
-                        }
+                    // An owner frees the project lock after its record and
+                    // before its name.
+                    if let Some(_launch) = try_launch(&project)?
+                        && !ownership::name_alive(&name)?
+                    {
                         let discovery_project = project.clone();
-                        match control_work(&mut signals, Some(deadline), move || {
-                            discover(&discovery_project, true)
-                        })
-                        .await?
-                        {
-                            (Some(locator), _) => {
-                                target = Some(locator);
-                                continue;
-                            }
-                            (None, removed) => return Ok(removed),
+                        let (live, removed) =
+                            control_work(&mut signals, Some(deadline), move || {
+                                discover(&discovery_project, true)
+                            })
+                            .await?;
+                        if live.is_none() {
+                            return Ok(removed);
                         }
                     }
                     wait_tick(&mut signals, Some(deadline)).await?;
                 }
             }
             .await?;
-            // An owner publishes its locator before its relay and removes it
-            // after. Under the launch lock with no locator, no owner holds a
+            // An owner publishes its record before its relay and removes it
+            // after. Under the launch lock with no record, no owner holds a
             // relay and none can start, so a dead owner's Rex socket can go.
             if let Ok(Some(_launch)) = try_launch(&project)
-                && matches!(read_locator(&project), Ok(None))
+                && matches!(ownership::record(&name), Ok(None))
             {
                 rex::remove_left(&project);
             }
