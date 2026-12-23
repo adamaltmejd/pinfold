@@ -2,8 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::fd::AsRawFd;
+use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -17,7 +16,7 @@ use nix::mount::MsFlags;
 use serde::Deserialize;
 
 use super::bootstrap;
-use super::exec_wire::{FAILED, read_frame, write_frame};
+use super::exec_wire::{FAILED, write_frame};
 use super::{OCI_BYTES, READY, ROOT_BYTES};
 
 /// What BuildKit's garbage collection keeps of the 24 GiB cache disk when a
@@ -75,7 +74,7 @@ pub(super) fn boot() -> ! {
 }
 
 fn run(host: &mut UnixStream) -> io::Result<()> {
-    let (request, control, trims) = bootstrap::prepare(host, true)?;
+    let (request, control, trims) = bootstrap::prepare(host)?;
     drop((control, trims));
     bootstrap::mount(
         "tmpfs",
@@ -91,12 +90,8 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
     fs::create_dir(format!("{}/service", bootstrap::WORK))?;
     fs::create_dir(format!("{}/jobs", bootstrap::WORK))?;
     let relay = request.relay;
-    let selected = request
-        .attachments
-        .iter()
-        .find(|attachment| attachment.guest == Path::new("/selected"))
-        .map(|attachment| attachment.device.clone());
-    let mut job = read_job("/input/job.json")?;
+    let bytes = read_bounded("/input/job.json", "builder job metadata")?;
+    let job: Job = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
     if relay == (job.phase == Phase::Convert) {
         return Err(io::Error::other("invalid builder egress role"));
     }
@@ -115,45 +110,8 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
     let daemon_log = Arc::new(Mutex::new(Tail::default()));
     let mut daemon =
         Daemon::start(&job, Arc::clone(&daemon_log)).map_err(|error| failed(error, &daemon_log))?;
-    let mut selected_mounted = false;
     let built = (|| {
-        let input = if relay {
-            discover(&job, host, Arc::clone(&log))?;
-            let bytes = read_bounded("/work/discovery.json", "discovery JSON")?;
-            fs::remove_file("/work/discovery.json")?;
-            write_frame(host, b'L', &bytes)?;
-            let (kind, payload) = read_frame(host)?;
-            if kind != b'G' || !payload.is_empty() {
-                return Err(io::Error::other("invalid builder handoff"));
-            }
-            let device = selected
-                .as_deref()
-                .ok_or_else(|| io::Error::other("no selected input device"))?;
-            let file = File::open(device)?;
-            // BLKFLSBUF is permitted on a read-only FD with the trusted service's
-            // existing SYS_ADMIN. Init leaves this device unopened until host handoff.
-            // SAFETY: this no-argument block-device ioctl reads no userspace memory.
-            if unsafe { libc::ioctl(file.as_raw_fd(), 0x1261) } < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            drop(file);
-            bootstrap::mount(
-                device,
-                Path::new("/selected"),
-                "ext4",
-                MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_RDONLY,
-                Some("noinit_itable"),
-            )?;
-            selected_mounted = true;
-            job = read_job("/selected/job.json")?;
-            if job.phase != Phase::Build {
-                return Err(io::Error::other("invalid selected builder role"));
-            }
-            "/selected"
-        } else {
-            "/input"
-        };
-        let mut build = frontend_command(&job, input, false)?;
+        let mut build = frontend_command(&job)?;
         build.arg("--output").arg(if job.phase == Phase::Convert {
             "type=tar,dest=/work/root.tar"
         } else {
@@ -177,7 +135,7 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
                 "{detail}\ncache cleanup failed: {error}"
             )));
         }
-        return finish(host, Some(&detail), selected_mounted);
+        return finish(host, Some(&detail));
     }
     let output = match job.phase {
         Phase::Build => Path::new("/work/oci"),
@@ -218,12 +176,7 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
     if job.phase == Phase::Build {
         fs::remove_dir_all(output)?;
     }
-    finish(host, None, selected_mounted)
-}
-
-fn read_job(path: &str) -> io::Result<Job> {
-    let bytes = read_bounded(path, "builder job metadata")?;
-    serde_json::from_slice(&bytes).map_err(io::Error::other)
+    finish(host, None)
 }
 
 /// The JSON file at `path`, refused as `resource: {what}` above [`JSON_BYTES`].
@@ -238,12 +191,9 @@ fn read_bounded(path: &str, what: &str) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn finish(host: &mut UnixStream, failure: Option<&str>, selected_mounted: bool) -> io::Result<()> {
+fn finish(host: &mut UnixStream, failure: Option<&str>) -> io::Result<()> {
     bootstrap::stop_work(None)?;
     nix::unistd::sync();
-    if selected_mounted {
-        nix::mount::umount("/selected")?;
-    }
     nix::mount::umount("/input")?;
     nix::mount::umount("/work")?;
     if let Some(detail) = failure {
@@ -468,37 +418,22 @@ fn logged(mut command: Command, log: Arc<Mutex<Tail>>) -> io::Result<()> {
     }
 }
 
-fn frontend_command(job: &Job, input: &str, discovery: bool) -> io::Result<Command> {
-    if discovery && !job.labels.is_empty() {
-        return Err(io::Error::other("discovery contains build labels"));
-    }
-    let mut build = command(
-        if discovery {
-            "pinfold-discover"
-        } else {
-            "buildctl"
-        },
-        job.phase != Phase::Convert,
-    );
-    if discovery {
-        build.args(["--addr", SOCKET, "--output", "/work/discovery.json"]);
-    } else {
-        build.args([
-            "build",
-            "--frontend",
-            "dockerfile.v0",
-            // Presence suppresses caller #syntax forwarding in the pinned frontend.
-            "--opt",
-            "cmdline=",
-        ]);
-        if !job.cache {
-            build.arg("--no-cache");
-        }
-    }
-    build
-        .arg("--source-policy-file")
-        .arg(format!("{input}/source-policy.json"));
+fn frontend_command(job: &Job) -> io::Result<Command> {
+    let mut build = command("buildctl", job.phase != Phase::Convert);
     build.args([
+        "build",
+        "--frontend",
+        "dockerfile.v0",
+        // Presence suppresses caller #syntax forwarding in the pinned frontend.
+        "--opt",
+        "cmdline=",
+    ]);
+    if !job.cache {
+        build.arg("--no-cache");
+    }
+    build.args([
+        "--source-policy-file",
+        "/input/source-policy.json",
         "--local",
         "context=/input/context",
         "--local",
@@ -525,91 +460,27 @@ fn frontend_command(job: &Job, input: &str, discovery: bool) -> io::Result<Comma
     for (key, value) in &job.labels {
         build.arg("--opt").arg(format!("label:{key}={value}"));
     }
-    let base_prefix = format!("{input}/bases/");
     for (index, base) in job.bases.iter().enumerate() {
-        if discovery {
-            if !base.directory.is_empty() {
-                return Err(io::Error::other("discovery contains local image content"));
-            }
-        } else {
-            if !base
-                .directory
-                .strip_prefix(base_prefix.as_str())
-                .is_some_and(|value| {
-                    !value.is_empty()
-                        && value.len() <= 4
-                        && value.bytes().all(|byte| byte.is_ascii_digit())
-                })
-            {
-                return Err(io::Error::other("invalid local base directory"));
-            }
-            build
-                .arg("--oci-layout")
-                .arg(format!("base{index}={}", base.directory));
+        if !base
+            .directory
+            .strip_prefix("/input/bases/")
+            .is_some_and(|value| {
+                !value.is_empty()
+                    && value.len() <= 4
+                    && value.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        {
+            return Err(io::Error::other("invalid local base directory"));
         }
+        build
+            .arg("--oci-layout")
+            .arg(format!("base{index}={}", base.directory));
         build.arg("--opt").arg(format!(
             "context:{}=oci-layout://base{index}@{}",
             base.reference, base.digest
         ));
     }
     Ok(build)
-}
-
-fn discover(job: &Job, host: &mut UnixStream, log: Arc<Mutex<Tail>>) -> io::Result<()> {
-    match fs::remove_file("/work/discovery.json") {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    let mut command = frontend_command(job, "/input", true)?;
-    let (mut reader, writer) = io::pipe()?;
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(writer);
-    let child = command.spawn();
-    drop(command);
-    let mut child = child?;
-    let errors = thread::spawn(move || record(&mut reader, &log, |_| {}));
-    let queries = (|| {
-        let mut output = BufReader::new(child.stdout.take().expect("discovery stdout is piped"));
-        let mut input = child.stdin.take().expect("discovery stdin is piped");
-        loop {
-            let mut query = Vec::new();
-            let count = output
-                .by_ref()
-                .take(JSON_BYTES + 1)
-                .read_until(b'\n', &mut query)?;
-            if count == 0 {
-                return Ok(());
-            }
-            if query.len() as u64 > JSON_BYTES || query.pop() != Some(b'\n') {
-                return Err(io::Error::other("resource: discovery query"));
-            }
-            write_frame(host, b'Q', &query)?;
-            let (kind, bytes) = read_frame(host)?;
-            if kind != b'R' || bytes.len() as u64 > JSON_BYTES {
-                return Err(io::Error::other("invalid discovery reply"));
-            }
-            input.write_all(&(bytes.len() as u32).to_be_bytes())?;
-            input.write_all(&bytes)?;
-            input.flush()?;
-        }
-    })();
-    if let Err(error) = queries {
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = errors.join();
-        return Err(error);
-    }
-    let status = child.wait()?;
-    errors
-        .join()
-        .map_err(|_| io::Error::other("discovery log reader panicked"))??;
-    if !status.success() {
-        return Err(io::Error::other(format!("discovery: {status}")));
-    }
-    Ok(())
 }
 
 fn convert(log: Arc<Mutex<Tail>>) -> io::Result<()> {

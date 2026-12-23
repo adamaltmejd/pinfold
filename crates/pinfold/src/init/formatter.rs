@@ -23,7 +23,7 @@ const FORMAT_STDERR_BYTES: usize = 64 * 1024;
 /// restart the guest.
 pub(super) fn format() -> ! {
     let mut host = start("format");
-    let answer = prepare(&mut host, false).and_then(|(_, control, trims)| {
+    let answer = prepare(&mut host).and_then(|(_, control, trims)| {
         drop(trims);
         let (kind, payload) = read_frame(&mut host)?;
         image_job_capabilities()?;

@@ -106,7 +106,7 @@ Only the pinned immutable bootstrap, this binary's init (an initramfs), host-wri
 
 - **Builder:** Exclusively owns one version-keyed cache, a 24 GiB disk that also holds the build's OCI export. On start, BuildKit garbage collection trims the cache to 8 GiB. An abnormal exit leaves its claim ([runtime.md#lifecycle](runtime.md#lifecycle)); the next build on that cache root refuses as `builder-in-use` until `clean` or `box prune` retires it.
 - **Converter:** Receives a fresh 24 GiB work disk and never attaches the builder cache. It receives only the host's validated read-only OCI layout, has no egress, and flattens with pinned BuildKit plus guest `tar` and `mkfs.ext4`. It runs no inherited image trigger and leaves the original OCI configuration unchanged. Ownership, modes, links, whiteouts, capabilities, and ACL metadata must survive. The host receives the raw root as opaque bounded hashed bytes and reuses only a completed representation whose manifest, converter recipe, and verified raw-root size and hash match. The converter recipe is one hash of the builder bootstrap pin, the VMM pin, and the converter's code.
-- **Formatter:** Creates the ext4 images used by image preparation and `/tmp`, and creates and grows disks ([storage.md](storage.md)). It runs only pinfold's init and the builder root's `mkfs.ext4`, `mkfs.xfs`, and `xfs_growfs`, with no workload. It has no network device, no proxy, and no egress, and uses the converter's teardown. Its attachments are exclusively the builder root read-only and one disk (its only writable attachment, which may be an agent disk); its entropy device is a device, not an attachment. A host tree reaches it only as an image-preparation input (builder context and selected bases, or converter OCI layout) using the same copy-stream format that fills a box disk from `from` at boot, over a vsock connection opened by the owner; no host bind or virtio-fs input attaches. Init formats the disk, mounts it, removes ext4's empty `lost+found` (or gives a disk's root to the user), writes the input stream (refusing any entry below a symlink the stream created), then syncs and unmounts before its terminal frame. Only the host writes the builder's selected-bases backing, copying the formatter's image into it as opaque bytes.
+- **Formatter:** Creates the ext4 images used by image preparation and `/tmp`, and creates and grows disks ([storage.md](storage.md)). It runs only pinfold's init and the builder root's `mkfs.ext4`, `mkfs.xfs`, and `xfs_growfs`, with no workload. It has no network device, no proxy, and no egress, and uses the converter's teardown. Its attachments are exclusively the builder root read-only and one disk (its only writable attachment, which may be an agent disk); its entropy device is a device, not an attachment. A host tree reaches it only as an image-preparation input (builder context and local bases, or converter OCI layout) using the same copy-stream format that fills a box disk from `from` at boot, over a vsock connection opened by the owner; no host bind or virtio-fs input attaches. Init formats the disk, mounts it, removes ext4's empty `lost+found` (or gives a disk's root to the user), writes the input stream (refusing any entry below a symlink the stream created), then syncs and unmounts before its terminal frame.
 
 Both builder and converter job VMs use the build claim's generation socket directory ([runtime.md#lifecycle](runtime.md#lifecycle), step 3). The owner stops a job VM through VZ once it receives the final output frame (without waiting for the guest to close the connection) and waits for VZ's stopped state before releasing ownership. A job VM keeps its boot listener for its life: a second boot connection before the owner's stop is treated as a guest restart, and the owner stops the VM and fails the job. Job init sends its terminal frame only after a successful sync and unmount of every writable disk, then waits for the owner to stop the VM rather than exiting. A builder or converter job has a 30-minute deadline: a guard against a hung job, not a budget. Unclean work discards the derivable cache, but a build that ends before its builder VM starts does not; completed images survive its removal. A failed recipe keeps the cache only after clean teardown and sync.
 
@@ -116,11 +116,9 @@ The builder daemon and `RUN` reach the network only through the build's own prox
 
 ### Frozen inputs and job policy
 
-Caller context and local image metadata are frozen before execution. The builder guest uses pinned BuildKit's native Dockerfile frontend; `#syntax` cannot select another. The host leases and validates every local image identity the build consults and supplies its OCI context; metadata lookup closes before `RUN`.
+Caller context, recipe, and local bases are frozen on one read-only input disk before the builder VM starts. The builder guest uses pinned BuildKit's native Dockerfile frontend; `#syntax` cannot select another. The host leases, validates, and supplies every local image whose reference the recipe spells out, and a managed build's base. It parses no Dockerfile: an unused base costs only its copy, and a source policy refuses any other managed-image reference (such as one the recipe assembles from pieces, or a base's `ONBUILD` names) instead of pulling it from a registry.
 
-The selected job and source policy reside on a dedicated read-only device attached blank at boot. The host writes it in place at its fixed size, syncs and closes its writers, and authorizes use; only then does init open it, drop its block cache, and mount it read-only so stale cached blocks cannot be read.
-
-A deleted identity fails preparation and is never retargeted. A source policy refuses managed-image registry fallback and pins discovered external image digests for the build pass (internal metadata, not an attestation of provenance). The base image dependency is frozen to `dev.pinfold.base`; a changed or missing dependency refuses as `image-base-changed`.
+A managed build binds its base's reference to the image id the host resolved (`dev.pinfold.base`), so a name that moves is never followed; a missing base refuses as `image-base-changed`.
 
 ### Untrusted guest output and size caps
 
@@ -136,18 +134,18 @@ Size caps (snapshot accounting includes filesystem allocation and directory over
 | Converter work disk | 24 GiB |
 | Completed raw root | 8 GiB |
 | Admitted image aggregate OCI payload | 4 GiB |
-| Selected local-base payloads combined | 4 GiB |
+| Local-base payloads combined | 4 GiB |
 | Caller context | 512 MiB |
 
 ### OCI catalog and leases
 
-The image cache lives at `$XDG_CACHE_HOME/pinfold/images/`. `catalog.json` maps refs to immutable manifests and records labels, config environment, resolved image inputs, and (for converted images) completed root derivation. There is no registry or resident daemon.
+The image cache lives at `$XDG_CACHE_HOME/pinfold/images/`. `catalog.json` maps refs to immutable manifests and records labels, config environment, and (for converted images) completed root derivation. There is no registry or resident daemon.
 
 Immutable OCI objects and, when converted, the completed root are published before one atomic catalog generation carrying the unique ref and `latest` together. Intermediate managed stages beneath a later stage publish only their verified OCI layout without converting an ext4 root; `base`, the final stage, and caller images convert. Republishing an existing manifest without conversion preserves its recorded root.
 
 The catalog rename commits the build. Before it, failure, truncation, deadline, or interruption changes neither ref. After it, late stop, durability, or cleanup errors do not change the successful outcome, though durability and cleanup problems are reported.
 
-Running-image and build-input leases prevent removal during concurrent `clean`, `rm`, or publication. Starting a prepared image reads only the catalog, completed root, and config, and works with the builder absent. Start requires a converted root (`image-missing` when absent) and checks that the root is a regular file of the recorded size. Freshness checks and local `FROM` base discovery read all published OCI layouts. Publication and build reuse verify the root's SHA-256; a damaged root detected at build reuse is reconverted, and partial roots are never reusable.
+Running-image and build-input leases prevent removal during concurrent `clean`, `rm`, or publication. Starting a prepared image reads only the catalog, completed root, and config, and works with the builder absent. Start requires a converted root (`image-missing` when absent) and checks that the root is a regular file of the recorded size. Freshness checks and builds read the published OCI layouts they use. Publication and build reuse verify the root's SHA-256; a damaged root detected at build reuse is reconverted, and partial roots are never reusable.
 
 ## Profiles
 
