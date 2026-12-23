@@ -148,10 +148,10 @@ pub const BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 /// One entry of a copy stream: a tag byte, the relative path as a u32
 /// length and bytes, then the payload: a u32 mode for a directory, a u32
 /// mode, a u64 length and the bytes for a file, a u32 length and the
-/// target for a symlink. [`STREAM_END`] ends the stream. A disk export
-/// (`init send`) carries no mode: its files are [`STREAM_FILE`] or
-/// [`STREAM_EXECUTABLE`]. [`STREAM_CHUNKED_FILE`] streams a file in
-/// `(u32 len, bytes)` chunks terminated by a zero-length chunk.
+/// target for a symlink. [`STREAM_CHUNKED_FILE`] is a file of unknown size:
+/// after the mode, `(u32 len, bytes)` chunks ended by a zero-length chunk.
+/// [`STREAM_END`] ends the stream. A stream from the guest (`init cp-send`)
+/// carries no mode: its files are [`STREAM_FILE`] or [`STREAM_EXECUTABLE`].
 pub const STREAM_DIR: u8 = b'd';
 pub const STREAM_FILE: u8 = b'f';
 pub const STREAM_EXECUTABLE: u8 = b'x';
@@ -159,5 +159,9 @@ pub const STREAM_CHUNKED_FILE: u8 = b'c';
 pub const STREAM_SYMLINK: u8 = b'l';
 pub const STREAM_END: u8 = 0;
 
-/// A disk export (`init send`) stream's abort tag.
+/// The name of the one tree in a stream to `init cp-recv`, which gives it
+/// the destination's.
+pub(crate) const CP_ROOT: &str = "root";
+
+/// A guest stream's (`init cp-send`) abort tag.
 pub(crate) const ABORT: u8 = b'!';

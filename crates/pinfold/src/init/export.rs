@@ -1,40 +1,15 @@
 //! Send and receive file trees as bytes between host and box, never executing
 //! anything from the transferred tree.
 
-use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::{
-    ABORT, STREAM_CHUNKED_FILE, STREAM_DIR, STREAM_END, STREAM_EXECUTABLE, STREAM_FILE,
-    STREAM_SYMLINK,
+    ABORT, CP_ROOT, STREAM_DIR, STREAM_END, STREAM_EXECUTABLE, STREAM_FILE, STREAM_SYMLINK,
 };
-
-pub(crate) fn run(args: &[String]) -> io::Result<()> {
-    let [root] = args else {
-        return Err(io::Error::other("usage: pinfold init send DIR"));
-    };
-    let root = Path::new(root);
-    if !fs::symlink_metadata(root)?.is_dir() {
-        return Err(io::Error::other("spec: export root is not a directory"));
-    }
-    let mut output = io::BufWriter::new(io::stdout().lock());
-    // The host's receiver enforces every limit and stops the box on a breach.
-    if let Err(error) = send(root, Path::new(""), &mut output) {
-        let reason = match error.kind() {
-            io::ErrorKind::InvalidData => b's',
-            _ => b'f',
-        };
-        let _ = output.write_all(&[ABORT, reason]);
-        let _ = output.flush();
-        return Err(error);
-    }
-    output.write_all(&[STREAM_END])?;
-    output.flush()
-}
 
 pub(crate) fn cp_send(args: &[String]) -> io::Result<()> {
     let [base, path] = args else {
@@ -50,6 +25,7 @@ pub(crate) fn cp_send(args: &[String]) -> io::Result<()> {
         ));
     }
     let mut output = io::BufWriter::new(io::stdout().lock());
+    // The host's receiver enforces every limit and ends the copy on a breach.
     let sent = (|| -> io::Result<()> {
         if kind.is_dir() {
             write_header(&mut output, STREAM_DIR, b".")?;
@@ -112,107 +88,22 @@ pub(crate) fn cp_recv(args: &[String]) -> io::Result<()> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("/"));
-    let mut input = io::BufReader::new(io::stdin().lock());
-    let tag = read_u8(&mut input)?;
-    let entry_path = read_bytes(&mut input)?;
-    if entry_path != b"." {
-        return Err(io::Error::other("spec: expected root entry in copy stream"));
-    }
-    let nonce = std::process::id();
-    let temp = parent.join(format!(".pinfold-cp-tmp-{nonce}"));
+    let temp = parent.join(format!(".pinfold-cp-tmp-{}", std::process::id()));
     let _ = remove_any(&temp);
-    let result = match tag {
-        STREAM_FILE | STREAM_EXECUTABLE | STREAM_CHUNKED_FILE => (|| -> io::Result<()> {
-            let mode = if tag == STREAM_EXECUTABLE {
-                0o755
-            } else {
-                0o644
-            };
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(mode)
-                .open(&temp)?;
-            if tag == STREAM_CHUNKED_FILE {
-                loop {
-                    let len = read_u32(&mut input)? as u64;
-                    if len == 0 {
-                        break;
-                    }
-                    if io::copy(&mut Read::by_ref(&mut input).take(len), &mut file)? != len {
-                        return Err(io::ErrorKind::UnexpectedEof.into());
-                    }
-                }
-            } else {
-                let size = read_u64(&mut input)?;
-                if io::copy(&mut Read::by_ref(&mut input).take(size), &mut file)? != size {
-                    return Err(io::ErrorKind::UnexpectedEof.into());
-                }
+    fs::create_dir(&temp)?;
+    let mut input = io::BufReader::new(io::stdin().lock());
+    let result = super::pid1::receive_into(&temp, &mut input, false).and_then(|()| {
+        if fs::symlink_metadata(&target).is_ok() {
+            if !force {
+                return Err(io::Error::other(
+                    "destination-exists: destination already exists",
+                ));
             }
-            file.set_permissions(fs::Permissions::from_mode(mode))?;
-            file.sync_all()?;
-            drop(file);
-            expect_end(&mut input)?;
-            publish(&temp, &target, force)
-        })(),
-        STREAM_SYMLINK => (|| -> io::Result<()> {
-            let link = read_bytes(&mut input)?;
-            expect_end(&mut input)?;
-            symlink(OsStr::from_bytes(&link), &temp)?;
-            publish(&temp, &target, force)
-        })(),
-        STREAM_DIR => (|| -> io::Result<()> {
-            fs::create_dir(&temp)?;
-            fs::set_permissions(&temp, fs::Permissions::from_mode(0o755))?;
-            loop {
-                let tag = read_u8(&mut input)?;
-                if tag == STREAM_END {
-                    let mut extra = [0u8; 1];
-                    if input.read(&mut extra)? != 0 {
-                        return Err(io::Error::other("spec: trailing copy stream"));
-                    }
-                    break;
-                }
-                let rel = read_bytes(&mut input)?;
-                let rel_path = validate_relative(&rel)?;
-                let full = temp.join(rel_path);
-                match tag {
-                    STREAM_DIR => {
-                        fs::create_dir(&full)?;
-                        fs::set_permissions(&full, fs::Permissions::from_mode(0o755))?;
-                    }
-                    STREAM_SYMLINK => {
-                        let link = read_bytes(&mut input)?;
-                        symlink(OsStr::from_bytes(&link), &full)?;
-                    }
-                    STREAM_FILE | STREAM_EXECUTABLE => {
-                        let size = read_u64(&mut input)?;
-                        let mode = if tag == STREAM_EXECUTABLE {
-                            0o755
-                        } else {
-                            0o644
-                        };
-                        let mut file = fs::OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .mode(mode)
-                            .open(&full)?;
-                        if io::copy(&mut Read::by_ref(&mut input).take(size), &mut file)? != size {
-                            return Err(io::ErrorKind::UnexpectedEof.into());
-                        }
-                        file.set_permissions(fs::Permissions::from_mode(mode))?;
-                        file.sync_all()?;
-                    }
-                    _ => return Err(io::Error::other("spec: invalid copy stream entry")),
-                }
-            }
-            publish(&temp, &target, force)
-        })(),
-        _ => Err(io::Error::other("spec: invalid copy stream root entry")),
-    };
-    if result.is_err() {
-        let _ = remove_any(&temp);
-    }
+            remove_any(&target)?;
+        }
+        fs::rename(temp.join(CP_ROOT), &target)
+    });
+    let _ = fs::remove_dir_all(&temp);
     result
 }
 
@@ -248,18 +139,6 @@ fn validate_plain_name(bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn validate_relative(bytes: &[u8]) -> io::Result<&Path> {
-    if bytes.is_empty() || bytes.contains(&0) {
-        return Err(io::Error::other("spec: invalid copy path"));
-    }
-    for part in bytes.split(|b| *b == b'/') {
-        if part.is_empty() || part == b"." || part == b".." {
-            return Err(io::Error::other("spec: copy path is not plain"));
-        }
-    }
-    Ok(Path::new(OsStr::from_bytes(bytes)))
-}
-
 fn remove_any(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_dir() => fs::remove_dir_all(path),
@@ -267,62 +146,6 @@ fn remove_any(path: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
     }
-}
-
-fn publish(temp: &Path, target: &Path, force: bool) -> io::Result<()> {
-    if let Ok(meta) = fs::symlink_metadata(target) {
-        if !force {
-            return Err(io::Error::other(
-                "destination-exists: destination already exists",
-            ));
-        }
-        if meta.file_type().is_dir() {
-            fs::remove_dir_all(target)?;
-        } else {
-            fs::remove_file(target)?;
-        }
-    }
-    fs::rename(temp, target)
-}
-
-fn read_u8(input: &mut impl Read) -> io::Result<u8> {
-    let mut buf = [0u8; 1];
-    input.read_exact(&mut buf)?;
-    Ok(buf[0])
-}
-
-fn read_u32(input: &mut impl Read) -> io::Result<u32> {
-    let mut buf = [0u8; 4];
-    input.read_exact(&mut buf)?;
-    Ok(u32::from_be_bytes(buf))
-}
-
-fn read_u64(input: &mut impl Read) -> io::Result<u64> {
-    let mut buf = [0u8; 8];
-    input.read_exact(&mut buf)?;
-    Ok(u64::from_be_bytes(buf))
-}
-
-fn read_bytes(input: &mut impl Read) -> io::Result<Vec<u8>> {
-    let len = read_u32(input)? as usize;
-    if len == 0 || len > 4096 {
-        return Err(io::Error::other("limit: copy path length"));
-    }
-    let mut buf = vec![0u8; len];
-    input.read_exact(&mut buf)?;
-    Ok(buf)
-}
-
-fn expect_end(input: &mut impl Read) -> io::Result<()> {
-    let tag = read_u8(input)?;
-    if tag != STREAM_END {
-        return Err(io::Error::other("spec: expected end of copy stream"));
-    }
-    let mut extra = [0u8; 1];
-    if input.read(&mut extra)? != 0 {
-        return Err(io::Error::other("spec: trailing copy stream"));
-    }
-    Ok(())
 }
 
 fn write_header(output: &mut impl Write, tag: u8, bytes: &[u8]) -> io::Result<()> {

@@ -378,7 +378,7 @@ pub(crate) fn walk(from: &Path, cancel: &AtomicBool) -> io::Result<(Vec<Entry>, 
 }
 
 /// One stream entry's tag and path.
-fn header(out: &mut impl Write, tag: u8, path: &Path) -> io::Result<()> {
+pub(crate) fn header(out: &mut impl Write, tag: u8, path: &Path) -> io::Result<()> {
     let bytes = path.as_os_str().as_bytes();
     out.write_all(&[tag])?;
     out.write_all(&(bytes.len() as u32).to_be_bytes())?;
