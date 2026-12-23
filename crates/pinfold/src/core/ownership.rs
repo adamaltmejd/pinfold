@@ -17,7 +17,7 @@ use tokio::net::UnixStream;
 use crate::core::process::{Listener as UnixListener, diagnostic};
 
 use crate::core::pipe::remaining;
-use crate::core::runtime::sockets::{self, Sockets};
+use crate::core::runtime::sockets;
 use crate::core::{absent_ok, sha256_hex};
 
 pub const GENERATION_LABEL: &str = "dev.pinfold.generation";
@@ -189,7 +189,7 @@ pub struct Record {
     pub name: String,
     pub generation: String,
     pub ready: bool,
-    /// Runtime removal was confirmed before any generation tree was deleted.
+    /// Runtime removal was confirmed before any of the claim's files was deleted.
     pub retiring: bool,
     pub state_dir: PathBuf,
     /// The disks this generation attaches. They are released once the
@@ -261,10 +261,6 @@ fn socket_leaf(name: &str) -> String {
     format!("{}.sock", sha256_hex(format!("box:{name}")))
 }
 
-fn socket(name: &str) -> io::Result<PathBuf> {
-    Ok(host_dir()?.join(socket_leaf(name)))
-}
-
 fn publish(record: &Record) -> io::Result<()> {
     crate::core::write_atomic(
         &path(&format!("box:{}", record.name), "owner")?,
@@ -297,9 +293,10 @@ pub fn remove_record(name: &str, generation: &str) -> io::Result<()> {
             crate::core::runtime::down(name)?;
         }
         mark_retiring(&mut record)?;
-        let cleanup = Sockets::remove(generation);
+        let cleanup = sockets::remove(&sockets::exec(generation))
+            .and(sockets::remove(&sockets::control(generation)));
         absent_ok(fs::remove_dir_all(&record.state_dir))?;
-        sockets::HostSocket::remove_left(&socket_leaf(name))?;
+        sockets::remove(&socket_leaf(name))?;
         absent_ok(fs::remove_file(path(&format!("box:{name}"), "owner")?))?;
         File::open(claims_dir()?)?.sync_all()?;
         cleanup?;
@@ -312,7 +309,6 @@ pub struct Claim {
     name: String,
     _lock: Flock<File>,
     record: Option<Record>,
-    sockets: Option<Sockets>,
     control: Option<StartupControl>,
     running: bool,
     /// Teardown left a writable disk unclean; [`Claim::finish`] answers so.
@@ -337,7 +333,6 @@ impl Claim {
             name: name.to_string(),
             _lock: lock,
             record: None,
-            sockets: None,
             control: None,
             running: false,
             unclean: false,
@@ -346,14 +341,15 @@ impl Claim {
 
     /// `images` is a build job's (`Record::images`).
     pub(crate) fn prepare(&mut self, state_dir: &Path, images: Vec<PathBuf>) -> io::Result<()> {
-        let endpoint = socket(&self.name)?;
         if record(&self.name)?.is_some() {
             // A dead owner's claim stays until `clean`, `box down`, `stop`
             // or `rm` retires it.
             return Err(io::Error::other("the name has an unclean claim"));
         }
-        absent_ok(fs::remove_dir_all(state_dir))?;
         let generation = super::random_hex()?;
+        // The longest of the claim's socket names.
+        sockets::check_length(&host_dir()?.join(sockets::exec(&generation)))?;
+        absent_ok(fs::remove_dir_all(state_dir))?;
         self.record = Some(Record {
             name: self.name.clone(),
             generation,
@@ -365,28 +361,21 @@ impl Claim {
             described: None,
         });
         fs::create_dir_all(state_dir)?;
-        sockets::HostSocket::remove_left(&socket_leaf(&self.name))?;
-        let (_, host) = sockets::host()?;
-        sockets::check_length(&endpoint)?;
-        let listener =
-            sockets::bind_at(&host, endpoint.file_name().expect("shutdown socket name"))?;
+        let listener = sockets::bind(&socket_leaf(&self.name))?;
         self.control = Some(StartupControl {
             listener: UnixListener::from_std(listener)?,
             request: None,
             reading: None,
             generation: self.generation().to_string(),
         });
-        // Publish before creating the generation directory so concurrent
-        // `sweep_sockets` maintenance never treats it as unreferenced.
-        self.publish()?;
-        self.sockets = Some(Sockets::create(self.generation())?);
-        Ok(())
+        // Publish before any generation socket is bound: `sweep_sockets`
+        // removes one no claim names.
+        self.publish()
     }
 
-    /// Bind this claim's project control socket (`c.sock`) inside its
-    /// prepared generation directory.
+    /// Bind this claim's project control socket.
     pub(crate) fn bind_control(&self) -> io::Result<UnixListener> {
-        UnixListener::from_std(self.sockets().bind_control()?)
+        UnixListener::from_std(sockets::bind(&sockets::control(self.generation()))?)
     }
 
     /// Admit public work only after every startup operation completed.
@@ -423,10 +412,6 @@ impl Claim {
         mark_retiring(&mut current)?;
         held.retiring = true;
         Ok(())
-    }
-
-    pub fn sockets(&self) -> &Sockets {
-        self.sockets.as_ref().expect("prepared sockets")
     }
 
     pub fn generation(&self) -> &str {
@@ -557,7 +542,7 @@ impl Drop for Claim {
             let _ = remove_record(&self.name, &generation);
         }
         if self.record.is_some() {
-            let _ = sockets::HostSocket::remove_left(&socket_leaf(&self.name));
+            let _ = sockets::remove(&socket_leaf(&self.name));
         }
     }
 }
@@ -591,7 +576,7 @@ pub(crate) fn request_stop(
         if record(name)?.is_none_or(|current| current.generation != observed.generation) {
             return Ok(StopAnswer::Gone);
         }
-        let connected = sockets::connect_shutdown(&socket_leaf(name), deadline);
+        let connected = sockets::connect(&socket_leaf(name));
         match connected {
             Ok(mut stream) => {
                 let exchange: io::Result<StopAnswer> = (|| {
@@ -640,7 +625,7 @@ pub(crate) fn request_stop(
                         | io::ErrorKind::WouldBlock
                         | io::ErrorKind::Interrupted
                         | io::ErrorKind::TimedOut
-                ) || error.raw_os_error() == Some(nix::libc::EINPROGRESS) => {}
+                ) => {}
             Err(error) => return Err(error),
         }
         remaining(deadline, None, "box teardown")?;

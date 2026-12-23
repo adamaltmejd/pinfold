@@ -1,37 +1,28 @@
-//! Checked generation socket directories, independent of the state root.
+//! Sockets in the checked host directory, independent of the state root.
 
-use std::collections::BTreeSet;
-use std::ffi::{CStr, CString, OsStr};
-use std::fs::File;
+use std::ffi::{CString, OsStr};
+use std::fs::{self, File, Permissions};
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
 
-use nix::errno::Errno;
-use nix::fcntl::{AtFlags, OFlag, openat, readlinkat};
+use nix::fcntl::{OFlag, openat};
 use nix::libc;
-use nix::sys::signal::{Signal, kill};
-use nix::sys::stat::{Mode, fstatat, mkdirat};
-use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
-use nix::unistd::{Pid, Uid, UnlinkatFlags, symlinkat, unlinkat};
+use nix::sys::stat::{Mode, mkdirat};
+use nix::unistd::Uid;
 
-/// A generation directory's sockets: control (`c.sock`) and exec vsock (`v.sock`).
-const CONTROL: &str = "c.sock";
-const VSOCK: &str = "v.sock";
-/// A generation directory's entries.
-const ENTRIES: &[&[u8]] = &[b"generation", b"c.sock", b"v.sock"];
+use crate::core::process::fork_guard;
 
-#[derive(Clone)]
-pub struct Sockets {
-    host: Arc<File>,
-    directory: Arc<File>,
-    path: PathBuf,
-    generation: String,
+/// The socket a project's clients use to reach the owner of `generation`.
+pub(crate) fn control(generation: &str) -> String {
+    format!("c-{generation}.sock")
+}
+
+/// The socket the owner relays to the exec service of `generation`.
+pub(crate) fn exec(generation: &str) -> String {
+    format!("v-{generation}.sock")
 }
 
 #[derive(Debug)]
@@ -86,14 +77,10 @@ fn check(directory: &File) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn host() -> io::Result<(PathBuf, File)> {
-    open_host(true)?.ok_or_else(|| failure("host socket directory disappeared"))
-}
-
-pub(crate) fn open_host(create: bool) -> io::Result<Option<(PathBuf, File)>> {
+/// The checked host directory; `None` when it is absent and not created.
+fn host(create: bool) -> io::Result<Option<PathBuf>> {
     let path = crate::core::ownership::host_dir()?;
-    let directory = open_private(&path, create, Uid::from_raw(0))?;
-    Ok(directory.map(|directory| (path, directory)))
+    Ok(open_private(&path, create, Uid::from_raw(0))?.map(|_| path))
 }
 
 /// Open the user's private directory `path` without following a link in any
@@ -128,306 +115,91 @@ pub(crate) fn open_private(path: &Path, create: bool, owner: Uid) -> io::Result<
     Ok(Some(directory))
 }
 
-fn generation_name(generation: &str) -> io::Result<String> {
-    if !crate::core::runs::valid_id(generation) {
-        return Err(failure("invalid generation"));
-    }
-    Ok(format!("r-{}", &generation[..32]))
+/// Every generation's sockets: the generation and the path.
+pub(crate) fn generations() -> io::Result<Vec<(String, PathBuf)>> {
+    let Some(host) = host(false)? else {
+        return Ok(Vec::new());
+    };
+    let sockets = crate::dirs::entries(&host)?
+        .into_iter()
+        .filter_map(|entry| {
+            let leaf = entry.file_name();
+            let leaf = leaf.to_str()?.strip_suffix(".sock")?;
+            let generation = leaf.strip_prefix("c-").or(leaf.strip_prefix("v-"))?;
+            crate::core::runs::valid_id(generation).then(|| (generation.to_owned(), entry.path()))
+        });
+    Ok(sockets.collect())
 }
 
-impl Sockets {
-    pub fn create(generation: &str) -> io::Result<Self> {
-        let leaf = generation_name(generation)?;
-        let (base, host) = host()?;
-        let staging = format!(".r-{generation}");
-        mkdir_at(&host, OsStr::new(&staging)).map_err(failure)?;
-        let directory = directory_at(&host, OsStr::new(&staging)).map_err(failure)?;
-        check(&directory)?;
-        // A link's text, never followed: macOS deletes old regular files here.
-        symlinkat(generation, &directory, c"generation")
-            .map_err(|error| failure(io::Error::from(error)))?;
-        // A shortened-generation collision is never reused or replaced.
-        if let Err(error) = rename_at(&host, OsStr::new(&staging), OsStr::new(&leaf)) {
-            let _ = remove_directory(&host, OsStr::new(&staging), generation);
-            return Err(error);
-        }
-        Self::checked(host, directory, base.join(leaf), generation)
-    }
+/// Bind `leaf`, replacing a socket left there. The caller holds the
+/// exclusion that makes it the only live user of `leaf`.
+pub(crate) fn bind(leaf: &str) -> io::Result<UnixListener> {
+    let host = host(true)?.ok_or_else(|| failure("host socket directory disappeared"))?;
+    let path = host.join(leaf);
+    check_length(&path)?;
+    unlink(&path)?;
+    // The standard library sets close-on-exec after it makes the socket.
+    let _guard = fork_guard();
+    let listener =
+        UnixListener::bind(&path).map_err(|error| failure(format!("bind socket: {error}")))?;
+    fs::set_permissions(&path, Permissions::from_mode(0o600)).map_err(failure)?;
+    Ok(listener)
+}
 
-    fn checked(host: File, directory: File, path: PathBuf, generation: &str) -> io::Result<Self> {
-        let sockets = Self {
-            host: Arc::new(host),
-            directory: Arc::new(directory),
-            path,
-            generation: generation.to_owned(),
-        };
-        sockets.validate()?;
-        check_length(&sockets.path.join(CONTROL))?;
-        check_length(&sockets.path.join(VSOCK))?;
-        Ok(sockets)
-    }
+/// Connecting never blocks: macOS refuses at once when the backlog is full.
+pub(crate) fn connect(leaf: &str) -> io::Result<UnixStream> {
+    let host = host(false)?.ok_or_else(|| failure("missing host socket directory"))?;
+    let _guard = fork_guard();
+    UnixStream::connect(host.join(leaf))
+        .map_err(|error| failure(format!("connect socket: {error}")))
+}
 
-    pub fn open(generation: &str) -> io::Result<Self> {
-        let leaf = generation_name(generation)?;
-        let (base, host) =
-            open_host(false)?.ok_or_else(|| failure("missing host socket directory"))?;
-        let directory = directory_at(&host, OsStr::new(&leaf)).map_err(failure)?;
-        Self::checked(host, directory, base.join(leaf), generation)
-    }
+/// Unlink a socket at `leaf`, under the same exclusion as [`bind`].
+pub(crate) fn remove(leaf: &str) -> io::Result<()> {
+    host(false)?.map_or(Ok(()), |host| unlink(&host.join(leaf)))
+}
 
-    pub fn validate(&self) -> io::Result<()> {
-        check(&self.host)?;
-        check(&self.directory)?;
-        check_identity(&self.host, self.path.file_name().unwrap(), &self.directory)?;
-        if read_generation(&self.directory)?.as_deref() != Some(self.generation.as_bytes()) {
-            return Err(failure("socket generation differs"));
-        }
-        check_entries(&self.directory, ENTRIES)?;
-        check_socket(&self.directory, OsStr::new(CONTROL), true, true)?;
-        check_socket(&self.directory, OsStr::new(VSOCK), true, true)?;
-        Ok(())
-    }
-
-    pub fn bind_control(&self) -> io::Result<std::os::unix::net::UnixListener> {
-        self.validate()?;
-        bind_at(&self.directory, OsStr::new(CONTROL))
-    }
-
-    pub fn connect_control_until(
-        &self,
-        deadline: Instant,
-    ) -> io::Result<std::os::unix::net::UnixStream> {
-        if Instant::now() >= deadline {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        self.validate()?;
-        check_socket(&self.directory, OsStr::new(CONTROL), false, true)?;
-        connect_at(&self.directory, OsStr::new(CONTROL), deadline, None)
-    }
-
-    /// Bind the generation's exec vsock socket (`v.sock`).
-    pub fn bind_vsock(&self) -> io::Result<std::os::unix::net::UnixListener> {
-        self.validate()?;
-        bind_at(&self.directory, OsStr::new(VSOCK))
-    }
-
-    pub fn connect(
-        &self,
-        deadline: Instant,
-        cancel: Option<&AtomicBool>,
-    ) -> io::Result<std::os::unix::net::UnixStream> {
-        self.validate()?;
-        connect_at(&self.directory, OsStr::new(VSOCK), deadline, cancel)
-    }
-
-    pub fn remove(generation: &str) -> io::Result<()> {
-        let leaf = generation_name(generation)?;
-        let (_, host) = host()?;
-        let retiring = format!(".d-{generation}");
-        let mut result = remove_directory(&host, OsStr::new(&retiring), generation);
-        let published = (|| {
-            let Some(directory) = recoverable(&host, OsStr::new(&leaf), generation, false)? else {
-                return Ok(());
-            };
-            check_identity(&host, OsStr::new(&leaf), &directory)?;
-            rename_at(&host, OsStr::new(&leaf), OsStr::new(&retiring))?;
-            remove_directory(&host, OsStr::new(&retiring), generation)
-        })();
-        result = result.and(published);
-        let staged = remove_directory(&host, OsStr::new(&format!(".r-{generation}")), generation);
-        result.and(staged)
-    }
-
-    pub fn leftovers(protected: &BTreeSet<String>) -> io::Result<Vec<(String, PathBuf)>> {
-        let Some((path, host)) = open_host(false)? else {
-            return Ok(Vec::new());
-        };
-        let mut leftovers = Vec::new();
-        for leaf in entries(&host)? {
-            let bytes = leaf.as_bytes();
-            let full = bytes
-                .strip_prefix(b".r-")
-                .or_else(|| bytes.strip_prefix(b".d-"));
-            let generation = if let Some(full) = full {
-                let Ok(generation) = std::str::from_utf8(full) else {
-                    continue;
-                };
-                if generation_name(generation).is_err() {
-                    continue;
-                }
-                generation.to_owned()
-            } else if bytes.starts_with(b"r-") && bytes.len() == 34 {
-                let directory = match directory_at(&host, &leaf) {
-                    Ok(directory) => directory,
-                    Err(_) => continue,
-                };
-                match read_generation(&directory) {
-                    Ok(Some(marker)) => match String::from_utf8(marker) {
-                        Ok(generation)
-                            if generation_name(&generation).is_ok()
-                                && bytes[2..] == generation.as_bytes()[..32] =>
-                        {
-                            generation
-                        }
-                        _ => continue,
-                    },
-                    _ => continue,
-                }
-            } else {
-                continue;
-            };
-            if !protected.contains(&generation) {
-                match recoverable(&host, &leaf, &generation, full.is_some()) {
-                    Ok(Some(_)) => leftovers.push((generation, path.join(leaf))),
-                    Ok(None) => {}
-                    Err(error) => eprintln!("pinfold: socket cleanup: {error}"),
-                }
-            }
-        }
-        Ok(leftovers)
+/// Unlink the user's own socket at `path`, if there is one.
+pub(crate) fn unlink(path: &Path) -> io::Result<()> {
+    match identity(path)? {
+        Some(_) => crate::core::absent_ok(fs::remove_file(path)).map_err(failure),
+        None => Ok(()),
     }
 }
 
-/// One bind at a fixed leaf of the host directory, outside any generation.
+/// The device and inode of the user's own socket at `path`.
+fn identity(path: &Path) -> io::Result<Option<(u64, u64)>> {
+    let metadata = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        metadata => metadata.map_err(failure)?,
+    };
+    if !metadata.file_type().is_socket() || metadata.uid() != nix::unistd::getuid().as_raw() {
+        return Err(failure("unsafe socket"));
+    }
+    Ok(Some((metadata.dev(), metadata.ino())))
+}
+
+/// One bind of a leaf that a later bind may replace.
 pub(crate) struct HostSocket {
-    leaf: String,
-    identity: (u64, u64),
+    path: PathBuf,
+    identity: Option<(u64, u64)>,
 }
 
 impl HostSocket {
-    /// Bind `leaf`, replacing a socket left there. The caller holds the
-    /// exclusion that makes it the only live user of `leaf`.
-    pub(crate) fn bind(leaf: &str) -> io::Result<(Self, std::os::unix::net::UnixListener)> {
-        let (base, host) = host()?;
-        check_length(&base.join(leaf))?;
-        Self::remove_left(leaf)?;
-        let listener = bind_at(&host, OsStr::new(leaf))?;
-        let identity = socket_identity(&host, OsStr::new(leaf))?;
-        let leaf = leaf.to_owned();
-        Ok((Self { leaf, identity }, listener))
-    }
-
-    /// Unlink a socket at `leaf`, under the same exclusion as [`Self::bind`].
-    pub(crate) fn remove_left(leaf: &str) -> io::Result<()> {
-        let Some((_, host)) = open_host(false)? else {
-            return Ok(());
-        };
-        check_socket(&host, OsStr::new(leaf), true, false)?;
-        unlink_at(&host, OsStr::new(leaf), UnlinkatFlags::NoRemoveDir)
+    pub(crate) fn bind(leaf: &str) -> io::Result<(Self, UnixListener)> {
+        let listener = bind(leaf)?;
+        let path = crate::core::ownership::host_dir()?.join(leaf);
+        let identity = identity(&path)?;
+        Ok((Self { path, identity }, listener))
     }
 
     /// Unlink the socket only while it is still this bind's.
     pub(crate) fn remove(&self) -> io::Result<()> {
-        let (_, host) = host()?;
-        let leaf = OsStr::new(&self.leaf);
-        match socket_identity(&host, leaf) {
-            Ok(identity) if identity == self.identity => {
-                unlink_at(&host, leaf, UnlinkatFlags::NoRemoveDir)
-            }
-            _ => Ok(()),
+        if identity(&self.path)? == self.identity {
+            unlink(&self.path)?;
         }
+        Ok(())
     }
-}
-
-/// `leaf`'s own metadata, never a link's target. A failed call keeps its
-/// OS error.
-fn stat_at(parent: &File, leaf: &CStr) -> io::Result<libc::stat> {
-    Ok(fstatat(parent, leaf, AtFlags::AT_SYMLINK_NOFOLLOW)?)
-}
-
-fn socket_identity(parent: &File, leaf: &OsStr) -> io::Result<(u64, u64)> {
-    let metadata = stat_at(parent, &name(leaf)?).map_err(failure)?;
-    if metadata.st_mode & libc::S_IFMT != libc::S_IFSOCK {
-        return Err(failure("unsafe socket"));
-    }
-    Ok((metadata.st_dev as u64, metadata.st_ino))
-}
-
-fn check_identity(parent: &File, leaf: &OsStr, expected: &File) -> io::Result<()> {
-    let metadata = stat_at(parent, &name(leaf)?).map_err(failure)?;
-    let expected = expected.metadata().map_err(failure)?;
-    let device = metadata.st_dev as u64;
-    if metadata.st_mode & libc::S_IFMT != libc::S_IFDIR
-        || device != expected.dev()
-        || metadata.st_ino != expected.ino()
-    {
-        return Err(failure("socket directory changed"));
-    }
-    Ok(())
-}
-
-fn read_generation(directory: &File) -> io::Result<Option<Vec<u8>>> {
-    match readlinkat(directory, c"generation") {
-        Err(Errno::ENOENT) => Ok(None),
-        Err(error) => Err(failure(io::Error::from(error))),
-        Ok(marker) => Ok(Some(marker.into_encoded_bytes())),
-    }
-}
-
-fn recoverable(
-    host: &File,
-    leaf: &OsStr,
-    generation: &str,
-    full_name: bool,
-) -> io::Result<Option<File>> {
-    check(host)?;
-    let directory = match directory_at(host, leaf) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(failure(error)),
-        Ok(directory) => directory,
-    };
-    check(&directory)?;
-    match read_generation(&directory)? {
-        Some(marker) if marker == generation.as_bytes() => {}
-        None if full_name => {}
-        _ => return Err(failure("socket generation is unverifiable")),
-    }
-    check_entries(&directory, ENTRIES)?;
-    check_socket(&directory, OsStr::new(CONTROL), true, false)?;
-    check_socket(&directory, OsStr::new(VSOCK), true, false)?;
-    Ok(Some(directory))
-}
-
-fn remove_directory(host: &File, leaf: &OsStr, generation: &str) -> io::Result<()> {
-    let Some(directory) = recoverable(host, leaf, generation, true)? else {
-        return Ok(());
-    };
-    unlink_at(&directory, OsStr::new(VSOCK), UnlinkatFlags::NoRemoveDir)?;
-    unlink_at(&directory, OsStr::new(CONTROL), UnlinkatFlags::NoRemoveDir)?;
-    unlink_at(
-        &directory,
-        OsStr::new("generation"),
-        UnlinkatFlags::NoRemoveDir,
-    )?;
-    unlink_at(host, leaf, UnlinkatFlags::RemoveDir)
-}
-
-fn rename_at(host: &File, old: &OsStr, new: &OsStr) -> io::Result<()> {
-    let old = name(old)?;
-    let new = name(new)?;
-    crate::core::rename_noreplace(host, &old, &new).map_err(failure)
-}
-
-fn unlink_at(parent: &File, leaf: &OsStr, flags: UnlinkatFlags) -> io::Result<()> {
-    match unlinkat(parent, name(leaf)?.as_c_str(), flags) {
-        Ok(()) | Err(Errno::ENOENT) => Ok(()),
-        Err(error) => Err(failure(io::Error::from(error))),
-    }
-}
-
-fn check_socket(directory: &File, leaf: &OsStr, absent: bool, mode: bool) -> io::Result<()> {
-    let metadata = match stat_at(directory, &name(leaf)?) {
-        Err(error) if absent && error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(failure(error)),
-        Ok(metadata) => metadata,
-    };
-    if metadata.st_mode & libc::S_IFMT != libc::S_IFSOCK
-        || metadata.st_uid != nix::unistd::getuid().as_raw()
-        || (mode && metadata.st_mode & 0o7777 != 0o600)
-    {
-        return Err(failure("unsafe socket"));
-    }
-    Ok(())
 }
 
 pub(crate) fn check_length(path: &Path) -> io::Result<()> {
@@ -435,219 +207,6 @@ pub(crate) fn check_length(path: &Path) -> io::Result<()> {
     let address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     if path.as_os_str().as_bytes().len() + 1 > address.sun_path.len() {
         return Err(failure("socket path exceeds sockaddr_un capacity"));
-    }
-    Ok(())
-}
-
-pub(crate) fn bind_at(
-    directory: &File,
-    leaf: &OsStr,
-) -> io::Result<std::os::unix::net::UnixListener> {
-    let socket = socket_at_until(directory, leaf, false, None)?;
-    check_socket(directory, leaf, false, true)?;
-    Errno::result(unsafe { libc::listen(socket.as_raw_fd(), 128) })?;
-    Ok(OwnedFd::from(socket).into())
-}
-
-/// Connect to one checked host-only shutdown socket without a blocking backlog wait.
-pub(crate) fn connect_shutdown(
-    leaf: &str,
-    deadline: Instant,
-) -> io::Result<std::os::unix::net::UnixStream> {
-    crate::core::pipe::remaining(deadline, None, "box teardown")?;
-    let (base, directory) =
-        open_host(false)?.ok_or_else(|| failure("missing host socket directory"))?;
-    check_length(&base.join(leaf))?;
-    let leaf = OsStr::new(leaf);
-    check_socket(&directory, leaf, true, true)?;
-    connect_at(&directory, leaf, deadline, None)
-}
-
-fn connect_at(
-    directory: &File,
-    leaf: &OsStr,
-    deadline: Instant,
-    cancel: Option<&AtomicBool>,
-) -> io::Result<std::os::unix::net::UnixStream> {
-    crate::core::pipe::remaining(deadline, cancel, "connect socket")?;
-    let socket = socket_at_until(directory, leaf, true, Some(deadline))?;
-    Ok(OwnedFd::from(socket).into())
-}
-
-fn socket_at_until(
-    directory: &File,
-    leaf: &OsStr,
-    connect: bool,
-    deadline: Option<Instant>,
-) -> io::Result<File> {
-    let helper_deadline = deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(10));
-    check(directory)?;
-    if leaf.as_bytes().contains(&b'/') || leaf.as_bytes() == b"." || leaf.as_bytes() == b".." {
-        return Err(failure("socket leaf is not a component"));
-    }
-    check_length(Path::new(leaf))?;
-    let leaf = name(leaf)?;
-    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-    address.sun_family = libc::AF_UNIX as _;
-    let bytes = leaf.as_bytes_with_nul();
-    // SAFETY: the address capacity was checked above, including the terminator.
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            bytes.as_ptr(),
-            address.sun_path.as_mut_ptr().cast(),
-            bytes.len(),
-        )
-    };
-    let length =
-        (std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len()) as libc::socklen_t;
-    address.sun_len = length as _;
-    let fork_guard = crate::core::process::fork_guard();
-    let fd = Errno::result(unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) })?;
-    // SAFETY: socket returned a new descriptor owned here.
-    let socket = unsafe { File::from_raw_fd(fd) };
-    Errno::result(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) })?;
-    if connect {
-        Errno::result(unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) })?;
-    }
-    let (mut reader, write) = io::pipe()?;
-    crate::core::process::prepare_fork()?;
-    let pid = Errno::result(unsafe { libc::fork() })?;
-    if pid == 0 {
-        // Only async-signal-safe syscalls run between fork and _exit. The
-        // child isolates cwd and umask from the multithreaded owner.
-        unsafe {
-            let slots = [-1, -1, -1, fd, directory.as_raw_fd(), write.as_raw_fd()];
-            if !crate::core::process::place(&slots) {
-                libc::_exit(1);
-            }
-            libc::umask(0o177);
-            let (stage, result) = if libc::fchdir(4) < 0 {
-                (1i32, -1)
-            } else if connect {
-                (
-                    2i32,
-                    libc::connect(3, (&address as *const libc::sockaddr_un).cast(), length),
-                )
-            } else {
-                (
-                    2i32,
-                    libc::bind(3, (&address as *const libc::sockaddr_un).cast(), length),
-                )
-            };
-            let error = if result < 0 {
-                nix::errno::Errno::last_raw()
-            } else {
-                0
-            };
-            let report = [stage, error];
-            libc::write(5, report.as_ptr().cast(), std::mem::size_of_val(&report));
-            libc::_exit(0);
-        }
-    }
-    drop(fork_guard);
-    drop(write);
-    let mut report = [0u8; 8];
-    let received: io::Result<()> = (|| {
-        crate::core::pipe::nonblocking(&reader, "socket helper")?;
-        let mut filled = 0;
-        while filled < report.len() {
-            let count = crate::core::pipe::read(
-                &mut reader,
-                &mut report[filled..],
-                helper_deadline,
-                None,
-                "socket helper",
-            )?;
-            if count == 0 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
-            }
-            filled += count;
-        }
-        Ok(())
-    })();
-    let pid = Pid::from_raw(pid);
-    if received.is_err() {
-        // This direct child is still unreaped, so its pid remains ours.
-        let _ = kill(pid, Signal::SIGKILL);
-    }
-    let mut wait_deadline = Some(helper_deadline);
-    let mut wait_error = None;
-    let mut exit_wait = crate::core::process::ExitWait::new();
-    loop {
-        match waitpid(pid, wait_deadline.map(|_| WaitPidFlag::WNOHANG)) {
-            Ok(WaitStatus::StillAlive) => {}
-            Ok(_) => break,
-            Err(Errno::EINTR) => continue,
-            Err(error) => return Err(error.into()),
-        }
-        if let Some(deadline) = wait_deadline
-            && let Err(error) = crate::core::pipe::remaining(deadline, None, "socket helper")
-                .and_then(|_| exit_wait.poll(&mut []))
-        {
-            let _ = kill(pid, Signal::SIGKILL);
-            wait_error = Some(error);
-            wait_deadline = None;
-        }
-    }
-    received?;
-    if let Some(error) = wait_error {
-        return Err(error);
-    }
-    let stage = i32::from_ne_bytes(report[..4].try_into().unwrap());
-    let error = i32::from_ne_bytes(report[4..].try_into().unwrap());
-    if connect && error == libc::EINPROGRESS {
-        wait_connected(socket.as_fd(), helper_deadline)?;
-    } else if error != 0 {
-        let operation = if stage == 1 {
-            "enter socket directory"
-        } else if connect {
-            "connect socket"
-        } else {
-            "bind socket"
-        };
-        return Err(failure(format!(
-            "{operation}: {}",
-            io::Error::from_raw_os_error(error)
-        )));
-    }
-    if connect {
-        Errno::result(unsafe { libc::fcntl(fd, libc::F_SETFL, 0) })?;
-    }
-    Ok(socket)
-}
-
-fn wait_connected(socket: BorrowedFd<'_>, deadline: Instant) -> io::Result<()> {
-    crate::core::pipe::wait_ready(
-        Some(socket),
-        nix::poll::PollFlags::POLLOUT,
-        deadline,
-        None,
-        "connect socket",
-    )?;
-    match nix::sys::socket::getsockopt(&socket, nix::sys::socket::sockopt::SocketError)? {
-        0 => Ok(()),
-        error => Err(io::Error::from_raw_os_error(error)),
-    }
-}
-
-fn entries(directory: &File) -> io::Result<Vec<std::ffi::OsString>> {
-    let mut names = Vec::new();
-    let copy = directory_at(directory, OsStr::new(".")).map_err(failure)?;
-    for entry in nix::dir::Dir::from_fd(copy.into()).map_err(failure)?.iter() {
-        let leaf = entry.map_err(failure)?.file_name().to_bytes().to_vec();
-        if leaf != b"." && leaf != b".." {
-            names.push(std::os::unix::ffi::OsStringExt::from_vec(leaf));
-        }
-    }
-    Ok(names)
-}
-
-fn check_entries(directory: &File, allowed: &[&[u8]]) -> io::Result<()> {
-    if entries(directory)?
-        .iter()
-        .any(|leaf| !allowed.contains(&leaf.as_bytes()))
-    {
-        return Err(failure("unexpected socket-directory entry"));
     }
     Ok(())
 }

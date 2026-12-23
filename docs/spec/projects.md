@@ -52,7 +52,7 @@ Host `from` values travel like `PINFOLD_ENV_*` values: in the detached owner's e
 1. `rex` runs in the box (`rex --autostart=false version` succeeds).
 2. The Rex app's Remote Control preference (`defaults read com.superlogical.rex rex.client.remoteControl`) reads `0`, checked **both before and after** the owner starts `rex server run` in the box on a fixed guest socket (with `REX_SERVER` naming that socket so `rex` in its panes reaches it).
 
-The owner binds `<host directory>/<name>.rex`, a host-only `0600` socket outside the generation directory, and carries each connection to the guest server through its own exec of `pinfold init rex-dial`. `start` waits up to 30 seconds for the answer and prints two lines on stderr: one asking to add the address in the Rex app under Add Remote Host, then `unix://PATH` alone.
+The owner binds `<host directory>/<name>.rex`, a host-only `0600` socket, and carries each connection to the guest server through its own exec of `pinfold init rex-dial`. `start` waits up to 30 seconds for the answer and prints two lines on stderr: one asking to add the address in the Rex app under Add Remote Host, then `unix://PATH` alone.
 
 Repeated and concurrent starts share one server exec and one socket. If Remote Control is on or unreadable at either read, nothing is set up, any existing relay is closed, and `start` prints one `rex-remote-control` line. A failed setup prints one `rex-relay-failed` line. Without `rex` in the box, outside Rex, or without terminals, `start` prints nothing more.
 

@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use crate::core::pipe::{Bounded, check_cancel, remaining};
-use crate::core::runtime::sockets::Sockets;
+use crate::core::runtime::sockets;
 use crate::core::runtime::vz::Connector;
 use crate::formatting::terminal_text;
 use crate::init::exec_wire::{ENV, FAILED, read_frame, write_frame};
@@ -64,9 +64,8 @@ pub fn set_env(
 
 /// The work cgroup's memory current and peak, the user cgroup's pids current
 /// and max, OOM kills, and rejected forks.
-pub fn stat(guest: &Sockets) -> io::Result<[Option<u64>; 6]> {
-    let deadline = Instant::now() + EXEC_DEADLINE;
-    let mut stream = guest.connect(deadline, None)?;
+pub fn stat(generation: &str) -> io::Result<[Option<u64>; 6]> {
+    let mut stream = sockets::connect(&sockets::exec(generation))?;
     stream.set_read_timeout(Some(EXEC_DEADLINE))?;
     write_frame(&mut stream, STAT, &[])?;
     let payload = answer(&mut stream, STAT)?;

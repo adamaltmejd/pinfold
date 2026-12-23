@@ -454,7 +454,7 @@ impl Box {
         // Dropping a start part-way tears nothing down, so a signal ends it
         // here and `child` says what to remove.
         claim.starting();
-        let sockets = claim.sockets().clone();
+        let generation = claim.generation().to_string();
         let mut progress = Starting {
             child: None,
             proxy: None,
@@ -469,7 +469,6 @@ impl Box {
             // Render nonsecret route files only after the claim.
             let mut resolved = plan.clone();
             let preparation_dir = state_dir.to_path_buf();
-            let preparation_sockets = sockets.clone();
             let cancel = progress.cancel.clone();
             let id = identity.id.clone();
             let worker = progress
@@ -479,7 +478,7 @@ impl Box {
                     let issued = issue_trust(&mut resolved)?;
                     let prepared = runtime::prepare(
                         &preparation_dir,
-                        &preparation_sockets,
+                        &generation,
                         &id,
                         &cancel,
                         &destinations,

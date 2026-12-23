@@ -3,21 +3,20 @@
 //! PID 1 connects to the host's boot port, reads the box's tree from the
 //! BOOT frame, mounts it, sets `user.max_user_namespaces` to 0 and forks
 //! the exec service as the box user with every capability set empty, in
-//! the root-owned work cgroup. Preparation populates fresh disks as that
-//! user before attaching generated configuration. PID 1 then keeps only
-//! `CAP_SYS_ADMIN` and `CAP_SYS_TIME`, reaps, sets the clock and answers
-//! the unmount at `down`. The exec service
-//! copies missing profile seeds from the boot connection and relays
-//! `127.0.0.1:3128` to the host's port 3128 when the
-//! box has a proxy, reports ready, and serves exec and stat. PID 1 reads no byte past BOOT.
+//! the root-owned work cgroup. PID 1 then keeps only `CAP_SYS_ADMIN` and
+//! `CAP_SYS_TIME`, reaps, sets the clock and answers the unmount at
+//! `down`. The exec service copies missing profile seeds from the boot
+//! connection and relays `127.0.0.1:3128` to the host's port 3128 when the
+//! box has a proxy, reports ready, and serves exec and stat. PID 1 reads no
+//! byte past BOOT.
 //!
 //! Every connection carries frames: a kind byte, a u32 big-endian payload
 //! length, the payload. A payload's strings are a u32 length and bytes.
 //! The host never half-closes a stream; stdin's end is the STDIN_END frame.
 //!
 //! - Boot (guest dials host port [`BOOT_PORT`]): host sends BOOT (see
-//!   `init/wire.rs` for the frame layout), then each fill's copy stream.
-//!   The guest answers READY or FAILED (text).
+//!   `init/wire.rs` for the frame layout), then the home seeds' copy stream, if
+//!   any. The guest answers READY or FAILED (text).
 //! - Exec (host dials guest [`EXEC_PORT`]): one request per connection.
 //!   ENV (count u32, name and value each) sets the box's environment once,
 //!   answered ENV_SET; an EXEC that arrives first waits for it. EXEC is

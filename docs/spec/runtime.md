@@ -22,7 +22,7 @@ Cancellation reaps preparation helpers and joins startup, proxy, and diagnostic 
 
 1. **Claim**: claim the box name with a per-user lifetime lock, independent of XDG and `HOME`, and hold it through runtime removal, child reaping, and state cleanup. Record a fresh generation and state directory, and label the box with that generation. Acquisition waits up to `10 s` through contention (including maintenance probes) and is signal-cancellable; still held at the deadline refuses as `name-in-use`. Abandoned partial claims are reclaimable. Nothing (seeds, disks, proxy, box) is created before the claim.
 2. **Disks**: claim the box's disks ([storage.md](storage.md)), creating new ones. Record writable disks unclean and their attachments before any preparation write. Reused disks retain their contents. Attach disks and mounts parent first, creating a generated mount's missing parents as the box user without changing existing ownership. A failed start rolls no disk back: a created disk stays unfilled unless the guest reported ready, and a claimed writable disk stays unclean. Ordinary directory population already created is retained; a symlink or non-directory anywhere along a generated path fails startup.
-3. **Sockets**: create runtime sockets in a checked private generation directory under the host socket directory, `/private/tmp/pinfold-<uid>`, independently of state-root length.
+3. **Sockets**: bind each runtime socket under a name holding the generation, in the checked host socket directory, `/private/tmp/pinfold-<uid>`, independently of state-root length. The claim is published first, so a sweep never takes a starting box's socket for a leftover.
 4. **Boot**: boot the VM under `pinfold init` with each mount as a virtio-fs device (`readonly` mounted read-only) and a new `/tmp` scratch image ([ARCHITECTURE.md#always-applied](../ARCHITECTURE.md#always-applied)).
 5. **Guest init**: `pinfold init` mounts the disks, then relays `127.0.0.1:3128` to the vsock port and reports ready (its exec service handles relay, exec, and the ready report). PID 1 creates each mount point without following a symlink: a symlink along its path (from the image or left on a disk by a box) fails startup and PID 1 creates nothing through it; host admission does not inspect the image tree. Disks attach only at boot; nothing attaches or detaches one later. PID 1 then puts box work in the always-applied state ([ARCHITECTURE.md#always-applied](../ARCHITECTURE.md#always-applied)). Before ready, the box copies the profile's missing home seeds as the box user.
 6. **Proxy env**: when `egress` is present, `exec` work runs with `HTTPS_PROXY` and `http_proxy` set to `http://127.0.0.1:3128`, and `NO_PROXY` and `no_proxy` set to `localhost,127.0.0.1,::1`.
@@ -54,12 +54,10 @@ The owner handles VZ state callbacks and memory-stream end on one serial queue:
 
 ### Host sockets and cleanup
 
-- Socket directories, and the [claims directory](box.md#box-down), are user-owned `0700`; sockets are `0600`. The host socket directory holds no regular file, since macOS deletes old ones there.
-- Bind, validation, and vsock connection use retained directory or socket descriptors; no final-component symlink is followed.
-- The host socket parent is root-owned and either sticky or not writable by other users. The claims directory's parents are the user's, under the same rule. Unsafe paths refuse as `runtime-path`.
+- The host socket directory and the [claims directory](box.md#box-down) are user-owned `0700`; sockets are `0600`. The host socket directory holds no regular file, since macOS deletes old ones there.
+- The host socket parent is root-owned and either sticky or not writable by other users. The claims directory's parents are the user's, under the same rule. Neither path is followed through a symlink. Unsafe paths refuse as `runtime-path`.
 - Socket paths must fit the platform address structure, including suffixes and terminator.
-- Cleanup is authorized by the generation in a matching marker (the text of a symlink, never followed) or directory name; an unverifiable name is preserved.
-- A directory is renamed to a retiring name before unlinking. Cleanup checks socket type and UID regardless of mode, and sweeps inactive generation-authorized directories without records.
+- Cleanup checks socket type and UID regardless of mode. A sweep removes a socket named for a generation only when no claim of any state root records that generation, and preserves every other name.
 - Once the runtime has stopped, its name-locked dead claim is retired. Before deleting other generation resources, confirmed runtime removal is recorded by marking the owner record retiring; box and builder cleanup resume from that record even after the state directory is gone. Pruning reports each failure and continues.
 
 ### VM liveness

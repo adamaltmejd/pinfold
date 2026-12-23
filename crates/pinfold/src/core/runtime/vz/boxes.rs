@@ -25,7 +25,7 @@ use crate::core::image::preparation;
 use crate::core::ownership;
 use crate::core::plan::{Plan, Values};
 use crate::core::runtime::boot::{self, Boot, Drives};
-use crate::core::runtime::sockets::Sockets;
+use crate::core::runtime::sockets;
 use crate::core::runtime::vsock;
 use crate::core::runtime::{Stopped, running, tmp_image};
 use crate::core::{artifacts, pipe, proxy};
@@ -187,7 +187,7 @@ fn on_apfs(path: &Path) -> io::Result<bool> {
 /// What [`prepare`] made for one start.
 pub struct Prepared {
     state_dir: PathBuf,
-    sockets: Sockets,
+    generation: String,
     kernel: PathBuf,
     initramfs: PathBuf,
     root_disk: PathBuf,
@@ -202,12 +202,11 @@ pub struct Prepared {
 /// is its host directory as a virtio-fs device.
 pub fn prepare(
     state_dir: &Path,
-    sockets: &Sockets,
+    generation: &str,
     image_id: &str,
     cancel: &AtomicBool,
     generated: &[PathBuf],
 ) -> io::Result<Prepared> {
-    sockets.validate()?;
     let kernel = artifacts::kernel(Some(cancel))?;
     let initramfs = artifacts::initramfs()?;
     pipe::check_cancel(cancel)?;
@@ -217,7 +216,7 @@ pub fn prepare(
     formatter::tmp_image(&tmp, Some(cancel))?;
     Ok(Prepared {
         state_dir: state_dir.to_path_buf(),
-        sockets: sockets.clone(),
+        generation: generation.to_string(),
         kernel,
         initramfs,
         root_disk,
@@ -271,7 +270,7 @@ impl Box {
             seeding,
             directories,
         )?;
-        let listener = prepared.sockets.bind_vsock()?;
+        let listener = sockets::bind(&sockets::exec(&prepared.generation))?;
         let memory_mib = boot::memory_mib(plan.memory.as_deref());
         let vm = Vm::start(&Config {
             kernel: &prepared.kernel,
