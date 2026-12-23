@@ -170,6 +170,19 @@ fn a_projects_sessions_share_one_box() {
         );
         assert_eq!(out.code, code, "{out:?}");
     }
+    // Sabotage (not run): in init/session_io.rs's `relay`, drop `slave` at the
+    // start. The guest then hangs the terminal up once no process has it
+    // open, and the command ends 129.
+    // A command that closes its terminal and then exits 0 is a success. The
+    // guest's `sleep` gives a wrong hangup time to arrive before the exit.
+    let name = listed[0]["name"].as_str().expect("a box name");
+    let closed = "exec 0<&- 1>&- 2>&-; sleep 1; exit 0";
+    let out = run(
+        env.command()
+            .args(["box", "exec", name, "--tty", "--", "sh", "-c", closed]),
+        COMMAND,
+    );
+    assert_eq!(out.code, 0, "{out:?}");
     // Sabotage (not run): in init/session_io.rs's `relay`, disconnect when
     // the drain limit passes instead of taking the `tail`. The last lines
     // are then missing.

@@ -545,8 +545,8 @@ fn exec(connection: UnixStream, payload: &[u8], vars: Vec<(OsString, OsString)>)
         command
             .stdin(slave.try_clone()?)
             .stdout(slave.try_clone()?)
-            .stderr(slave);
-        Some(master)
+            .stderr(slave.try_clone()?);
+        Some((master, slave))
     } else {
         command
             .stdin(Stdio::piped())
