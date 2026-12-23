@@ -158,10 +158,10 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
             }
             Err(error) => {
                 // Keep project state if startup already created a project disk so
-                // `disk list` and `clean --idle` retain its origin; early owner
-                // refusals create neither disks nor `state.json`.
+                // `disk list` retains its origin; early owner refusals create
+                // neither disks nor state.
                 if project_disks_exist(&project).unwrap_or(true) {
-                    let _ = state::record_run(&project);
+                    let _ = state::create_state(&project);
                 }
                 drop(own_maintenance);
                 // Failed core cleanup keeps the durable claim for checked recovery.
@@ -200,7 +200,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         };
         let box_ = owned_box.insert(box_);
         let run_id = box_.run_id.clone();
-        let stopped = if let Err(error) = state::record_run(&project) {
+        let stopped = if let Err(error) = state::create_state(&project) {
             Some(Err(error))
         } else if stop_requested || disconnected {
             Some(Ok(Shutdown::Signal))
@@ -264,7 +264,6 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
             });
             let (down, ended, reason_name) = teardown(
                 box_,
-                &project,
                 &run_id,
                 reason.as_ref().ok().map(Shutdown::terminal),
                 initial_reason,
@@ -470,7 +469,6 @@ async fn serve(
         };
         let (down, ended, reason) = teardown(
             box_,
-            project,
             &generation,
             terminal,
             initial_reason,
@@ -551,7 +549,6 @@ async fn wait_phase<T>(
 
 async fn teardown(
     mut box_: Box,
-    project: &str,
     generation: &str,
     terminal: Option<runs::Terminal>,
     initial_reason: &str,
@@ -559,8 +556,6 @@ async fn teardown(
     drain_done: watch::Sender<Option<Teardown>>,
 ) -> (io::Result<()>, Teardown, String) {
     relay.close().await;
-    // While the box still holds the project lock, which keeps `clean` out.
-    let _ = state::record_run(project);
     let down = box_.down(terminal).await;
     let reason = if box_.audit_failed() {
         "audit-log".into()

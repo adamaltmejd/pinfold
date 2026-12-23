@@ -141,10 +141,10 @@ async fn transaction(request: BuildRequest) -> io::Result<Result<String, String>
     }
     .ok_or_else(|| io::Error::other("builder-in-use: another build owns the cache"))?;
     let state = cache.join("job");
-    // A dead build's claim stays until `clean` or `box prune` retires it.
+    // A dead build's claim stays until `clean` retires it.
     if ownership::record(&name)?.is_some() {
         return Err(io::Error::other(
-            "builder-in-use: an earlier build ended uncleanly; `pinfold box prune` or `pinfold clean` resolves it",
+            "builder-in-use: an earlier build ended uncleanly; `pinfold clean` resolves it",
         ));
     }
     claim.prepare(&state, job_images(&state))?;

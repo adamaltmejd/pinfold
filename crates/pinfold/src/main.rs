@@ -63,7 +63,7 @@ fn main() -> ExitCode {
         "box" => |_, args| cli::run(args),
         "build" => cli::build,
         "image" => |_, args| cli::image(args),
-        "clean" => cli::clean,
+        "clean" => |_, args| cli::clean(args),
         "disk" => |_, args| cli::disk(args),
         "doctor" => cli::doctor,
         "config" => cli::config,
@@ -72,6 +72,7 @@ fn main() -> ExitCode {
         "list" => |_, args| cli::list(args),
         "stat" => cli::project_stat,
         "profile" => |_, args| cli::profile(args),
+        "rm" => cli::rm,
         "--" => session::run,
         "start" => session::start,
         "stop" => session::stop,
@@ -95,7 +96,7 @@ fn main() -> ExitCode {
                 | "cp"
                 | "events"
                 | "stat"
-                | "clean"
+                | "rm"
                 | "doctor"
         )
     {
@@ -104,7 +105,7 @@ fn main() -> ExitCode {
     }
     if matches!(
         verb,
-        "box" | "disk" | "image" | "clean" | "build" | "update"
+        "box" | "disk" | "image" | "clean" | "rm" | "build" | "update"
     ) {
         cli::finishes_without_reader();
     }
@@ -135,10 +136,11 @@ fn main() -> ExitCode {
         ("update" | "doctor" | "config" | "cp" | "events" | "list" | "stat", _)
         // A profile listing only reads.
         | ("profile", None | Some("list"))
-        // `box prune` reports each box it removes; the pass would remove them silently.
-        | ("box", Some("up" | "list" | "down" | "inspect" | "stat" | "prune" | "cp"))
+        | ("box", Some("up" | "list" | "down" | "inspect" | "stat" | "cp"))
         // `clean` removes everything automatic itself; `--dry-run` only lists.
-        | ("clean", _) => {}
+        | ("clean", _)
+        // `rm` deletes nothing before its question.
+        | ("rm", _) => {}
         _ => crate::core::clean::maintain(),
     }
     let result = run(project_flag, args);

@@ -1,89 +1,22 @@
 //! `pinfold clean` orchestration and disk-usage measurement shared with `doctor`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
 use super::{human_size, println, usage};
-use crate::core::{artifacts, clean, disk, image, profile, runs, runtime};
+use crate::core::{artifacts, clean, image, profile, runs, runtime};
 use crate::dirs;
 use crate::formatting::terminal_text;
 
-pub fn clean(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
-    let mut dry_run = false;
-    let mut age = None;
-    let mut all_projects = false;
-    let mut explicit = None;
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--dry-run" => dry_run = true,
-            "--idle" => {
-                let value = args
-                    .next()
-                    .ok_or_else(|| usage("clean", "--idle needs an age like 30d"))?;
-                let invalid = || {
-                    usage(
-                        "clean",
-                        &format!(
-                            "invalid age {value:?}; an age is a whole number and a unit, s, m, h or d"
-                        ),
-                    )
-                };
-                let mut chars = value.chars();
-                let seconds = match chars.next_back() {
-                    Some('s') => 1,
-                    Some('m') => 60,
-                    Some('h') => 60 * 60,
-                    Some('d') => 24 * 60 * 60,
-                    _ => return Err(invalid()),
-                };
-                age = Some(
-                    chars
-                        .as_str()
-                        .parse::<u64>()
-                        .ok()
-                        .and_then(|number| number.checked_mul(seconds))
-                        .ok_or_else(invalid)?,
-                );
-            }
-            "--all-projects" => all_projects = true,
-            name if !name.starts_with('-') && explicit.is_none() => explicit = Some(name),
-            option => {
-                return Err(usage("clean", &format!("unknown clean option {option:?}")));
-            }
-        }
-    }
-    if age.is_none() && (all_projects || explicit.is_some() || project_flag.is_some()) {
-        return Err(usage("clean", "project selection needs --idle AGE"));
-    }
-    if all_projects && (explicit.is_some() || project_flag.is_some()) {
-        return Err(usage(
-            "clean",
-            "--all-projects cannot be combined with a project name",
-        ));
-    }
-    let idle = match (age, all_projects) {
-        (None, _) => None,
-        (Some(age), true) => Some(Idle {
-            age,
-            scope: Scope::All,
-        }),
-        (Some(age), false) => {
-            let Some(name) = crate::pi::state::explicit_project(explicit, project_flag)? else {
-                return Err(usage(
-                    "clean",
-                    "--idle AGE requires a project NAME (or --all-projects); PINFOLD_PROJECT is not used for cleanup",
-                ));
-            };
-            Some(Idle {
-                age,
-                scope: Scope::Project(name),
-            })
-        }
+pub fn clean(args: &[String]) -> io::Result<i32> {
+    let dry_run = match args {
+        [] => false,
+        [flag] if flag == "--dry-run" => true,
+        _ => return Err(usage("clean", "clean takes only --dry-run")),
     };
-    let plan = CleanPlan::measure(idle.as_ref())?;
+    let plan = CleanPlan::measure()?;
     let total = human_size(plan.total());
     let action = if dry_run {
         format!("dry run; {total} measured")
@@ -91,27 +24,10 @@ pub fn clean(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
         format!("{total} measured; removing unused data")
     };
     println!("pinfold clean: {action}");
-    if let Some(Scope::Project(id)) = idle.as_ref().map(|idle| &idle.scope)
-        && !crate::pi::state::state_dirs()?
-            .iter()
-            .any(|project| &project.id == id)
-    {
-        println!(
-            "pinfold clean: project {} has no state; nothing removed",
-            terminal_text(id)
-        );
-    }
-    plan.print(dry_run);
-    // Under `--idle`, the projects the plan removes are gone too.
-    let removing: BTreeSet<&str> = plan
-        .idle_projects
-        .iter()
-        .filter(|project| project.attached.is_empty())
-        .map(|project| project.id.as_str())
-        .collect();
+    plan.print();
     // An image inventory failure keeps every image, and the rest of clean
     // goes on.
-    let retired = retired_sources(&removing).unwrap_or_else(|error| {
+    let retired = retired_sources().unwrap_or_else(|error| {
         let _ = writeln!(io::stderr(), "pinfold clean: retired images: {error}");
         Vec::new()
     });
@@ -126,18 +42,10 @@ pub fn clean(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     }
     if !dry_run {
         let (disk_count, before) = (plan.disk_count, plan.sizes());
-        let idle_state: Vec<PathBuf> = plan
-            .idle_projects
-            .iter()
-            .map(|project| project.dir.clone())
-            .collect();
         let removal = plan.remove();
         // A failed measurement leaves the removal's outcome as it was.
-        match CleanPlan::measure(None) {
-            Ok(mut after) => {
-                // The same projects as before: one started meanwhile kept
-                // its state.
-                after.project_state = idle_state.iter().map(|dir| clean::path_bytes(dir)).sum();
+        match CleanPlan::measure() {
+            Ok(after) => {
                 // Saturating: run records and a box's disk may grow meanwhile.
                 let freed: Vec<_> = before
                     .into_iter()
@@ -157,20 +65,9 @@ pub fn clean(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
                 );
             }
         }
-        let removed = removal?;
+        removal?;
         if disk_count > 0 {
-            if idle.is_none() {
-                println!("pinfold clean: disks kept (pinfold disk list)");
-            } else if removed == 0 {
-                println!(
-                    "pinfold clean: no idle project's disks removed; disks kept (pinfold disk list)"
-                );
-            } else {
-                println!(
-                    "pinfold clean: removed {} of idle projects; others kept (pinfold disk list)",
-                    disks_text(removed)
-                );
-            }
+            println!("pinfold clean: disks kept (pinfold disk list)");
         }
     }
     Ok(0)
@@ -178,9 +75,9 @@ pub fn clean(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
 
 /// The managed sources whose source is gone (Maintenance), as `(label,
 /// source, in use)`: a profile with no user directory and no built-in of
-/// its name, a project with no state directory or one in `removing`. A
-/// profile path that cannot be read keeps its images.
-fn retired_sources(removing: &BTreeSet<&str>) -> io::Result<Vec<(&'static str, String, bool)>> {
+/// its name, a project with no state directory. A profile path that cannot
+/// be read keeps its images.
+fn retired_sources() -> io::Result<Vec<(&'static str, String, bool)>> {
     let profiles = profile::user_dir()?;
     let mut retired = Vec::new();
     for ((label, source), in_use) in clean::managed_sources()? {
@@ -190,7 +87,7 @@ fn retired_sources(removing: &BTreeSet<&str>) -> io::Result<Vec<(&'static str, S
                 && matches!(fs::metadata(profiles.join(&source)),
                     Err(error) if error.kind() == io::ErrorKind::NotFound)
         } else {
-            removing.contains(source.as_str()) || !project_state_exists(&source)?
+            !project_state_exists(&source)?
         };
         if gone {
             retired.push((label, source, in_use));
@@ -199,12 +96,9 @@ fn retired_sources(removing: &BTreeSet<&str>) -> io::Result<Vec<(&'static str, S
     Ok(retired)
 }
 
-/// Whether `projects/<id>` exists under the state root, with or without a
-/// readable `state.json`.
+/// Whether `projects/<id>` exists under the state root.
 fn project_state_exists(id: &str) -> io::Result<bool> {
-    Ok(dirs::entries(&dirs::state_dir()?.join("projects"))?
-        .iter()
-        .any(|entry| entry.file_name() == id))
+    Ok(crate::pi::state::state_dirs()?.iter().any(|dir| dir == id))
 }
 
 /// `profile-<name>` or `project-<id>`, as the image's repository names it.
@@ -219,8 +113,7 @@ fn disks_text(count: usize) -> String {
 /// Disk categories and paths for one `clean` pass, measured before removal.
 /// `doctor` measures with it too, and removes nothing.
 pub(super) struct CleanPlan {
-    /// The pass's box list from `measure`: dead boxes to remove, and live
-    /// projects to protect.
+    /// The pass's box list from `measure`.
     pub(super) boxes: clean::Boxes,
     /// Unpinned artifact versions. Dead boxes' state dirs and leftover
     /// socket dirs count in `automatic_bytes` only.
@@ -228,51 +121,20 @@ pub(super) struct CleanPlan {
     /// Retired runs' directories.
     runs: Vec<PathBuf>,
     run_bytes: u64,
-    /// The projects `--idle` selected.
-    idle_projects: Vec<IdleProject>,
-    /// The selected projects' disks no live box attaches: those removal
-    /// removes, after it prunes the dead boxes.
-    idle_disks: usize,
     /// Every disk's allocated bytes, a category of its own.
     disk_bytes: u64,
     disk_count: usize,
     automatic_bytes: u64,
-    project_state: u64,
     build_cache_bytes: u64,
-    idle: Option<Idle>,
-}
-
-/// A project `--idle` selected, as measured.
-struct IdleProject {
-    id: String,
-    dir: PathBuf,
-    /// What uses each of its disks a live box attaches or a VM holds: they
-    /// stay, and keep its state.
-    attached: Vec<String>,
-}
-
-/// `--idle`: the age in seconds, and which projects it may select.
-#[derive(Clone)]
-pub(super) struct Idle {
-    age: u64,
-    scope: Scope,
-}
-
-#[derive(Clone)]
-enum Scope {
-    /// `--all-projects`.
-    All,
-    /// The selected project name.
-    Project(String),
 }
 
 impl CleanPlan {
-    pub(super) fn measure(idle: Option<&Idle>) -> io::Result<CleanPlan> {
+    pub(super) fn measure() -> io::Result<CleanPlan> {
         let boxes = clean::boxes()?;
         let box_paths: BTreeSet<PathBuf> = boxes
             .dead
             .iter()
-            .map(|dead| dead.state_dir.clone())
+            .cloned()
             .chain(clean::leftover_socket_dirs()?)
             .collect();
         let automatic = artifacts::unpinned_versions()?;
@@ -292,43 +154,6 @@ impl CleanPlan {
             .sum();
 
         let disks = runtime::list_disks()?;
-        let attached = match idle {
-            Some(_) => disk::attachments(None)?,
-            None => BTreeMap::new(),
-        };
-        let dead: BTreeSet<&str> = boxes.dead.iter().map(|dead| dead.id.as_str()).collect();
-        let mut idle_projects = Vec::new();
-        let mut idle_disks = 0;
-        let mut project_state = 0;
-        for project in crate::pi::state::state_dirs()? {
-            if !Self::idle(&project, &boxes.live_projects, idle) {
-                continue;
-            }
-            project_state += clean::path_bytes(&project.dir);
-            let mut kept = Vec::new();
-            for name in crate::pi::state::disk_names(&project.id) {
-                if !disks.iter().any(|disk| disk.name == name) {
-                    continue;
-                }
-                // The removal prunes dead boxes first.
-                let holder = attached.get(&name).and_then(|holders| {
-                    holders
-                        .iter()
-                        .find(|(holder, _)| !dead.contains(holder.as_str()))
-                });
-                match holder {
-                    Some((holder, _)) => kept.push(disk::attached(&name, holder)),
-                    None if runtime::disk_held(&name)? => kept.push(disk::held(&name)),
-                    None => idle_disks += 1,
-                }
-            }
-            idle_projects.push(IdleProject {
-                id: project.id,
-                dir: project.dir,
-                attached: kept,
-            });
-        }
-
         Ok(CleanPlan {
             boxes,
             build_cache_bytes: image::build_cache_bytes()?,
@@ -337,15 +162,11 @@ impl CleanPlan {
                 .chain(&box_paths)
                 .map(|path| clean::path_bytes(path))
                 .sum(),
-            project_state,
             automatic,
             run_bytes,
             runs,
-            idle_projects,
-            idle_disks,
             disk_bytes: disks.iter().map(|disk| disk.allocated).sum(),
             disk_count: disks.len(),
-            idle: idle.cloned(),
         })
     }
 
@@ -356,17 +177,16 @@ impl CleanPlan {
     }
 
     /// Bytes per category, in listing order.
-    fn sizes(&self) -> [(&'static str, u64); 5] {
+    fn sizes(&self) -> [(&'static str, u64); 4] {
         [
             ("daily cleanup", self.automatic_bytes),
             ("run records", self.run_bytes),
             ("build cache", self.build_cache_bytes),
-            ("project state", self.project_state),
             ("disks", self.disk_bytes),
         ]
     }
 
-    pub(super) fn print(&self, dry_run: bool) {
+    pub(super) fn print(&self) {
         println!(
             "  reclaimable by daily cleanup: {}",
             human_size(self.automatic_bytes)
@@ -376,119 +196,30 @@ impl CleanPlan {
             "  build cache: {} allocated; clean frees its unused part",
             human_size(self.build_cache_bytes)
         );
-        println!("  project state: {}", human_size(self.project_state));
         let disks = human_size(self.disk_bytes);
         if self.disk_count == 0 {
             println!("  disks: {disks}");
-        } else if self.idle.is_some() {
-            println!(
-                "  disks: {disks} in {}; {} {} of idle projects (pinfold disk list)",
-                disks_text(self.disk_count),
-                if dry_run { "would remove" } else { "removes" },
-                disks_text(self.idle_disks)
-            );
-            println!("    remove others with `pinfold disk rm NAME|--all`");
         } else {
             println!(
                 "  disks: {disks} in {}; clean keeps them (pinfold disk list)",
                 disks_text(self.disk_count)
             );
-            println!(
-                "    remove with `pinfold clean --idle AGE NAME` (or `--all-projects`) or `pinfold disk rm NAME|--all`"
-            );
-        }
-        for project in &self.idle_projects {
-            let name = terminal_text(&project.id);
-            if project.attached.is_empty() {
-                println!(
-                    "  {} idle project: {name}",
-                    if dry_run { "would remove" } else { "removes" }
-                );
-            } else {
-                println!(
-                    "  {} idle project's state: {name}",
-                    if dry_run { "would keep" } else { "keeps" }
-                );
-                for detail in &project.attached {
-                    println!("    {detail}");
-                }
-            }
+            println!("    remove with `pinfold rm PROJECT` or `pinfold disk rm NAME|--all`");
         }
     }
 
     /// Remove everything the plan measured, then the builds older than
     /// each source's newest. Image sizes are unmeasured: the runtime's image
-    /// list carries none. Returns how many disks it removed.
-    fn remove(self) -> io::Result<usize> {
-        clean::prune_boxes(&self.boxes);
-        clean::prune_leftover_states()?;
+    /// list carries none.
+    fn remove(self) -> io::Result<()> {
+        clean::retire_dead_claims()?;
         if let Err(error) = image::purge_build_cache() {
             let _ = writeln!(io::stderr(), "pinfold clean: build cache: {error}; kept");
         }
         clean::remove_paths(self.automatic)?;
         clean::remove_paths(self.runs)?;
-        let mut locks = BTreeMap::new();
-        for project in &self.idle_projects {
-            if let Some(lock) = crate::core::ownership::try_project_lock(&project.id)? {
-                locks.insert(project.id.as_str(), lock);
-            }
-        }
-        let mut disk_failure = None;
-        let mut removed = 0;
-        if !locks.is_empty() {
-            // All candidates stay locked through this one fresh snapshot.
-            // A dead box a failed prune left behind keeps its project too.
-            let fresh = clean::boxes()?;
-            let mut live = fresh.live_projects;
-            live.extend(fresh.dead.into_iter().filter_map(|dead| dead.project));
-            let present: BTreeSet<String> = runtime::list_disks()?
-                .into_iter()
-                .map(|disk| disk.name)
-                .collect();
-            for project in crate::pi::state::state_dirs()? {
-                if !locks.contains_key(project.id.as_str()) {
-                    continue;
-                }
-                if Self::idle(&project, &live, self.idle.as_ref()) {
-                    // Disks first: a kept disk keeps the state that names
-                    // its origin, so a later clean still finds it. The
-                    // locked inventory, not the measurement, picks the
-                    // disks, so one made since goes too. Only a present
-                    // disk reaches `disk::remove`, which reads every
-                    // attachment record: an unrelated unreadable one must
-                    // not keep a diskless project's state.
-                    let mut kept = false;
-                    for name in crate::pi::state::disk_names(&project.id)
-                        .iter()
-                        .filter(|name| present.contains(name.as_str()))
-                    {
-                        match disk::remove(name) {
-                            Ok(disk::Removal::Removed { existed }) => {
-                                removed += usize::from(existed)
-                            }
-                            Ok(disk::Removal::InUse(detail)) => {
-                                kept = true;
-                                println!("pinfold clean: {detail}; kept, with its project's state");
-                            }
-                            Err(error) => {
-                                kept = true;
-                                let _ = writeln!(
-                                    io::stderr(),
-                                    "pinfold clean: disk {name:?}: {error}; kept, with its project's state"
-                                );
-                                disk_failure.get_or_insert(error);
-                            }
-                        }
-                    }
-                    if !kept {
-                        clean::remove_paths(vec![project.dir.clone()])?;
-                    }
-                }
-            }
-        }
-        drop(locks);
         if let Err(error) = (|| -> io::Result<()> {
-            for (label, source, _) in retired_sources(&BTreeSet::new())? {
+            for (label, source, _) in retired_sources()? {
                 let name = terminal_text(&retired_name(label, &source));
                 let _lock = if label == clean::PROJECT_LABEL {
                     match crate::core::ownership::try_project_lock(&source)? {
@@ -498,7 +229,9 @@ impl CleanPlan {
                 } else {
                     None
                 };
-                match clean::remove_images(Some(label), &source) {
+                match clean::source_images(Some(label), &source)
+                    .and_then(|images| clean::remove_images(&images))
+                {
                     Ok(removed) if !removed.in_use.is_empty() => {
                         println!("pinfold clean: retired image {name}: a box uses it; kept")
                     }
@@ -518,24 +251,6 @@ impl CleanPlan {
         if let Err(error) = clean::keep_newest_images(None) {
             let _ = writeln!(io::stderr(), "pinfold clean: images: {error}; kept");
         }
-        disk_failure.map_or(Ok(removed), Err)
-    }
-
-    /// Whether `--idle` selects the project: in its scope, not run for that
-    /// long and no live box, one whose owner holds its lifetime lock.
-    fn idle(
-        project: &crate::pi::state::StateDir,
-        live: &BTreeSet<String>,
-        idle: Option<&Idle>,
-    ) -> bool {
-        let Some(idle) = idle else {
-            return false;
-        };
-        let in_scope = match &idle.scope {
-            Scope::All => true,
-            Scope::Project(id) => *id == project.id,
-        };
-        let since_run = crate::core::now().saturating_sub(project.last_run);
-        in_scope && !live.contains(&project.id) && since_run >= idle.age
+        Ok(())
     }
 }

@@ -17,6 +17,7 @@ use discovery::{
 };
 pub(crate) use owner::owner;
 use setup::{confirm_first_run, confirm_setup, missing_image, run_setup_build};
+pub(crate) use setup::{confirm_removal, interactive};
 use stop::stop_target;
 
 use std::fs::File;
@@ -387,12 +388,7 @@ fn client(project: &str, args: Option<&[String]>) -> io::Result<i32> {
         let result = async {
         let executable = close_only(crate::update::working()?);
         let intent = if args.is_some() { Intent::Join } else if rex::wanted() { Intent::KeepRex } else { Intent::Keep };
-        // Prompts read lines; a noncanonical terminal is treated as redirected.
-        let interactive = io::stdin().is_terminal()
-            && io::stdout().is_terminal() && io::stderr().is_terminal()
-            && nix::sys::termios::tcgetattr(io::stdin()).is_ok_and(|settings| {
-                settings.local_flags.contains(nix::sys::termios::LocalFlags::ICANON)
-            });
+        let interactive = interactive();
         let mut admitted = admit(project, intent, &mut signals, &executable).await;
         let mut set_up = false;
         if interactive
@@ -567,6 +563,17 @@ pub(crate) fn stop(project_flag: Option<&str>, args: &[String]) -> io::Result<i3
         }
         Ok(0)
     })
+}
+
+/// Retire a dead owner's claims, as `stop` does. Returns whether a claim on
+/// the project's box is still held. The caller holds the project's exclusive
+/// ownership, so no owner of it runs or starts.
+pub(crate) fn retire_dead(project: &str) -> io::Result<bool> {
+    let held = discover(project, true)?.0.is_some();
+    if !held {
+        rex::remove_left(project);
+    }
+    Ok(held)
 }
 
 /// The home step's ownership: the shared maintenance lock and launch

@@ -25,7 +25,6 @@ pub fn run(args: &[String]) -> io::Result<i32> {
             Ok(0)
         }
         Some("list") => list(&args[1..]),
-        Some("prune") => prune(&args[1..]),
         Some("inspect") => inspect(&args[1..]),
         Some(verb) => Err(usage("box", &format!("unknown box verb {verb:?}"))),
         None => Err(usage("box", "a box verb is required")),
@@ -358,25 +357,6 @@ fn list(args: &[String]) -> io::Result<i32> {
                 } else {
                     "stopped"
                 },
-            })
-        );
-    }
-    Ok(0)
-}
-
-fn prune(args: &[String]) -> io::Result<i32> {
-    if !args.is_empty() {
-        return Err(usage("box prune", "prune takes no arguments"));
-    }
-    let removed = core_clean::boxes().map(|boxes| core_clean::prune_boxes(&boxes));
-    core_clean::prune_leftover_states()?;
-    for dead in &removed? {
-        println!(
-            "{}",
-            serde_json::json!({
-                "event": "pruned",
-                "box": dead.id,
-                "owner": dead.owner,
             })
         );
     }

@@ -54,8 +54,8 @@ fn maintain_due() -> io::Result<()> {
     fs::create_dir_all(&state)?;
     fs::write(&stamp, [])?;
     // Every step is attempted; a failure is reported and the rest continue.
-    // A dead box's claim stays until `clean`, `box prune` or `box down`
-    // retires it, and pins its image meanwhile.
+    // A dead box's claim stays until `clean` or `box down` retires it, and
+    // pins its image meanwhile.
     report(
         "artifacts",
         artifacts::unpinned_versions().and_then(remove_paths),
@@ -72,27 +72,10 @@ fn report(what: &str, result: io::Result<()>) {
     }
 }
 
-/// A pinfold box whose owning `box up` process is gone: the runtime removes
-/// the box, and its state dir goes with it.
-#[derive(Clone)]
-pub struct DeadBox {
-    /// The box's id.
-    pub id: String,
-    /// The state dir `box up` created for it.
-    pub state_dir: PathBuf,
-    /// The `dev.pinfold.owner` pid, when the label parsed.
-    pub owner: Option<i32>,
-    pub generation: Option<String>,
-    /// The `dev.pinfold.project` label.
-    pub project: Option<String>,
-}
-
-/// One runtime box list, split into the work for Maintenance: the pinfold
-/// boxes whose owner is gone, and the projects whose box is live.
+/// One runtime box list, split for Maintenance.
 pub struct Boxes {
-    pub dead: Vec<DeadBox>,
-    /// The `dev.pinfold.project` ids of pinfold boxes whose owner is alive.
-    pub live_projects: BTreeSet<String>,
+    /// The state dirs of pinfold boxes whose owner is gone.
+    pub dead: Vec<PathBuf>,
     /// Pinfold boxes the runtime reports running, with their memory limit,
     /// for doctor.
     pub running: Vec<(String, u64)>,
@@ -101,48 +84,23 @@ pub struct Boxes {
 /// Read the runtime's box list once.
 pub fn boxes() -> io::Result<Boxes> {
     let mut dead = Vec::new();
-    let mut live_projects = BTreeSet::new();
     let mut running = Vec::new();
     for box_ in runtime::list()? {
-        if box_.running {
-            running.push((box_.id.clone(), box_.memory_limit));
-        }
         let observed = (|| {
-            let (owner, alive) = owner(&box_)?;
-            let state_dir = ownership::record(&box_.id)?
-                .map(|record| record.state_dir)
-                .unwrap_or(dirs::box_state_dir(&box_.id)?);
-            Ok::<_, io::Error>((owner, alive, state_dir))
-        })();
-        let (owner, alive, state_dir) = match observed {
-            Ok(observed) => observed,
-            Err(error) => {
-                eprintln!("pinfold: box inventory {:?}: {error}", box_.id);
-                // Unknown ownership must still protect this project's state.
-                if let Some(project) = box_.labels.get(PROJECT_LABEL) {
-                    live_projects.insert(project.clone());
-                }
-                continue;
+            if owner(&box_)?.1 {
+                return Ok(None);
             }
-        };
-        let project = box_.labels.get(PROJECT_LABEL).cloned();
-        if alive {
-            live_projects.extend(project);
-            continue;
+            Ok::<_, io::Error>(ownership::record(&box_.id)?.map(|record| record.state_dir))
+        })();
+        match observed {
+            Ok(state_dir) => dead.extend(state_dir),
+            Err(error) => eprintln!("pinfold: box inventory {:?}: {error}", box_.id),
         }
-        dead.push(DeadBox {
-            state_dir,
-            id: box_.id,
-            owner,
-            generation: box_.labels.get(ownership::GENERATION_LABEL).cloned(),
-            project,
-        });
+        if box_.running {
+            running.push((box_.id, box_.memory_limit));
+        }
     }
-    Ok(Boxes {
-        dead,
-        live_projects,
-        running,
-    })
+    Ok(Boxes { dead, running })
 }
 
 /// Labels identify the generation; the stable lock decides its liveness.
@@ -177,25 +135,6 @@ pub fn remove_orphan(
     Ok(false)
 }
 
-/// Inventory is advisory. A restarted generation is never removed by it.
-pub fn prune_boxes(boxes: &Boxes) -> Vec<DeadBox> {
-    let mut removed = Vec::new();
-    for box_ in &boxes.dead {
-        let result = (|| {
-            let Some(lock) = ownership::try_name_lock(&box_.id)? else {
-                return Ok(false);
-            };
-            remove_orphan(&box_.id, box_.generation.as_deref(), &lock)
-        })();
-        match result {
-            Ok(true) => removed.push(box_.clone()),
-            Ok(false) => {}
-            Err(error) => eprintln!("pinfold: prune {:?}: {error}", box_.id),
-        }
-    }
-    removed
-}
-
 /// Measured leftovers; removal must reacquire ownership and recheck.
 pub fn leftover_socket_dirs() -> io::Result<Vec<PathBuf>> {
     let mut protected = BTreeSet::new();
@@ -218,8 +157,8 @@ pub fn leftover_socket_dirs() -> io::Result<Vec<PathBuf>> {
 }
 
 /// Retire every dead claim no VM holds, then sweep leftover sockets.
-pub fn prune_leftover_states() -> io::Result<()> {
-    for record in ownership::readable_records("prune")? {
+pub fn retire_dead_claims() -> io::Result<()> {
+    for record in ownership::readable_records("dead claims")? {
         let result = (|| {
             let Some(lock) = ownership::try_name_lock(&record.name)? else {
                 return Ok(());
@@ -238,7 +177,7 @@ pub fn prune_leftover_states() -> io::Result<()> {
             ownership::remove_record(&record.name, &record.generation)
         })();
         if let Err(error) = result {
-            eprintln!("pinfold: prune {:?}: {error}", record.name);
+            eprintln!("pinfold: dead claim {:?}: {error}", record.name);
         }
     }
     sweep_sockets()
@@ -410,7 +349,7 @@ fn keep_newest_image_from(
             failures.push(format!("{reference}: in use"));
             continue;
         }
-        if let Err(error) = image::remove_image(&reference) {
+        if let Err(error) = image::remove_image(&reference, &id) {
             // Every removal carries its reference in the runtime's error;
             // join them into the one line the caller prints.
             failures.push(error.to_string());
@@ -449,11 +388,23 @@ pub fn managed_sources() -> io::Result<BTreeMap<(&'static str, String), bool>> {
     Ok(sources)
 }
 
-/// Retire a source: a caller image name (`label` `None`), or a profile or
-/// project whose source is gone. Remove its tags, except an image's last
-/// tag while a listed box uses it. Return the ids untagged and whose last
-/// tag stayed. Another name's tags on a shared image stay.
-pub fn remove_images(label: Option<&str>, source: &str) -> io::Result<Removed> {
+/// The tags of one source: a caller image name (`label` `None`), or a
+/// profile or project. A profile or a project, and the agent images built on
+/// them, carry `label = source`; a caller name lives only in its
+/// `localhost/pinfold/image-<NAME>` tags.
+pub fn source_images(label: Option<&str>, source: &str) -> io::Result<Vec<ImageInfo>> {
+    let mut images = image::list_images()?;
+    images.retain(|image| match label {
+        Some(label) => image.labels.get(label).map(String::as_str) == Some(source),
+        None => caller_source(&image.reference) == Some(source),
+    });
+    Ok(images)
+}
+
+/// Remove the tags of `listed` that still name the image they did, except an
+/// image's last tag while a listed box uses it. Return the ids untagged and
+/// whose last tag stayed. Another name's tags on a shared image stay.
+pub fn remove_images(listed: &[ImageInfo]) -> io::Result<Removed> {
     let listing = image::list_images()?;
     let in_use = in_use_images()?;
     // Every reference the store lists, so an image's last tag counts
@@ -463,14 +414,12 @@ pub fn remove_images(label: Option<&str>, source: &str) -> io::Result<Removed> {
     let (mut untagged, mut kept) = (BTreeSet::new(), BTreeSet::new());
     // Build tags go first, so an image a box uses keeps `latest`, the stable
     // ref a project names it by: its sessions still join the box.
-    // A profile or a project, and the agent images built on them, carry
-    // `label = source`; a caller name lives only in its
-    // `localhost/pinfold/image-<NAME>` tags.
     let mut images: Vec<&ImageInfo> = listing
         .iter()
-        .filter(|image| match label {
-            Some(label) => image.labels.get(label).map(String::as_str) == Some(source),
-            None => caller_source(&image.reference) == Some(source),
+        .filter(|now| {
+            listed
+                .iter()
+                .any(|image| image.reference == now.reference && image.id == now.id)
         })
         .collect();
     images.sort_by_key(|image| build_time(&image.reference).is_none());
@@ -481,7 +430,7 @@ pub fn remove_images(label: Option<&str>, source: &str) -> io::Result<Removed> {
             kept.insert(image.id.clone());
             continue;
         }
-        image::remove_image(&image.reference)?;
+        image::remove_image(&image.reference, &image.id)?;
         *count -= 1;
         untagged.insert(image.id.clone());
     }

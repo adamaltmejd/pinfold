@@ -1,7 +1,7 @@
 //! First-run interactive project setup and managed image build relay.
 
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, IsTerminal, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
@@ -13,6 +13,33 @@ use super::{Lease, forward_diagnostics};
 use crate::core::r#box::Signals;
 use crate::formatting::terminal_text;
 use crate::pi::launch;
+
+/// Whether to prompt. Prompts read lines; a noncanonical terminal is treated
+/// as redirected.
+pub(crate) fn interactive() -> bool {
+    use nix::sys::termios::{LocalFlags, tcgetattr};
+    io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && io::stderr().is_terminal()
+        && tcgetattr(io::stdin())
+            .is_ok_and(|settings| settings.local_flags.contains(LocalFlags::ICANON))
+}
+
+/// `rm`'s question. Only an explicit yes agrees.
+pub(crate) fn confirm_removal(project: &str) -> io::Result<bool> {
+    let executor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    executor.block_on(async {
+        let question = format!("Delete all of this for {project}? This cannot be undone. [y/N]");
+        let answer = setup_answer(question, &mut Signals::with_hangup()?).await?;
+        Ok(answer.is_some_and(|answer| agrees(&answer)))
+    })
+}
+
+fn agrees(answer: &str) -> bool {
+    answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")
+}
 
 async fn setup_answer(message: String, signals: &mut Signals) -> io::Result<Option<String>> {
     // Reopen stdin's terminal so nonblocking reads leave its shared flags alone.
@@ -54,11 +81,7 @@ async fn setup_answer(message: String, signals: &mut Signals) -> io::Result<Opti
 pub(super) async fn confirm_setup(message: String, signals: &mut Signals) -> io::Result<bool> {
     Ok(setup_answer(format!("{message} [Y/n]"), signals)
         .await?
-        .is_some_and(|answer| {
-            answer.is_empty()
-                || answer.eq_ignore_ascii_case("y")
-                || answer.eq_ignore_ascii_case("yes")
-        }))
+        .is_some_and(|answer| answer.is_empty() || agrees(&answer)))
 }
 
 /// First-run setup for `-- CMD` (`command`) and `start` (`None`): each saved

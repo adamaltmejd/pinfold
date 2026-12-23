@@ -194,7 +194,7 @@ pub struct Record {
     pub state_dir: PathBuf,
     /// The disks this generation attaches. They are released once the
     /// owner is dead and the runtime lists the box stopped or not at all,
-    /// and `prune` removes the record.
+    /// and retirement removes the record.
     pub disks: Vec<Attachment>,
     /// A build job's images, which its VMs may write: the formatter's
     /// targets included. Empty for a box. Absent from records other
@@ -348,8 +348,8 @@ impl Claim {
     pub(crate) fn prepare(&mut self, state_dir: &Path, images: Vec<PathBuf>) -> io::Result<()> {
         let endpoint = socket(&self.name)?;
         if record(&self.name)?.is_some() {
-            // A dead owner's claim stays until `clean`, `box prune`, `box
-            // down` or `stop` retires it.
+            // A dead owner's claim stays until `clean`, `box down`, `stop`
+            // or `rm` retires it.
             return Err(io::Error::other("the name has an unclean claim"));
         }
         absent_ok(fs::remove_dir_all(state_dir))?;

@@ -181,18 +181,18 @@ pinfold events NAME [--follow]            # view egress proxy log
 pinfold stat NAME                         # view memory, PIDs, and OOM kills
 pinfold disk list|rm|resize|export        # manage persistent project disks
 pinfold clean [--dry-run]                 # reclaim unused images and build state
+pinfold rm NAME [--yes]                   # delete a project's disks, images and state
 pinfold doctor [NAME]                     # check environment and artifacts
 pinfold update [--check]                  # update pinfold
 ```
 
 Run `pinfold --help` or `pinfold <command> --help` for full usage.
 
-To wipe a project's persistent disks and start fresh, stop the box and remove its disks:
+To delete a project's disks, images and state, stop the box and remove the project. Its configuration stays:
 
 ```sh
 pinfold stop myproj
-pinfold disk rm pin-myproj-home
-pinfold disk rm pin-myproj-project
+pinfold rm myproj
 ```
 
 ## How it compares

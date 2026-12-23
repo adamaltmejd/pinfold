@@ -420,22 +420,31 @@ pub enum Removal {
     InUse(String),
 }
 
-pub(crate) fn attached(name: &str, holder: &str) -> String {
-    format!("box {holder:?} attaches disk {name:?}")
+/// The box whose claim attaches the disk, as a refusal's detail.
+fn claimed(name: &str) -> io::Result<Option<String>> {
+    Ok(complete_attachments(None)?
+        .remove(name)
+        .and_then(|boxes| boxes.into_iter().next())
+        .map(|(holder, _)| format!("box {holder:?} attaches disk {name:?}")))
 }
 
-pub(crate) fn held(name: &str) -> String {
+/// What uses the disk now, by claim or by VM. Advice: [`remove`] rechecks.
+pub fn in_use(name: &str) -> io::Result<Option<String>> {
+    Ok(match claimed(name)? {
+        None if runtime::disk_held(name)? => Some(held(name)),
+        claimed => claimed,
+    })
+}
+
+fn held(name: &str) -> String {
     format!("a running VM holds disk {name:?}")
 }
 
 /// Remove a disk no box attaches and no VM holds.
 pub fn remove(name: &str) -> io::Result<Removal> {
     let _lock = ownership::disk_lock(name)?;
-    if let Some((holder, _)) = complete_attachments(None)?
-        .remove(name)
-        .and_then(|boxes| boxes.into_iter().next())
-    {
-        return Ok(Removal::InUse(attached(name, &holder)));
+    if let Some(detail) = claimed(name)? {
+        return Ok(Removal::InUse(detail));
     }
     let existed = runtime::list_disks()?.iter().any(|disk| disk.name == name);
     if existed && !runtime::remove_disk(name)? {
@@ -458,11 +467,8 @@ pub enum Resize {
 /// Grow an unattached, clean disk to `target_bytes` offline.
 pub fn resize(name: &str, target_bytes: u64) -> io::Result<Resize> {
     let _lock = ownership::disk_lock(name)?;
-    if let Some((holder, _)) = complete_attachments(None)?
-        .remove(name)
-        .and_then(|boxes| boxes.into_iter().next())
-    {
-        return Ok(Resize::InUse(attached(name, &holder)));
+    if let Some(detail) = claimed(name)? {
+        return Ok(Resize::InUse(detail));
     }
     let path = runtime::disk_path(name)?;
     let file = match fs::OpenOptions::new()

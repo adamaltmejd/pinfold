@@ -1,29 +1,24 @@
-//! Per-project state: project name validation, state file, and disk names.
+//! Per-project state: project name validation, state directory, and disk names.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::now;
 use crate::core::plan::PROJECT_PREFIX as PIN;
 use crate::dirs;
 use crate::formatting::terminal_text;
-
-/// What `state.json` records for Maintenance: the last run timestamp.
-#[derive(Serialize, Deserialize)]
-struct StateFile {
-    /// Seconds since the epoch.
-    last_run: u64,
-}
 
 /// `$HOME` in a pi box: the home disk's guest path.
 pub const HOME: &str = "/home/pinfold";
 
 /// The project disk's guest path.
 pub const WORK: &str = "/work";
+
+/// In a project's state directory while `rm` deletes the project.
+const REMOVING: &str = "removing";
 
 /// Maximum byte length of a project name.
 const MAX_NAME_LEN: usize = 32;
@@ -101,14 +96,25 @@ pub fn guest_root(name: &str) -> PathBuf {
     Path::new(WORK).join(name)
 }
 
-/// Record in the project's `state.json` that it runs now: at its start and
-/// again at its teardown.
-pub fn record_run(name: &str) -> io::Result<()> {
+/// Create the project's state directory at its start: a project without one
+/// has never run, so `clean` retires its images.
+pub fn create_state(name: &str) -> io::Result<()> {
+    fs::create_dir_all(project_state(name)?)
+}
+
+/// Record durably that `rm` deletes the project. Until its state directory
+/// goes, last, no box of it starts: one would keep a disk whose partner is
+/// gone.
+pub fn mark_removing(name: &str) -> io::Result<()> {
     let dir = project_state(name)?;
     fs::create_dir_all(&dir)?;
-    let state = StateFile { last_run: now() };
-    let json = serde_json::to_vec(&state).map_err(io::Error::other)?;
-    crate::core::write_atomic(&dir.join("state.json"), &json)
+    File::create(dir.join(REMOVING))?.sync_all()?;
+    File::open(&dir)?.sync_all()?;
+    File::open(dir.parent().expect("a project's state has a parent"))?.sync_all()
+}
+
+pub fn removing(name: &str) -> io::Result<bool> {
+    fs::exists(project_state(name)?.join(REMOVING))
 }
 
 /// The home step's record: the step's hash and the identity of the home
@@ -120,7 +126,7 @@ struct HomeRecord {
 }
 
 /// The project's state directory.
-fn project_state(name: &str) -> io::Result<PathBuf> {
+pub fn project_state(name: &str) -> io::Result<PathBuf> {
     Ok(dirs::state_dir()?.join("projects").join(name))
 }
 
@@ -204,33 +210,10 @@ pub fn configured_projects() -> io::Result<Vec<String>> {
     Ok(names)
 }
 
-/// One project state dir, as Maintenance sees it.
-pub struct StateDir {
-    /// The project name under `projects/`, which box labels name.
-    pub id: String,
-    /// The dir under `projects/`, holding `state.json`.
-    pub dir: PathBuf,
-    /// Seconds since the epoch of the last run: the recorded time, or a
-    /// disk's last write when later, as after an owner that was killed.
-    pub last_run: u64,
-}
-
-/// Every project state dir with a readable `state.json`.
-pub fn state_dirs() -> io::Result<Vec<StateDir>> {
+/// Every name with a directory under the state root's `projects/`.
+pub fn state_dirs() -> io::Result<Vec<String>> {
     Ok(dirs::entries(&dirs::state_dir()?.join("projects"))?
         .into_iter()
-        .filter_map(|entry| {
-            let dir = entry.path();
-            let id = entry.file_name().to_str()?.to_string();
-            let json = fs::read(dir.join("state.json")).ok()?;
-            let state = serde_json::from_slice::<StateFile>(&json).ok()?;
-            let written = disk_names(&id).into_iter().filter_map(|name| {
-                let path = crate::core::runtime::disk_path(&name).ok()?;
-                let modified = fs::metadata(path).ok()?.modified().ok()?;
-                Some(modified.duration_since(UNIX_EPOCH).ok()?.as_secs())
-            });
-            let last_run = written.fold(state.last_run, u64::max);
-            Some(StateDir { id, dir, last_run })
-        })
+        .filter_map(|entry| entry.file_name().into_string().ok())
         .collect())
 }

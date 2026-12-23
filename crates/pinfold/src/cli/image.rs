@@ -92,7 +92,7 @@ fn image_rm(args: &[String], json: bool) -> io::Result<i32> {
     if let Err(error) = profile::check_name("image", name) {
         return Ok(refuse(Some(name), error.to_string()));
     }
-    let removed = core_clean::remove_images(None, name)?;
+    let removed = core_clean::remove_images(&core_clean::source_images(None, name)?)?;
     if !json {
         if removed.ids.is_empty() && removed.in_use.is_empty() {
             println!("No local image named {name}.");

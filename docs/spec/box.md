@@ -11,7 +11,6 @@ pinfold box cp BOX [--force|-f] SRC DST                        # copy between ho
 pinfold box stat BOX                                           # memory, pids, and OOM kills JSON
 pinfold box down BOX                                           # ask owner to tear down; absent exits 0
 pinfold box list --label KEY[=VALUE]…                          # JSON lines; repeat --label to AND
-pinfold box prune                                              # remove boxes whose up is gone
 pinfold box inspect RUN                                        # one JSON object of retained records
 ```
 
@@ -97,7 +96,7 @@ Asks the box's owner to tear down over a host-only control socket, addressing th
 - An absent, empty, or flag-like name (other than `--help` and `-h`, which print help) exits `0`, prints nothing, and leaves live boxes alone.
 - The owner acknowledges completion after teardown. `down` waits `40 s` (unmount's `30 s` plus `10 s`). A timed-out request fails without releasing ownership or removing a live owner's state.
 - When the stop `down` itself began was unclean ([`box up`](#box-up)), the box is gone, and `down` says so on stderr and exits `1`. A `down` that arrives after a signal or stdin's end began the stop learns only that the box is gone, and exits `0`.
-- Orphan removal and `prune` acquire the lifetime lock and recheck the generation before removing anything so an old observation cannot remove a replacement.
+- Orphan removal acquires the lifetime lock and rechecks the generation before removing anything so an old observation cannot remove a replacement.
 - **Claims directory:** `pinfold/<boot session>` below the per-user directory `getconf DARWIN_USER_DIR` names holds locks and owner records. It depends on no `TMPDIR`, `HOME`, or XDG variable, and macOS never cleans it; under `/tmp` it deletes regular files over three days old. Persistent lock files are not unlinked while their boot lasts.
 - **Reboot:** a claim from an earlier boot is dead and holds nothing. The first command to take a lock after a boot removes earlier boots' claims and their boxes' state directories, `/tmp` images included, before anything new is claimed. Disks and their unclean marks stay. A state directory that cannot be removed is reported once and left.
 
@@ -113,14 +112,6 @@ Prints one JSON line per box whose labels match every `--label` (`AND`):
 - `--label KEY=VALUE` matches that value; `--label KEY` matches any value of `KEY`. Every box carries `dev.pinfold.owner`, so `--label dev.pinfold.owner` lists all boxes.
 - `owner` is the `dev.pinfold.owner` PID (or `null`); `owner_alive` reports whether its generation owns the lifetime lock; `created` is the claim's RFC 3339 timestamp.
 - `state` is `unclean` when the owner is gone; otherwise `running` or `stopped` according to VM process liveness ([runtime.md](runtime.md)).
-
-### `box prune`
-
-Removes every pinfold box on the host whose `up` is gone and no VM holds. Reports on stderr each box still held by a VM, and prints one line per removed box (nothing when none):
-
-```json
-{"event":"pruned","box":NAME,"owner":PID}
-```
 
 ## Box spec (`spec.json`)
 

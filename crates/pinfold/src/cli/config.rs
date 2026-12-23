@@ -78,7 +78,7 @@ pub fn doctor(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
         None => {}
     }
 
-    let disk = CleanPlan::measure(None)
+    let disk = CleanPlan::measure()
         .map_err(|e| findings.push(format!("Disk usage: {e}")))
         .ok();
     if let Some(plan) = &disk
@@ -152,7 +152,7 @@ pub fn doctor(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     }
     if let Some(plan) = disk {
         println!("Disk usage");
-        plan.print(false);
+        plan.print();
     }
     Ok(0)
 }

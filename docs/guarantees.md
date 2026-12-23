@@ -91,13 +91,13 @@ each test's sabotage lives in its comment. See
 
 - **Test:** `crates/e2e/tests/e2e/owner.rs::losing_the_owner_fails_closed`
 - **Contract:** If the owner dies, the box loses its way out. Its claim stays
-  unclean, refusing its name, until a prune retires it once the VM is gone.
+  unclean, refusing its name, until `box down` retires it once the VM is gone.
 - **Scenario:**
   - A request through the box's route reaches a host fixture that holds it open.
   - `SIGKILL` of `box up` closes that connection.
   - Another state root sees the owner dead and the box `unclean`; restarting the
     name is refused `name-in-use`.
-  - `box prune` retires the claim, and the name becomes reusable.
+  - `box down` from that other root retires the claim, and the name becomes reusable.
   - `SIGKILL` of a detached project owner while a session runs makes the client
     exit `125`.
 - **Positive control:**
@@ -119,10 +119,10 @@ each test's sabotage lives in its comment. See
     refused `disk-in-use`.
   - After the writer's owner is `SIGKILL`ed, a read-only attachment is refused
     `disk-in-use` while the dead box's claim stands.
-  - Once `box prune` retires the claim, the same read-only attachment is refused
+  - Once `box down` retires the claim, the same read-only attachment is refused
     `disk-unclean` until a writable run ends.
   - `disk rm` and `disk resize` are refused `disk-in-use` while the dead box's
-    claim stands, and `disk resize` is refused `disk-unclean` after `box prune`.
+    claim stands, and `disk resize` is refused `disk-unclean` after `box down`.
   - With a running box's lock and owner record gone, `disk rm` and `disk resize`
     of its disk, attached writable or read-only, are still refused
     `disk-in-use`, and the image stays.
@@ -145,35 +145,30 @@ each test's sabotage lives in its comment. See
 ### G15 — Cleanup removes only what pinfold made, and never a live project
 
 - **Test:** `crates/e2e/tests/e2e/clean.rs::cleanup_removes_only_pinfolds_garbage`
-- **Contract:** `clean` never removes the state or disks of a live project or
-  of one whose recorded last run or disks' last write is within the `--idle`
-  age, configuration files, the newest image of a project whose state remains,
-  or an image a box uses; `clean --idle` without `--all-projects` requires an
-  explicit project name (never `PINFOLD_PROJECT`) and removes only that project;
-  and `clean --dry-run` removes nothing.
+- **Contract:** `clean` never removes a project's state or disks, configuration
+  files, the newest image of a project whose state remains, or an image a box
+  uses, and `clean --dry-run` removes nothing. `rm` removes only the project it
+  names (never `PINFOLD_PROJECT`'s), only once confirmed, never a live one, and
+  keeps its configuration.
 - **Scenario:**
   - Setup: a kept project with a live box and no clients (its image a retired
     profile's), beside an idle project with a project image and its agent image,
     a second retired profile's image, and an artifact version no pin names.
   - `clean --dry-run` from a state root whose daily pass is due keeps that
     unpinned version.
-  - `clean --idle 0s` with only `PINFOLD_PROJECT` set is refused and keeps the
-    idle project's state and disks.
-  - `clean --idle 0s` naming the live project keeps the idle project's state,
-    disks, and runnable agent image, and the live box's image; `box up` finds
-    both runnable images.
-  - `clean --idle 1d` naming the idle project keeps its state and disks when its
-    box started long ago and stopped just now, and when only a disk's last write
-    is recent.
-  - `clean --idle 0s --all-projects` keeps the live project's state directory
-    unchanged and its disks intact, and a write still reads back through its
-    box. The idle project's configuration file is unchanged.
+  - `rm --yes` with only `PINFOLD_PROJECT` set, and `rm` of the idle project
+    with neither a terminal nor `--yes`, are refused (`project-required`,
+    `confirmation-required`) and keep its state and disks.
+  - `clean` keeps both projects' state and disks, the idle project's runnable
+    agent image, and the live box's image; `box up` finds both images.
+  - `rm --yes` of the live project is refused `project-in-use`. After `rm --yes`
+    of the idle one, the live project's state and disks stay, and a write still
+    reads back through its box. The idle project's configuration file is
+    unchanged.
 - **Positive control:**
-  - That clean removes the second retired profile's image (`box up` refuses
-    `image-missing`).
-  - `clean --idle 1d` naming the idle project, once its record and disks are
-    all dated long ago, removes its state, disks, and images, and the unpinned
-    version.
+  - `clean` removes the second retired profile's image (`box up` refuses
+    `image-missing`) and the unpinned version.
+  - `rm --yes` of the idle project removes its state, disks, and images.
 
 <a id="g26"></a>
 ### G26 — Credentials stay on the host
