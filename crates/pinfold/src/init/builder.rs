@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -74,8 +75,10 @@ pub(super) fn boot() -> ! {
 }
 
 fn run(host: &mut UnixStream) -> io::Result<()> {
-    let (request, control, trims) = bootstrap::prepare(host)?;
-    drop((control, trims));
+    // `/work`, open since before its first write, so a sync of it reports
+    // every write back that failed, whoever synced before.
+    let (request, control, work) = bootstrap::prepare(host)?;
+    drop(control);
     bootstrap::mount(
         "tmpfs",
         Path::new("/run"),
@@ -135,7 +138,8 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
                 "{detail}\ncache cleanup failed: {error}"
             )));
         }
-        return finish(host, Some(&detail));
+        return finish(host, work, Some(&detail))
+            .map_err(|error| io::Error::other(format!("{detail}\n{error}")));
     }
     let output = match job.phase {
         Phase::Build => Path::new("/work/oci"),
@@ -146,7 +150,7 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
     };
     // No RUN descendant may keep changing an output after its daemon exited.
     bootstrap::stop_work(None)?;
-    nix::unistd::sync();
+    sync(&work)?;
     let (files, limit) = match job.phase {
         Phase::Convert => (vec![(b'D', output.to_path_buf())], ROOT_BYTES),
         Phase::Build => {
@@ -176,7 +180,7 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
     if job.phase == Phase::Build {
         fs::remove_dir_all(output)?;
     }
-    finish(host, None)
+    finish(host, work, None)
 }
 
 /// The JSON file at `path`, refused as `resource: {what}` above [`JSON_BYTES`].
@@ -191,9 +195,22 @@ fn read_bounded(path: &str, what: &str) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn finish(host: &mut UnixStream, failure: Option<&str>) -> io::Result<()> {
+/// Write `disks` back, or fail: unlike this, neither `sync` nor `umount`
+/// reports a write the host could not store.
+fn sync(disks: &[OwnedFd]) -> io::Result<()> {
+    for disk in disks {
+        nix::unistd::syncfs(disk)
+            .map_err(|error| io::Error::other(format!("write back the work disk: {error}")))?;
+    }
+    Ok(())
+}
+
+/// Its end frame lets the host keep the disk, so it follows a checked sync.
+fn finish(host: &mut UnixStream, work: Vec<OwnedFd>, failure: Option<&str>) -> io::Result<()> {
     bootstrap::stop_work(None)?;
-    nix::unistd::sync();
+    sync(&work)?;
+    // A held descriptor would make the unmount EBUSY.
+    drop(work);
     nix::mount::umount("/input")?;
     nix::mount::umount("/work")?;
     if let Some(detail) = failure {

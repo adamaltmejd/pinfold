@@ -145,7 +145,7 @@ Immutable OCI objects and, when converted, the completed root are published befo
 
 The catalog rename commits the build. Before it, failure, truncation, deadline, or interruption changes neither ref. After it, late stop, durability, or cleanup errors do not change the successful outcome, though durability and cleanup problems are reported.
 
-Running-image and build-input leases prevent removal during concurrent `clean`, `rm`, or publication. Starting a prepared image reads only the catalog, completed root, and config, and works with the builder absent. Start requires a converted root (`image-missing` when absent) and checks that the root is a regular file of the recorded size. Freshness checks and builds read the published OCI layouts they use. Publication and build reuse verify the root's SHA-256; a damaged root detected at build reuse is reconverted, and partial roots are never reusable.
+Running-image and build-input leases prevent removal during concurrent `clean`, `rm`, or publication. Starting a prepared image reads only the catalog, completed root, and config, and works with the builder absent. Start requires a converted root (`image-missing` when absent) and checks that the root is a regular file of the recorded size. Freshness checks and builds read the published OCI layouts they use. A fresh root is hashed as it is received and published without being read back. A build that reuses a stored root verifies its SHA-256; a damaged one is reconverted, and partial roots are never reusable.
 
 ## Profiles
 

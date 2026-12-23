@@ -677,8 +677,8 @@ pub fn resolve_leased(reference: &str) -> io::Result<Result<(ImageInfo, Flock<Fi
 }
 
 /// The completed opaque root and image environment. This never converts.
-/// Start checks file type and size only; publication and build reuse verify
-/// the root's SHA-256 (Image preparation).
+/// Start checks file type and size only; reuse by a build verifies the
+/// root's SHA-256 (Image preparation).
 pub fn root(id: &str) -> io::Result<(PathBuf, Vec<(String, String)>)> {
     let catalog = read_catalog()?;
     let image = catalog
