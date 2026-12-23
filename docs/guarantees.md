@@ -157,8 +157,8 @@ each test's sabotage lives in its comment. See
   - `clean --dry-run` from a state root whose daily pass is due keeps that
     unpinned version.
   - `rm --yes` with only `PINFOLD_PROJECT` set, and `rm` of the idle project
-    with neither a terminal nor `--yes`, are refused and keep its state and
-    disks.
+    with neither a terminal nor `--yes`, are refused (`project-required`,
+    `confirmation-required`) and keep its state and disks.
   - `clean` keeps both projects' state and disks, the idle project's runnable
     agent image, and the live box's image; `box up` finds both images.
   - `rm --yes` of the live project is refused `project-in-use`. After `rm --yes`

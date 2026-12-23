@@ -349,7 +349,7 @@ fn keep_newest_image_from(
             failures.push(format!("{reference}: in use"));
             continue;
         }
-        if let Err(error) = image::remove_image(&reference) {
+        if let Err(error) = image::remove_image(&reference, &id) {
             // Every removal carries its reference in the runtime's error;
             // join them into the one line the caller prints.
             failures.push(error.to_string());
@@ -388,11 +388,23 @@ pub fn managed_sources() -> io::Result<BTreeMap<(&'static str, String), bool>> {
     Ok(sources)
 }
 
-/// Retire a source: a caller image name (`label` `None`), or a profile or
-/// project whose source is gone. Remove its tags, except an image's last
-/// tag while a listed box uses it. Return the ids untagged and whose last
-/// tag stayed. Another name's tags on a shared image stay.
-pub fn remove_images(label: Option<&str>, source: &str) -> io::Result<Removed> {
+/// The tags of one source: a caller image name (`label` `None`), or a
+/// profile or project. A profile or a project, and the agent images built on
+/// them, carry `label = source`; a caller name lives only in its
+/// `localhost/pinfold/image-<NAME>` tags.
+pub fn source_images(label: Option<&str>, source: &str) -> io::Result<Vec<ImageInfo>> {
+    let mut images = image::list_images()?;
+    images.retain(|image| match label {
+        Some(label) => image.labels.get(label).map(String::as_str) == Some(source),
+        None => caller_source(&image.reference) == Some(source),
+    });
+    Ok(images)
+}
+
+/// Remove the tags of `listed` that still name the image they did, except an
+/// image's last tag while a listed box uses it. Return the ids untagged and
+/// whose last tag stayed. Another name's tags on a shared image stay.
+pub fn remove_images(listed: &[ImageInfo]) -> io::Result<Removed> {
     let listing = image::list_images()?;
     let in_use = in_use_images()?;
     // Every reference the store lists, so an image's last tag counts
@@ -402,14 +414,12 @@ pub fn remove_images(label: Option<&str>, source: &str) -> io::Result<Removed> {
     let (mut untagged, mut kept) = (BTreeSet::new(), BTreeSet::new());
     // Build tags go first, so an image a box uses keeps `latest`, the stable
     // ref a project names it by: its sessions still join the box.
-    // A profile or a project, and the agent images built on them, carry
-    // `label = source`; a caller name lives only in its
-    // `localhost/pinfold/image-<NAME>` tags.
     let mut images: Vec<&ImageInfo> = listing
         .iter()
-        .filter(|image| match label {
-            Some(label) => image.labels.get(label).map(String::as_str) == Some(source),
-            None => caller_source(&image.reference) == Some(source),
+        .filter(|now| {
+            listed
+                .iter()
+                .any(|image| image.reference == now.reference && image.id == now.id)
         })
         .collect();
     images.sort_by_key(|image| build_time(&image.reference).is_none());
@@ -420,7 +430,7 @@ pub fn remove_images(label: Option<&str>, source: &str) -> io::Result<Removed> {
             kept.insert(image.id.clone());
             continue;
         }
-        image::remove_image(&image.reference)?;
+        image::remove_image(&image.reference, &image.id)?;
         *count -= 1;
         untagged.insert(image.id.clone());
     }

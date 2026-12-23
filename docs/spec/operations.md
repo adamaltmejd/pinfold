@@ -12,7 +12,7 @@ Automatic passes never prompt:
 
 - **After a build:** Keep only the newest build per repository (profile, project, agent, or caller image name), ordered by tag. Remove older builds' tags; an image goes with its last tag, along with its dangling layers. An image a box still uses keeps its last tag and pins only itself; usage is read from every box claim, including dead owners'. A caller build created in the last hour stays so the ref named by its `built` line can still start; past the hour, the newest-build rule applies.
 - **Daily pass:** Runs at most once a day at the start of a working command. It prunes leftover sockets named by no claim, artifact `<name>/<version>` directories named by no pin (`init/` aside), builds older than each repository's newest (the after-build rule, applied even when no build follows), and inactive runs' records (below).
-  - **Skipped by:** `--version`, `--help`, `doctor`, `config`, `cp`, `events`, `list`, `stat`, `profile`, `profile list`, `update`, `box list`, `box down`, `box inspect`, `box stat`, `box cp`, `clean`, `stop`, and the private owner entrypoint.
+  - **Skipped by:** `--version`, `--help`, `doctor`, `config`, `cp`, `events`, `list`, `stat`, `profile`, `profile list`, `update`, `box list`, `box down`, `box inspect`, `box stat`, `box cp`, `clean`, `rm`, `stop`, and the private owner entrypoint.
   - **`box up`:** Runs after admission, before startup preparation; an admission refusal runs no pass.
   - **Project commands:** Defer until their session lease has ended.
   - **`start`:** Runs after keep is committed, without a client lease.
@@ -34,11 +34,11 @@ A run is inactive when its generation owns no lifetime lock. An inactive run's d
 
 `clean` then measures again and reports what it freed, in total and per category. Image bytes are not among those categories. Run records are a category of their own. `--dry-run` only lists sizes and what `clean` would remove.
 
-`pinfold rm NAME [--yes]` deletes one project's home and project disks, images, and state directory. `NAME` (or `-p NAME`) is required; `PINFOLD_PROJECT` is not used.
+`pinfold rm NAME [--yes]` deletes one project's home and project disks, images, and state directory. Without `NAME` or `-p NAME` it refuses `project-required`; `PINFOLD_PROJECT` is not used.
 
-- It holds the project's exclusive ownership throughout, including while it asks. It refuses `project-in-use` while a box or command of the project runs or starts, the home step runs, or a claim or VM holds either disk. A dead owner's claim is first retired as `stop` does, which fails while a VM holds its images.
-- It lists each disk, the images, and the state with their sizes, then asks on the terminal, where only `y` or `yes` agrees. Without a terminal it refuses unless `--yes` is given. A project with nothing to remove exits `0`.
-- Before deleting, it durably marks the state directory. Then go the disks, the images, and last the state directory with the mark. While the mark stands, starts and home steps refuse `project-removing`, so an interrupted `rm` never leaves one disk to run beside a new partner; running `rm` again finishes it.
+- It holds the project's exclusive ownership throughout, including while it asks. It refuses `project-in-use` while a box or command of the project runs or starts, the home step runs, or a claim or VM (`disk export`'s included) holds either disk, and checks the disks again after the answer. A dead owner's claim is first retired as `stop` does, which fails while a VM holds its images.
+- It lists each disk, each image by its tags, and the state with their sizes, then asks on the terminal, where only `y` or `yes` agrees. Without a terminal it refuses `confirmation-required` unless `--yes` is given. Only listed images go; a later `clean` removes one built meanwhile. A project with nothing to remove exits `0`.
+- Before deleting, it durably marks the state directory. Then go the disks, durably, the images, and last the state directory with the mark. While the mark stands, starts and home steps refuse `project-removing`, so an interrupted `rm` never leaves one disk to run beside a new partner; running `rm` again finishes it.
 - An image a box uses keeps its last tag; a later `clean` removes it.
 
 ### `doctor` disk use

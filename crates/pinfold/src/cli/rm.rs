@@ -1,11 +1,12 @@
 //! `pinfold rm NAME`: delete one project's disks, images and state.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
+use std::fs::File;
 use std::io;
 
 use super::{human_size, println, usage};
 use crate::core::image::preparation::catalog;
-use crate::core::{clean, disk, image, ownership, runtime};
+use crate::core::{absent_ok, clean, disk, ownership, runtime};
 use crate::formatting::terminal_text;
 use crate::pi::{config, session, state};
 
@@ -22,7 +23,7 @@ pub fn rm(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     let Some(project) = state::explicit_project(explicit, project_flag)? else {
         return Err(usage(
             "rm",
-            "rm needs a project NAME; PINFOLD_PROJECT is not used",
+            "project-required: rm needs a project NAME; PINFOLD_PROJECT is not used",
         ));
     };
     let in_use = |what: &str| {
@@ -31,31 +32,41 @@ pub fn rm(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
         ))
     };
     // Held to the end: a box, a start and the home step each hold it shared,
-    // so what is listed is what goes.
+    // so the disks and state listed are what goes.
     let Some(_ownership) = ownership::try_project_lock(&project)? else {
         return Err(in_use(
             "a box, a command or the home step of the project runs",
         ));
     };
+    // `disk export` takes no project ownership. Its live claim on a disk
+    // would fail `retire_dead` as `owner-unavailable`.
+    let names = state::disk_names(&project);
+    for (disk, holders) in disk::attachments(None)? {
+        for (holder, _) in holders {
+            if names.contains(&disk) && ownership::name_alive(&holder)? {
+                return Err(in_use(&format!("box {holder:?} attaches disk {disk:?}")));
+            }
+        }
+    }
     if session::retire_dead(&project)? {
         return Err(in_use("another command holds the project's box"));
     }
 
-    let names = state::disk_names(&project);
     let disks: Vec<_> = runtime::list_disks()?
         .into_iter()
         .filter(|disk| names.contains(&disk.name))
         .collect();
-    for disk in &disks {
-        if let Some(detail) = disk::in_use(&disk.name)? {
-            return Err(in_use(&detail));
+    // Repeated after the question, for an export started meanwhile.
+    let check_disks = || {
+        for disk in &disks {
+            if let Some(detail) = disk::in_use(&disk.name)? {
+                return Err(in_use(&detail));
+            }
         }
-    }
-    let images: BTreeSet<String> = image::list_images()?
-        .into_iter()
-        .filter(|image| image.labels.get(clean::PROJECT_LABEL) == Some(&project))
-        .map(|image| image.id)
-        .collect();
+        Ok(())
+    };
+    check_disks()?;
+    let images = clean::source_images(Some(clean::PROJECT_LABEL), &project)?;
     let state_dir = state::project_state(&project)?;
     if disks.is_empty() && images.is_empty() && !state_dir.exists() {
         println!("Project {project} has no disks, images or state.");
@@ -65,23 +76,31 @@ pub fn rm(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     for disk in &disks {
         println!("  disk {}: {}", disk.name, human_size(disk.allocated));
     }
-    let mut image_bytes = 0;
-    for id in &images {
-        image_bytes += clean::path_bytes(&catalog::image_dir(id)?);
+    let mut tags: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for image in &images {
+        tags.entry(&image.id).or_default().push(&image.reference);
     }
-    println!("  images: {}, {}", images.len(), human_size(image_bytes));
+    for (id, tags) in tags {
+        let bytes = clean::path_bytes(&catalog::image_dir(id)?);
+        println!(
+            "  image {}: {}",
+            terminal_text(&tags.join(", ")),
+            human_size(bytes)
+        );
+    }
     println!("  state: {}", human_size(clean::path_bytes(&state_dir)));
     if !yes {
         if !session::interactive() {
             return Err(usage(
                 "rm",
-                "nothing removed: without a terminal to ask on, rm needs --yes",
+                "confirmation-required: nothing removed; without a terminal to ask on, rm needs --yes",
             ));
         }
         if !session::confirm_removal(&project)? {
             println!("Nothing removed.");
             return Ok(1);
         }
+        check_disks()?;
     }
 
     let removed = (|| {
@@ -93,8 +112,10 @@ pub fn rm(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
                 return Err(io::Error::other(detail));
             }
         }
-        let images = clean::remove_images(Some(clean::PROJECT_LABEL), &project)?;
-        for id in images.in_use {
+        // Durable before the mark goes, an earlier interrupted `rm`'s too: a
+        // disk that came back after a crash would have no mark.
+        absent_ok(File::open(runtime::disks_dir()?).and_then(|dir| dir.sync_all()))?;
+        for id in clean::remove_images(&images)?.in_use {
             println!("Kept image {id}: a box uses it; `pinfold clean` removes it later.");
         }
         clean::remove_paths(vec![state_dir])

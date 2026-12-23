@@ -138,7 +138,9 @@ fn main() -> ExitCode {
         | ("profile", None | Some("list"))
         | ("box", Some("up" | "list" | "down" | "inspect" | "stat" | "cp"))
         // `clean` removes everything automatic itself; `--dry-run` only lists.
-        | ("clean", _) => {}
+        | ("clean", _)
+        // `rm` deletes nothing before its question.
+        | ("rm", _) => {}
         _ => crate::core::clean::maintain(),
     }
     let result = run(project_flag, args);

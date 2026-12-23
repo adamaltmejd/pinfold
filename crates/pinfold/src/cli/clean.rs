@@ -229,7 +229,9 @@ impl CleanPlan {
                 } else {
                     None
                 };
-                match clean::remove_images(Some(label), &source) {
+                match clean::source_images(Some(label), &source)
+                    .and_then(|images| clean::remove_images(&images))
+                {
                     Ok(removed) if !removed.in_use.is_empty() => {
                         println!("pinfold clean: retired image {name}: a box uses it; kept")
                     }

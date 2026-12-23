@@ -1139,32 +1139,32 @@ fn verify_stored_layout(
     Ok(())
 }
 
-/// Remove a reference; a last reference is retained while a box or build owns
-/// its image. Catalog replacement precedes removal of immutable bytes.
-pub fn remove(reference: &str) -> io::Result<()> {
+/// Remove a reference while it names image `id`; a last reference is
+/// retained while a box or build owns its image. Catalog replacement precedes removal of immutable bytes.
+pub fn remove(reference: &str, id: &str) -> io::Result<()> {
     let _lock = lock("catalog", FlockArg::LockExclusive)?;
     let mut catalog = read_catalog()?;
-    let Some(id) = catalog.references.get(reference).cloned() else {
+    if catalog.references.get(reference).map(String::as_str) != Some(id) {
         return Ok(());
-    };
+    }
     let last = catalog
         .references
         .values()
-        .filter(|candidate| **candidate == id)
+        .filter(|candidate| *candidate == id)
         .count()
         == 1;
-    if last && leased(&id)? {
+    if last && leased(id)? {
         return Err(io::Error::new(io::ErrorKind::WouldBlock, "image-in-use"));
     }
     catalog.references.remove(reference);
     if last {
-        catalog.images.remove(&id);
+        catalog.images.remove(id);
     }
     if let Some(error) = commit(&catalog, None)? {
         eprintln!("pinfold: image-store: committed removal durability: {error}");
     }
     if last {
-        crate::core::absent_ok(fs::remove_dir_all(image_dir(&id)?))?;
+        crate::core::absent_ok(fs::remove_dir_all(image_dir(id)?))?;
     }
     Ok(())
 }

@@ -138,9 +138,13 @@ fn cleanup_removes_only_pinfolds_garbage() {
     );
     // `rm` is refused without a NAME, even when PINFOLD_PROJECT is set, and
     // without a terminal or `--yes` to confirm it.
-    for args in [["rm", "--yes"], ["rm", &idle.id]] {
+    for (args, reason) in [
+        (["rm", "--yes"], "project-required"),
+        (["rm", &idle.id], "confirmation-required"),
+    ] {
         let refused = run(&mut idle.project.command(&args), COMMAND);
         assert_ne!(refused.code, 0, "{args:?}: {refused:?}");
+        assert!(refused.stderr.contains(reason), "{args:?}: {refused:?}");
         for path in idle.state() {
             assert!(path.exists(), "{} after {args:?}", path.display());
         }
