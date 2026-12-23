@@ -2,8 +2,8 @@
 //!
 //! The init always comes from the CLI's own build. The CLI embeds the
 //! `aarch64-unknown-linux-musl` init binary, so this script cross-builds it
-//! with `cargo zigbuild` into its own target and build directories: the
-//! outer build holds the lock on both of its own (#354).
+//! into its own target and build directories: the outer build holds the lock
+//! on both of its own (#354).
 
 use std::env;
 use std::fs;
@@ -32,7 +32,7 @@ fn main() {
     let target_dir = out.join("init-target");
     let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
         .args([
-            "zigbuild",
+            "build",
             "--locked",
             "--release",
             "--package",
@@ -45,13 +45,12 @@ fn main() {
         .current_dir(&manifest)
         .env("CARGO_TARGET_DIR", &target_dir)
         .env("CARGO_BUILD_BUILD_DIR", &target_dir)
+        // rustc ships rust-lld and puts its own copy first on the linker's PATH.
+        .env("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER", "rust-lld")
+        .env("CARGO_PROFILE_RELEASE_STRIP", "symbols")
         .status()
-        .expect("run cargo zigbuild");
-    assert!(
-        status.success(),
-        "cargo zigbuild for the embedded init failed; the macOS build needs `zig` and \
-         `cargo-zigbuild`: install zig and run `cargo install cargo-zigbuild`"
-    );
+        .expect("run cargo for the embedded init");
+    assert!(status.success(), "the embedded init did not build");
 
     let built = target_dir
         .join("aarch64-unknown-linux-musl")
