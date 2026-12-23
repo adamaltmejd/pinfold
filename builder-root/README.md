@@ -15,10 +15,8 @@ cd target/builder-root
 sha256sum -c SHA256SUMS
 ```
 
-No installed BuildKit, Go or git is needed. `pins.json` fixes the Debian
-snapshot, signed Release, package index, archive keys, BuildKit asset and
-source commit/archive, committed Go module/vendor controls and Go compiler,
-with the index, BuildKit asset and Go compiler for `darwin-arm64`.
+No installed BuildKit is needed. `pins.json` fixes the Debian snapshot, signed
+Release, package index, archive keys and BuildKit asset.
 `packages-darwin-arm64.tsv` fixes every package's name, version, architecture,
 SHA-256 and snapshot path; `unpacked-darwin-arm64.tsv` does the same for the
 packages whose files are copied in outside dpkg, and each of those rows must
@@ -29,11 +27,10 @@ signature verification required, then its installed closure is checked.
 The artifact contains only a 512 MiB read-only `root.ext4`.
 It includes Debian minbase,
 CA certificates, e2fsprogs, util-linux and BuildKit's buildctl, buildkitd
-and buildkit-runc, plus the compiled `pinfold-discover` native metadata helper.
+and buildkit-runc.
 From xfsprogs it takes only `mkfs.xfs` and `xfs_growfs`, with the libinih and
 liburcu libraries they link and each package's copyright file, copied in
 outside dpkg; the build runs both tools in the root.
-Go and the upstream source/vendor tree remain producer inputs outside the root.
 It includes no bootstrap init or transport service.
 
 The manifest separates recipe identity (the os-arch and its source files),
@@ -43,24 +40,6 @@ across builds. The archive filename contains its full SHA-256.
 Host tool versions are recorded. Build inputs move together in reviewed
 release work; never rehash an existing version. BuildKit uses the existing
 stable-release/seven-day publisher-digest policy.
-
-The producer downloads the pinned Go archive for the root's architecture
-and the exact BuildKit
-commit archive with the same HTTPS/digest bounds. Source extraction requires
-their expected top-level directories, caps expanded file bytes at 512 MiB
-per archive and uses the stdlib data filter. It compiles `discover/main.go`
-in that module with its committed vendor tree: `-mod=vendor`, `-trimpath`,
-`-buildvcs=false`, CGO disabled, local toolchain selection and module/sum
-network access disabled. BuildKit version and commit are embedded explicitly.
-No host compiler, caller Go settings or new module resolution is used.
-
-The helper source joins the recipe identity. `manifest.json` and
-`discovery-build.json` record its source/binary hashes, compiler, source pins,
-build command, isolated environment and `go version -m` output. The output
-also retains `discovery-main.go` and the exact Go/BuildKit producer archives.
-`SHA256SUMS` covers these sidecars too; the bootstrap tar.gz still contains
-only `root.ext4`. Go pins follow the same reviewed stable-release and
-seven-full-day rule as the other producer tools.
 
 The public archive keys are Debian's automatic keys for 12 and 13 and
 stable key for 13, from `https://ftp-master.debian.org/keys.html`:
