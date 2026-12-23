@@ -4,8 +4,6 @@
 
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, BorrowedFd};
-use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -112,7 +110,7 @@ pub use pid1::run;
 pub const BOOT_PORT: u32 = 1000;
 /// The exec service's port. Unprivileged: the service holds no capability.
 pub const EXEC_PORT: u32 = 1024;
-/// PID 1's own port: a box's unmount at `down`, clock and memory stream,
+/// PID 1's own port: a box's unmount at `down`, the memory stream,
 /// the formatter's input.
 pub const CONTROL_PORT: u32 = 1025;
 /// The host port of a box's or a build's proxy.
@@ -127,8 +125,6 @@ pub const READY: u8 = b'R';
 pub const ENV_SET: u8 = b'v';
 pub const STAT: u8 = b'S';
 pub const UNMOUNT: u8 = b'U';
-/// The host's wall clock, nanoseconds since the Unix epoch as a u64 (Time).
-pub const TIME: u8 = b'T';
 /// A macOS box's memory stream (Memory), on [`CONTROL_PORT`].
 pub const HEARTBEAT: u8 = b'H';
 /// The formatter's format request, after BOOT: the device to format, the
@@ -144,56 +140,6 @@ pub const FORMAT: u8 = b'M';
 /// mount and grow to the device's size (`xfs_growfs -d`). Answered CLEAN
 /// once unmounted and synced, or FAILED (text).
 pub const RESIZE: u8 = b'Z';
-
-#[derive(Default)]
-pub struct ExecMetadata {
-    pub agent: Option<String>,
-    pub project_directory: Option<PathBuf>,
-    pub window: Option<(u16, u16)>,
-    pub term: Option<Vec<u8>>,
-    pub colorterm: Option<Vec<u8>>,
-}
-
-impl ExecMetadata {
-    pub fn encode(&self) -> String {
-        let optional = |value: Option<&[u8]>| value.map_or_else(|| "-".to_string(), hex);
-        let window = self
-            .window
-            .map_or_else(|| "-".to_string(), |(rows, cols)| format!("{rows},{cols}"));
-        let root = self
-            .project_directory
-            .as_ref()
-            .map(|root| root.as_os_str().as_bytes());
-        format!(
-            "{window}:{}:{}:{}:{}",
-            optional(self.agent.as_deref().map(str::as_bytes)),
-            optional(self.term.as_deref()),
-            optional(self.colorterm.as_deref()),
-            optional(root),
-        )
-    }
-}
-
-/// `bytes` as lowercase hex.
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-pub(crate) fn decode_hex(value: &[u8]) -> io::Result<Vec<u8>> {
-    let decoded: Option<Vec<u8>> = value
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| {
-            std::str::from_utf8(pair)
-                .ok()
-                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-        })
-        .collect();
-    decoded
-        .filter(|_| value.len().is_multiple_of(2))
-        .ok_or_else(|| io::Error::other("invalid encoded environment"))
-}
 
 /// The guest path of the CA bundle a box with a routed host trusts: the
 /// image's own, with the box CA appended.

@@ -40,9 +40,9 @@ An abnormal end leaves its claim in place; pinfold recovers nothing automaticall
 
 - The proxy listens on the VM's vsock device for host port `3128`.
 - The host listens for init's boot connection only until the box is ready, then closes that listener. Once ready, no other host port listens, so a guest connection to CID 2 on any other port is reset.
-- Exec, the memory stream, clock requests, and the unmount request are connections the owner opens to guest listeners. Only the host can connect to a guest listener.
+- Exec, the memory stream, and the unmount request are connections the owner opens to guest listeners. Only the host can connect to a guest listener.
 - The host never half-closes an exec connection; stdin's end travels as a frame.
-- The owner opens the memory stream before `ready` (a start without it fails), holds it for the VM's life, and writes a heartbeat at least every `100 ms` without blocking; init reads and discards each heartbeat. Because a guest restart raises no VZ callback, the stream ends at the next heartbeat.
+- The owner opens the memory stream before `ready` (a start without it fails), holds it for the VM's life, and writes a heartbeat carrying the host wall clock every `100 ms` without blocking ([Time](#time)). Because a guest restart raises no VZ callback, the stream ends at the next heartbeat.
 
 The owner handles VZ state callbacks and memory-stream end on one serial queue:
 
@@ -87,10 +87,8 @@ A VM runs in Apple's Virtualization service, not as the owner's child, and holds
 
 A box's wall clock tracks the host's; no guest process uses the network for time.
 
-- Starting at ready, the owner sends the host wall clock to PID 1 over a new connection to PID 1's vsock port with a `5 s` deadline, and again `60 s` after each send ends.
-- PID 1 steps guest `CLOCK_REALTIME` when the two differ by more than `1 s`.
-- While PID 1 answers, within `70 s` of any host clock change (including host sleep), the guest clock is within `1 s` of the host's plus request latency.
-- The owner stops sending before unmount.
+- PID 1 compares guest `CLOCK_REALTIME` with the newest heartbeat waiting on the memory stream and steps it when the two differ by more than `1 s`. It steps back only after heartbeats have asked for it for `1 s`, so one read late never sets the clock to an old time.
+- While PID 1 reads the stream, within `2 s` of any host clock change (including host sleep), the guest clock is within `1 s` of the host's plus delivery latency.
 
 ## Process supervision
 

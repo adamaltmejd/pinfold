@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
@@ -17,61 +17,11 @@ use std::thread;
 use std::time::Duration;
 
 use super::{
-    Deadline, ExecMetadata, STREAM_DIR, STREAM_END, STREAM_FILE, STREAM_SYMLINK, decode_hex,
-    export, formatting, guest,
+    Deadline, STREAM_DIR, STREAM_END, STREAM_FILE, STREAM_SYMLINK, export, formatting, guest,
 };
-
-/// Private exec metadata is removed before restoring caller-named variables.
-pub(super) const EXEC_METADATA: &str = "PINFOLD_EXEC_METADATA";
 
 /// The guest Rex server's socket. pinfold fixes it; guest output never names it.
 const REX_SOCKET: &str = "/home/pinfold/.local/state/rex/run/server.sock";
-
-/// The exec service hands box values to `init exec` under these names, so a
-/// box name equal to [`EXEC_METADATA`] still arrives. Hex keeps every byte.
-pub(super) const BOX_ENV_PREFIX: &str = "PINFOLD_BOX_ENV_";
-
-impl ExecMetadata {
-    pub(super) fn decode(value: &str) -> io::Result<Self> {
-        let invalid = || io::Error::other("invalid execution metadata");
-        let fields: [&str; 5] = value
-            .split(':')
-            .collect::<Vec<_>>()
-            .try_into()
-            .map_err(|_| invalid())?;
-        let window = if fields[0] == "-" {
-            None
-        } else {
-            let (rows, cols) = fields[0].split_once(',').ok_or_else(invalid)?;
-            Some((
-                rows.parse().map_err(|_| invalid())?,
-                cols.parse().map_err(|_| invalid())?,
-            ))
-        };
-        let optional = |value: &str| {
-            if value == "-" {
-                Ok(None)
-            } else {
-                decode_hex(value.as_bytes()).map(Some)
-            }
-        };
-        let project_directory =
-            optional(fields[4])?.map(|root| PathBuf::from(OsString::from_vec(root)));
-        if window.is_some_and(|(rows, cols)| rows == 0 || cols == 0) {
-            return Err(invalid());
-        }
-        Ok(Self {
-            project_directory,
-            agent: optional(fields[1])?
-                .map(String::from_utf8)
-                .transpose()
-                .map_err(|_| invalid())?,
-            window,
-            term: optional(fields[2])?,
-            colorterm: optional(fields[3])?,
-        })
-    }
-}
 
 /// Set the window size of the terminal `fd` refers to.
 pub(super) fn set_window(fd: &impl AsRawFd, rows: u16, cols: u16) -> io::Result<()> {
@@ -109,28 +59,15 @@ pub fn run(args: &[String]) -> ! {
     }
 }
 
-/// `init exec -- ARGV...`: raise this process's `oom_score_adj` to 1000
-/// and become ARGV, with the box's environment restored from the exec
-/// service's transport names.
+/// `init exec DIRECTORY ARGV...`: raise this process's `oom_score_adj` to
+/// 1000 and become ARGV, in the project directory DIRECTORY unless it is
+/// empty.
 fn exec(args: &[String]) -> ! {
-    let (program, args) = match args {
-        [separator, program, args @ ..] if separator == "--" => (program, args),
-        _ => {
-            eprintln!("pinfold init exec: usage: pinfold init exec -- argv...");
-            process::exit(1);
-        }
+    let [directory, program, args @ ..] = args else {
+        eprintln!("pinfold init exec: usage: pinfold init exec DIRECTORY argv...");
+        process::exit(1);
     };
-    let metadata = std::env::var(EXEC_METADATA)
-        .map_err(io::Error::other)
-        .and_then(|value| ExecMetadata::decode(&value));
-    let metadata = match metadata {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            eprintln!("pinfold init exec: execution metadata: {error}");
-            process::exit(125);
-        }
-    };
-    let project = metadata.project_directory.is_some();
+    let project = !directory.is_empty();
     let setup_code = if project { 125 } else { 1 };
     // Raising a process's own OOM score needs no privilege. Linux work can
     // lower it again only to the floor inherited from the exec service.
@@ -138,52 +75,17 @@ fn exec(args: &[String]) -> ! {
         eprintln!("pinfold init exec: oom_score_adj: {error}");
         process::exit(setup_code);
     }
-    if let Some(root) = &metadata.project_directory
-        && let Err(error) = open_project_directory(root)
+    if project
+        && let Err(error) = open_project_directory(Path::new(directory))
             .and_then(|directory| nix::unistd::fchdir(&directory).map_err(io::Error::from))
     {
         eprintln!(
             "pinfold init exec: working-directory: {}: {error}",
-            formatting::terminal_text(&root.to_string_lossy())
+            formatting::terminal_text(directory)
         );
         process::exit(125);
     }
-    let mut command = process::Command::new(program);
-    command.args(args).env_remove(EXEC_METADATA);
-    let mut restored = Vec::new();
-    for (key, value) in std::env::vars_os() {
-        let Some(name) = key
-            .to_str()
-            .and_then(|key| key.strip_prefix(BOX_ENV_PREFIX))
-        else {
-            continue;
-        };
-        command.env_remove(&key);
-        let value = value.as_bytes();
-        let decoded = match decode_hex(value) {
-            Ok(decoded) => decoded,
-            Err(error) => {
-                eprintln!(
-                    "pinfold init exec: encoded box environment for {}: {error}",
-                    formatting::terminal_text(name)
-                );
-                process::exit(setup_code);
-            }
-        };
-        restored.push((OsString::from(name), OsString::from_vec(decoded)));
-    }
-    // Restore after removing every transport name: a guest variable may
-    // itself start with the prefix and must survive that removal pass.
-    command.envs(restored);
-    for (name, value) in [("TERM", metadata.term), ("COLORTERM", metadata.colorterm)] {
-        if let Some(value) = value {
-            command.env(name, OsString::from_vec(value));
-        }
-    }
-    if let Some(agent) = metadata.agent {
-        command.env("HERDR_AGENT", agent);
-    }
-    let error = command.exec();
+    let error = process::Command::new(program).args(args).exec();
     let program = formatting::terminal_text(program);
     if project && error.kind() == io::ErrorKind::NotFound {
         eprintln!(

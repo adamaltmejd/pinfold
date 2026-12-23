@@ -222,7 +222,7 @@ impl Snapshot {
     pub(crate) fn values(&self, op: OpValues) -> io::Result<Values> {
         let invalid = || io::Error::other("invalid encoded environment");
         let decode = |source: Source, value: Option<&Bytes>| {
-            let value = crate::init::decode_hex(value.ok_or_else(invalid)?.0.as_bytes())?;
+            let value = crate::core::decode_hex(value.ok_or_else(invalid)?.0.as_bytes())?;
             let valid = match &source {
                 Source::From(name) => {
                     matches!(Source::declared(name), Ok(Source::From(_)))

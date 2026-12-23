@@ -4,11 +4,8 @@
 use std::ffi::OsString;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc;
-use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use crate::core::pipe::{Bounded, check_cancel, remaining};
 use crate::core::runtime::sockets::Sockets;
@@ -16,18 +13,10 @@ use crate::core::runtime::vz::Connector;
 use crate::formatting::terminal_text;
 use crate::init::exec_wire::{ENV, FAILED, read_frame, write_frame};
 use crate::init::wire::put;
-use crate::init::{CLEAN, CONTROL_PORT, ENV_SET, EXEC_PORT, STAT, TIME, UNMOUNT};
+use crate::init::{CLEAN, CONTROL_PORT, ENV_SET, EXEC_PORT, STAT, UNMOUNT};
 
 /// The host's absolute deadline for the guest's UNMOUNT answer.
 pub(crate) const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// How often the owner sends the host's wall clock to PID 1 (Time).
-const CLOCK_INTERVAL: Duration = Duration::from_secs(60);
-
-/// A clock request's deadline. PID 1 steps to the stamp it reads, so a
-/// stamp read late would set the guest behind: the request is short, and
-/// none is left in flight across the unmount.
-const CLOCK_DEADLINE: Duration = Duration::from_secs(5);
 
 /// Box work runs as the exec service's user and can stop it from
 /// answering, so every exec-service handshake and request has a deadline.
@@ -107,60 +96,4 @@ pub fn unmount(guest: &Connector) -> io::Result<()> {
     };
     write_frame(&mut transport, UNMOUNT, &[])?;
     answer(&mut transport, CLEAN).map(drop)
-}
-
-fn set_time(connector: &Connector, deadline: Instant) -> io::Result<()> {
-    // Not `dial`: each send's connection ends with it.
-    let (stream, _held) = connector.connect(CONTROL_PORT, || {
-        remaining(deadline, None, "box clock").map(drop)
-    })?;
-    stream.set_nonblocking(true)?;
-    let mut transport = Bounded {
-        stream: &stream,
-        deadline: Some(deadline),
-        cancel: None,
-        operation: "box clock",
-    };
-    let now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(io::Error::other)?;
-    let nanos = u64::try_from(now.as_nanos()).map_err(io::Error::other)?;
-    write_frame(&mut transport, TIME, &nanos.to_be_bytes())?;
-    answer(&mut transport, CLEAN).map(drop)
-}
-
-/// The owner's half of Time: sends the host's wall clock to PID 1 from
-/// ready, and again an interval after each send ends, until stopped.
-pub(crate) struct Clock {
-    stop: mpsc::Sender<()>,
-    worker: thread::JoinHandle<()>,
-}
-
-impl Clock {
-    /// Connects to PID 1 and sends the time periodically until stopped.
-    pub(crate) fn start(connector: Connector) -> io::Result<Clock> {
-        let (stop, stopped) = mpsc::channel();
-        let worker = thread::Builder::new()
-            .name("box-clock".into())
-            .spawn(move || {
-                loop {
-                    // A failed send waits for the next interval; the VM's
-                    // end is the runtime's to report.
-                    let _ = set_time(&connector, Instant::now() + CLOCK_DEADLINE);
-                    if stopped.recv_timeout(CLOCK_INTERVAL) != Err(mpsc::RecvTimeoutError::Timeout)
-                    {
-                        return;
-                    }
-                }
-            })?;
-        Ok(Clock { stop, worker })
-    }
-
-    /// Stop sending, and wait out a send in flight, so no stamp reaches PID 1
-    /// after the unmount has held it.
-    pub(crate) async fn stop(self) {
-        let Clock { stop, worker } = self;
-        drop(stop);
-        let _ = tokio::task::spawn_blocking(move || worker.join()).await;
-    }
 }
