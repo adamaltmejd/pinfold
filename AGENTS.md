@@ -2,9 +2,10 @@
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
 [docs/guarantees.md](docs/guarantees.md), and `docs/spec/*.md` are the spec, and
-they are binding. `docs/archive/` and `docs/investigations/` are dated history
-and evidence, not a spec. This file holds the working rules for changing the
-repository.
+they are binding. This file holds the working rules for changing the
+repository. Reports and evidence up to 2026-12-23 are in the tag
+`docs-archive-2026-12-23` (`git show docs-archive-2026-12-23:docs/archive/`);
+they are not a spec.
 
 ## Rules
 
@@ -12,9 +13,7 @@ repository.
   same commit. Follow-up work is a written ticket, not a TODO in code.
 - Living docs (README.md, the spec files, this file) state the current
   contract tersely, along with brief motivation for design decisions and
-  controls. Evidence, measurements, and dated history go to a new dated file,
-  `docs/archive/YYYY-MM-DD-topic.md`. Archive files are never updated to track
-  the present.
+  controls. New measurements and evidence go in the PR body, not in a file.
 - Build the smallest thing that meets the spec. No speculative abstractions,
   compatibility paths, or speedups that haven't been measured to matter.
   Delete rather than keep.
@@ -30,14 +29,14 @@ repository.
   non-obvious intent, footguns, issue links and revisit triggers.
 - A ticket is admitted for: a new guarantee; a bug reproduced through
   the CLI; a speedup measured to matter (with before-and-after numbers
-  recorded in `docs/archive/`); an explicit product or UX feature
+  in the PR body); an explicit product or UX feature
   (requested by the operator or named by the spec); or a consolidation
   or structural split that changes no test assertion and names what it
   removes or decouples (a concept, path, special case, duplicate, or
   tangled module boundary). Speculative abstractions and unmeasured
   speedups are rejected.
 - Before each minor or major release, the `code-cleanup` skill with
-  `test-audit`'s sweep: a whole-tree read for yagni, duplication, wrong-altitude fixes,
+  its test sweep: a whole-tree read for yagni, duplication, wrong-altitude fixes,
   unmeasured cost and assertion blocks under the bar, landed one commit
   per module, or recorded as a written ticket when a module needs rework; then the
   operator's spec pass over the spec files (`docs/ARCHITECTURE.md`,
@@ -45,12 +44,11 @@ repository.
   history, reconcile `docs/guarantees.md` with the tests). The pass
   reports the release's delete/add ratio, the largest source file,
   total spec line and byte counts, and how many findings became written
-  tickets, in a dated `docs/archive` file.
-  Patch releases and nightly dependency and toolchain pin releases
-  inherit that audit from the latest minor or major release. No unreleased
-  implementation changes may accompany a nightly. A nightly requires the
-  full Mac suite and release build. Action commit pins change only in
-  reviewed manual updates.
+  tickets, in the PR body.
+  Patch releases inherit that audit from the latest minor or major release.
+- Every release, patches included, first runs `scripts/bump-pins.py` and
+  `cargo update` and ships what they move; no scheduled job does.
+  Action commit pins change only in reviewed manual updates.
 - Every GitHub release's notes carry a "Caller changes" heading: each
   change to the box spec, a JSON line, an exit code or a CLI flag since
   the last release, or "None". A removal is a hard break named there.
@@ -60,7 +58,7 @@ repository.
 The suite is `crates/e2e`: one test per row of the Guarantees table in
 `docs/guarantees.md` (indexed in `docs/ARCHITECTURE.md`). It runs on the
 self-hosted Mac runner in CI for every
-same-repo pull request, nightly pin candidate and release tag.
+same-repo pull request and release tag.
 
 - **End-to-end only.** No unit tests, mocks, runtime stubs, or test-only code
   paths or flags in the binary. A test builds the real binary, starts real
