@@ -21,8 +21,9 @@
 //! - Exec (host dials guest [`EXEC_PORT`]): one request per connection.
 //!   ENV (count u32, name and value each) sets the box's environment once,
 //!   answered ENV_SET; an EXEC that arrives first waits for it. EXEC is
-//!   argv (count u32, strings), tty u8, then the
-//!   fixed execution metadata string, followed by STDIN,
+//!   argv (count u32, strings), tty u8, the window (rows u16, cols u16, 0 when
+//!   unknown), the project directory or an empty string, then variables that
+//!   override the box's (count u32, name and value each), followed by STDIN,
 //!   STDIN_END, RESIZE (rows u16, cols u16) and OUTPUT_END (stream kind) frames.
 //!   CREDIT (stream kind, consumed u32) replenishes each 64 KiB stream window.
 //!   The guest sends STDOUT, STDERR and EXIT (i32); output may follow EXIT for
@@ -43,7 +44,6 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Read};
 use std::net::TcpListener;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{self, Command, Stdio};
@@ -474,7 +474,9 @@ fn request(mut connection: UnixStream, env: &Env) -> io::Result<()> {
     let (kind, payload) = read_frame(&mut connection)?;
     match kind {
         ENV => {
-            let vars = decode_env(&payload)?;
+            let mut fields = Fields(&payload);
+            let vars = decode_env(&mut fields)?;
+            fields.end()?;
             let mut held = env.vars.lock().expect("env lock");
             if held.is_some() {
                 return write_frame(&mut connection, FAILED, b"the environment is already set");
@@ -501,14 +503,11 @@ fn request(mut connection: UnixStream, env: &Env) -> io::Result<()> {
     }
 }
 
-/// An ENV payload's names and values.
-fn decode_env(payload: &[u8]) -> io::Result<Vec<(OsString, OsString)>> {
-    let mut fields = Fields(payload);
-    let vars = (0..fields.u32()?)
+/// A frame's variables: their names and values.
+fn decode_env(fields: &mut Fields) -> io::Result<Vec<(OsString, OsString)>> {
+    (0..fields.u32()?)
         .map(|_| Ok((fields.os()?, fields.os()?)))
-        .collect::<io::Result<_>>()?;
-    fields.end()?;
-    Ok(vars)
+        .collect()
 }
 
 /// Run one EXEC request in its own session through `init exec`, which sets
@@ -521,16 +520,11 @@ fn exec(connection: UnixStream, payload: &[u8], vars: Vec<(OsString, OsString)>)
         .map(|_| fields.os())
         .collect::<io::Result<_>>()?;
     let tty = fields.u8()? != 0;
-    let mut metadata = super::ExecMetadata::decode(
-        fields
-            .os()?
-            .to_str()
-            .ok_or_else(|| io::Error::other("non-UTF-8 execution metadata"))?,
-    )?;
-    // Apply a known size when creating the PTY; init exec must not
-    // apply it a second time after the command's terminal exists.
-    let window = metadata.window.take();
-    let project = metadata.project_directory.is_some();
+    let mut size = || io::Result::Ok(u16::from_be_bytes(fields.take(2)?.try_into().unwrap()));
+    let window = Some((size()?, size()?)).filter(|&(rows, cols)| rows != 0 && cols != 0);
+    let directory = fields.os()?;
+    let project = !directory.is_empty();
+    let overrides = decode_env(&mut fields)?;
     fields.end()?;
     let Some(program) = argv.first() else {
         return Err(io::Error::other("an exec without argv"));
@@ -540,22 +534,14 @@ fn exec(connection: UnixStream, payload: &[u8], vars: Vec<(OsString, OsString)>)
     // until its first execve; it stays non-dumpable until then (#158). The
     // initramfs holding `/init` is detached, but its magic link execs.
     let mut command = Command::new("/proc/self/exe");
-    command.args(["init", "exec"]);
-    // `init exec` restores the environment from these transport names, so
-    // a name that itself carries the prefix arrives exactly.
     command
-        .env_clear()
-        .envs(vars.into_iter().map(|(name, value)| {
-            let mut key = OsString::from(super::pid1::BOX_ENV_PREFIX);
-            key.push(name);
-            (key, super::hex(value.as_bytes()))
-        }))
-        .arg("--")
+        .args(["init", "exec"])
+        .arg(&directory)
         .args(&argv)
-        .env(super::pid1::EXEC_METADATA, metadata.encode());
-    if !project {
-        command.current_dir("/");
-    }
+        .env_clear()
+        .envs(vars)
+        .envs(overrides)
+        .current_dir("/");
     let pty = if tty {
         let (master, slave) = open_pty(window)?;
         command

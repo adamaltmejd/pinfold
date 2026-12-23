@@ -13,6 +13,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Run `argv` in the box over `connection` and relay stdio until it exits:
@@ -27,23 +28,32 @@ pub fn exec(
     cancel.map_or(Ok(()), check_cancel)?;
     let tty = context.tty;
     connection.set_nonblocking(true)?;
-    let mut metadata = crate::init::ExecMetadata {
-        agent: context.agent.map(str::to_string),
-        project_directory: context.project_directory.map(|root| root.to_path_buf()),
-        ..Default::default()
-    };
+    // These override the box's variables for this command.
+    let mut vars = Vec::new();
+    let mut size = None;
     if tty {
-        metadata.window = window()?;
-        metadata.term = std::env::var_os("TERM").map(|value| value.as_bytes().to_vec());
-        metadata.colorterm = std::env::var_os("COLORTERM").map(|value| value.as_bytes().to_vec());
+        size = window()?;
+        for name in ["TERM", "COLORTERM"] {
+            vars.extend(std::env::var_os(name).map(|value| (name, value)));
+        }
     }
+    vars.extend(context.agent.map(|agent| ("HERDR_AGENT", agent.into())));
     let mut payload = Vec::new();
     payload.extend((argv.len() as u32).to_be_bytes());
     for arg in argv {
         put(&mut payload, arg.as_bytes());
     }
     payload.push(u8::from(tty));
-    put(&mut payload, metadata.encode().as_bytes());
+    let (rows, cols) = size.unwrap_or((0, 0));
+    payload.extend(rows.to_be_bytes());
+    payload.extend(cols.to_be_bytes());
+    let project = context.project_directory.unwrap_or(Path::new(""));
+    put(&mut payload, project.as_os_str().as_bytes());
+    payload.extend((vars.len() as u32).to_be_bytes());
+    for (name, value) in &vars {
+        put(&mut payload, name.as_bytes());
+        put(&mut payload, value.as_bytes());
+    }
     // Terminal setup must finish before EXEC can start the command.
     let _raw = if tty { Raw::enter()? } else { None };
     let winch = if tty { Some(Winch::install()?) } else { None };
