@@ -315,7 +315,7 @@ pub fn kernel(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
 }
 
 /// The `aarch64-unknown-linux-musl` init the CLI embeds (build.rs).
-const INIT: &[u8] = include_bytes!(env!("PINFOLD_INIT"));
+static INIT: &[u8] = include_bytes!(env!("PINFOLD_INIT"));
 
 /// The directory of this build's initramfs, without writing it.
 pub(crate) fn initramfs_dir() -> io::Result<PathBuf> {
