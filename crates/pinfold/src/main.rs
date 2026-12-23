@@ -77,7 +77,6 @@ fn main() -> ExitCode {
         "start" => session::start,
         "stop" => session::stop,
         "__project-owner" => |_, args| session::owner(args),
-        "update" => |_, args| update::run(args),
         _ => {
             eprintln!("pinfold: unknown command {verb:?}. Run `pinfold --help` for commands.");
             return ExitCode::from(1);
@@ -103,10 +102,7 @@ fn main() -> ExitCode {
         eprintln!("pinfold: -p/--project does not apply to `pinfold {verb}`");
         return ExitCode::from(1);
     }
-    if matches!(
-        verb,
-        "box" | "disk" | "image" | "clean" | "rm" | "build" | "update"
-    ) {
+    if matches!(verb, "box" | "disk" | "image" | "clean" | "rm" | "build") {
         cli::finishes_without_reader();
     }
     // Ignoring a removed override could give a box more than its user meant.
@@ -121,19 +117,10 @@ fn main() -> ExitCode {
         return ExitCode::from(cli::report(verb, Err(io::Error::other(error))) as u8);
     }
     let project = cli::project_verb(verb);
-    // `update` takes the executable lock itself, exclusively.
-    let _executable = if project || verb == "update" {
-        None
-    } else {
-        match update::working() {
-            Ok(lock) => Some(lock),
-            Err(error) => return ExitCode::from(cli::report(verb, Err(error)) as u8),
-        }
-    };
     // Project admission and box up install their signal handlers first.
     match (verb, args.first().map(String::as_str)) {
         _ if project => {}
-        ("update" | "doctor" | "config" | "cp" | "events" | "list" | "stat", _)
+        ("doctor" | "config" | "cp" | "events" | "list" | "stat", _)
         // A profile listing only reads.
         | ("profile", None | Some("list"))
         | ("box", Some("up" | "list" | "down" | "inspect" | "stat" | "cp"))

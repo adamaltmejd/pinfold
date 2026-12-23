@@ -12,9 +12,7 @@ use control::{
     reply_error, spawn_owner, timed_out, unavailable, wait_tick,
 };
 pub(crate) use discovery::{ProjectStatus, live_box, project_status, running_projects};
-use discovery::{
-    close_only, discover, elsewhere, launch_key, locked_discovery, maintenance, try_launch,
-};
+use discovery::{discover, elsewhere, launch_key, locked_discovery, maintenance, try_launch};
 pub(crate) use owner::owner;
 use setup::{confirm_first_run, confirm_setup, missing_image, run_setup_build};
 pub(crate) use setup::{confirm_removal, interactive};
@@ -169,12 +167,7 @@ impl Lease {
     }
 }
 
-async fn admit(
-    project: &str,
-    intent: Intent,
-    signals: &mut Signals,
-    executable: &File,
-) -> io::Result<Option<Lease>> {
+async fn admit(project: &str, intent: Intent, signals: &mut Signals) -> io::Result<Option<Lease>> {
     let _maintenance = maintenance(project, signals).await?;
     let mut noticed = false;
     loop {
@@ -241,13 +234,8 @@ async fn admit(
             })
             .await?;
         }
-        let (mut stream, mut diagnostics) = spawn_owner(
-            &resolved.snapshot,
-            &resolved.values,
-            &launch,
-            executable,
-            &_maintenance,
-        )?;
+        let (mut stream, mut diagnostics) =
+            spawn_owner(&resolved.snapshot, &resolved.values, &launch, &_maintenance)?;
         let sent = wire::write::<Request>(
             &mut stream,
             Request::Bootstrap {
@@ -386,10 +374,9 @@ fn client(project: &str, args: Option<&[String]>) -> io::Result<i32> {
         let mut signals = Signals::with_hangup()?;
         let label = if args.is_some() { "pinfold" } else { "pinfold start" };
         let result = async {
-        let executable = close_only(crate::update::working()?);
         let intent = if args.is_some() { Intent::Join } else if rex::wanted() { Intent::KeepRex } else { Intent::Keep };
         let interactive = interactive();
-        let mut admitted = admit(project, intent, &mut signals, &executable).await;
+        let mut admitted = admit(project, intent, &mut signals).await;
         let mut set_up = false;
         if interactive
             && admitted.as_ref().err().and_then(io::Error::get_ref)
@@ -403,7 +390,7 @@ fn client(project: &str, args: Option<&[String]>) -> io::Result<i32> {
                 return Err(io::Error::other("project configuration appeared during setup; run the command again"));
             }
             set_up = true;
-            admitted = admit(project, intent, &mut signals, &executable).await;
+            admitted = admit(project, intent, &mut signals).await;
         }
         // `start` offers a build only right after its own setup (Configuration).
         if interactive && (args.is_some() || set_up) && let Some(missing) = missing_image(&admitted) {
@@ -411,10 +398,10 @@ fn client(project: &str, args: Option<&[String]>) -> io::Result<i32> {
             if !confirm_setup(message, &mut signals).await? {
                 return Ok(125);
             }
-            let checked = admit(project, intent, &mut signals, &executable).await;
+            let checked = admit(project, intent, &mut signals).await;
             admitted = if missing_image(&checked) == Some(missing) {
                 run_setup_build(project, &mut signals).await?;
-                admit(project, intent, &mut signals, &executable).await
+                admit(project, intent, &mut signals).await
             } else {
                 checked
             };
@@ -507,7 +494,6 @@ pub(crate) fn stop(project_flag: Option<&str>, args: &[String]) -> io::Result<i3
         .build()?;
     executor.block_on(async {
         let mut signals = Signals::with_hangup()?;
-        let _executable = crate::update::working()?;
         let result = async {
             let _maintenance = maintenance(&project, &mut signals).await?;
             let stopped = async {

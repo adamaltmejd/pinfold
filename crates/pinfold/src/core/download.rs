@@ -1,4 +1,4 @@
-//! Bounded host downloads for pinned artifacts and verified updates.
+//! Bounded host downloads for pinned artifacts and the release check.
 
 use crate::core::process::{CommandGuard, ExitWait};
 

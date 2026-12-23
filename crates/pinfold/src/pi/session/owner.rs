@@ -25,18 +25,26 @@ use crate::pi::session_wire::{self as wire, Intent, Reply, Request, Teardown};
 use crate::pi::{rex, state};
 
 pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
-    let descriptors: Vec<i32> = args
+    // The client starts its owner by path, where an upgrade may have put
+    // another version since the client began.
+    let Some((env!("CARGO_PKG_VERSION"), descriptors)) = args
+        .split_first()
+        .map(|(version, rest)| (version.as_str(), rest))
+    else {
+        return Err(io::Error::other("executable-replaced: rerun the command"));
+    };
+    let descriptors: Vec<i32> = descriptors
         .iter()
         .map(|arg| arg.parse().map_err(|_| protocol()))
         .collect::<io::Result<_>>()?;
-    if descriptors.len() != 4
+    if descriptors.len() != 3
         || descriptors.iter().any(|fd| *fd < 3)
         || descriptors
             .iter()
             .copied()
             .collect::<std::collections::BTreeSet<_>>()
             .len()
-            != 4
+            != 3
     {
         return Err(protocol());
     }
@@ -56,20 +64,17 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
     wire::peer(&socket)?;
     socket.set_nonblocking(true)?;
     let launch = files.next().expect("launch");
-    let executable = files.next().expect("executable");
     let maintenance = files.next().expect("maintenance");
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?.block_on(async move {
         let mut signals = Signals::with_hangup()?;
         let mut stream = UnixStream::from_std(socket)?;
         let Request::Bootstrap { project, intent, snapshot, op_values } = wire::read::<Request>(&mut stream, false).await? else { return Err(protocol()) };
         if state::validate_name(&project).is_err() { return Err(protocol()); }
-        let own_executable = crate::update::working()?;
         let own_maintenance = ownership::project_lock(&project)?;
-        same_file(&executable, &own_executable)?;
         same_file(&maintenance, &own_maintenance)?;
         same_file(&launch, &ownership::open_lock(&launch_key(&project))?)?;
         if unsafe { libc::flock(launch.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 { return Err(protocol()); }
-        drop((executable, maintenance));
+        drop(maintenance);
         let (events, mut received) = mpsc::channel(64);
         let (reader, mut writer) = stream.into_split();
         let initial = tokio::spawn(watch_departure(reader, 0, events.clone()));
@@ -304,7 +309,6 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
             let down = match owned_box.as_mut() { Some(box_) => box_.down(None).await, None => Ok(()) };
             if let Err(error) = down { eprintln!("pinfold: owner cleanup: {}", terminal_text(&error.to_string())); }
         }
-        drop(own_executable);
         result
     })
 }
