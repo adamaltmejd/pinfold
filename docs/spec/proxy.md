@@ -55,8 +55,8 @@ An IPv6 address embedding an IPv4 address (IPv4-mapped, IPv4-compatible, NAT64 `
 
 ## HTTP/1.1 framing and smuggling
 
-- **`CONNECT`:** port `443` only, to an allowlisted host or a routed host. A routed host is always terminated, even when an allowlist entry (exact or `.suffix`) also names it. Any other allowlisted host's tunnel passes through unread. The `CONNECT` head is parsed the same way as plain HTTP.
-- **Plain HTTP:** port `80` only, one request per connection.
+- **`CONNECT`:** to an allowlisted host or a routed host. A routed host is always terminated, even when an allowlist entry (exact or `.suffix`) also names it. Any other allowlisted host's tunnel passes through unread. The `CONNECT` head is parsed the same way as plain HTTP.
+- **Plain HTTP:** one request per connection.
 - **Request framing:** `Content-Length` or HTTP/1.1 `Transfer-Encoding: chunked` only.
   - Chunked request bodies are decoded strictly and re-encoded cleanly upstream, discarding chunk extensions and trailers. A malformed or truncated chunked body aborts the exchange after headers were sent, closes the connection without a 400, and for a route logs `allowed` with a `null` status.
   - HTTP/1.0 `Transfer-Encoding`, other or duplicate transfer codings, `Transfer-Encoding` combined with `Content-Length`, ambiguous framing, bare LF, and any head the parser rejects (including folded headers) return 400.
@@ -142,13 +142,12 @@ Each run writes one JSON line per decision to `~/.local/state/pinfold/runs/<run_
 
 ### Refusal responses
 
-Every refusal response (plain HTTP, `CONNECT`, or intercepted request, at any status) carries the exact reason string written to its log line and the header:
+Every refusal response (plain HTTP, `CONNECT`, or intercepted request, at any status) carries the exact reason string written to its log line and a `Proxy-Status` header (RFC 9209):
 
 ```text
 Proxy-Status: pinfold; error=TOKEN; details="REASON"
 ```
 
-- The `Proxy-Status` header (RFC 9209) is always sent.
 - A `text/plain` body is sent only when the request parsed (a `CONNECT` whose target splits at its last `:` into a non-empty host and a port, valid or not, or a plain HTTP or intercepted head that passed the checks above) and its method is not `HEAD`. It states that pinfold refused the request, gives the reason, and states that allowed hosts and routes are set on the host.
 - A refused parsed `HEAD` has no body and no `Content-Length`.
 - Every refusal before the request parsed (including `connection cap` and a 400 from parsing the head or `CONNECT` target) has `Content-Length: 0` and no body.

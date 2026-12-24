@@ -173,7 +173,7 @@ Resolution follows symlinked ancestors, including missing suffixes. `-- CMD` and
 - **UTF-8:** Arguments must be UTF-8.
 - **Output and escaping:** Report commands use human output unless `--json` is requested, even when stdout is redirected. The box protocol and guest stdio retain their own output contracts. Host paths and box text in human reports and diagnostics are control-character escaped; JSON uses normal serialization.
 - **`SIGPIPE`:** When stdout's reader closes early, `box`, `disk`, `image`, `clean`, `rm`, and `build` finish their work quietly with their own exit status. Other commands, and every command's help, die of `SIGPIPE` (or exit `141` where blocked) without a diagnostic.
-- **`start` and `stop`:** Take at most a project name; neither prints to stdout on success. A project infrastructure failure exits `125`.
+- **`start` and `stop`:** A project infrastructure failure exits `125`.
 
 ### `list` and `doctor`
 
