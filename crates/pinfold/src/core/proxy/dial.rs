@@ -238,6 +238,9 @@ fn dial_one(address: SocketAddr, deadline: Instant, connection: &Connection) -> 
     fcntl(&server, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).ok()?;
     drop(creation);
     server.set_nonblocking(true).ok()?;
+    // Otherwise the first request after a TLS handshake waits for the
+    // server's ACK of the handshake's last write, which may be delayed.
+    server.set_nodelay(true).ok()?;
     connection.set_server(&server).ok()?;
     let pending = match connect(server.as_raw_fd(), &SockaddrStorage::from(address)) {
         Ok(()) => false,
