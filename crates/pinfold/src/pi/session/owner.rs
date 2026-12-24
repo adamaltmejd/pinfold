@@ -22,7 +22,7 @@ use crate::core::{ownership, runs};
 use crate::formatting::terminal_text;
 use crate::pi::session_snapshot::Snapshot;
 use crate::pi::session_wire::{self as wire, Intent, Reply, Request, Teardown};
-use crate::pi::{rex, state};
+use crate::pi::{host_space, rex, state};
 
 pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
     // The client starts its owner by path, where an upgrade may have put
@@ -368,6 +368,7 @@ async fn serve(
     let mut next = 1u64;
     let mut final_leave = None;
     let mut stop_waiters: Vec<UnixStream> = Vec::new();
+    control.tasks.spawn(host_space::watch(project.to_owned()));
     let terminal = loop {
         if leases.is_empty() && !keep {
             break Ok(runs::Terminal {

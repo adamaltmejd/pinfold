@@ -3,6 +3,7 @@
 
 pub mod config;
 pub(crate) mod home;
+pub(crate) mod host_space;
 pub mod launch;
 pub(crate) mod rex;
 pub mod state;
