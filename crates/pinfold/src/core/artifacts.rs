@@ -384,14 +384,11 @@ pub fn pins() -> io::Result<Vec<Pin>> {
     Ok(pins)
 }
 
-/// Every unpinned `<name>/<version>` in the cache. The embedded init lives
-/// under `init/` and is never listed.
+/// Every `<name>/<version>` in the cache this binary neither pins nor embeds.
 pub fn unpinned_versions() -> io::Result<Vec<PathBuf>> {
     let mut unpinned = Vec::new();
+    let init = super::sha256_hex(INIT);
     for name in dirs::entries(&dirs::artifacts_dir()?)? {
-        if name.file_name() == "init" {
-            continue;
-        }
         for version in dirs::entries(&name.path())? {
             let pinned = [&*CODEX_HELPER, &*VMM].iter().any(|artifact| {
                 name.file_name() == artifact.name.as_str()
@@ -399,7 +396,8 @@ pub fn unpinned_versions() -> io::Result<Vec<PathBuf>> {
             });
             let builder = name.file_name() == "builder"
                 && version.file_name() == BUILDER.archive_sha256.as_str();
-            if !pinned && !builder {
+            let init = name.file_name() == "init" && version.file_name() == init.as_str();
+            if !pinned && !builder && !init {
                 unpinned.push(version.path());
             }
         }
