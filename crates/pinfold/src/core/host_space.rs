@@ -28,7 +28,8 @@ pub(crate) fn free() -> io::Result<u64> {
     Ok(volume.blocks_available() * u64::from(volume.block_size()))
 }
 
-const FREEING: &str = "Stopping a box returns the space of its deleted files.";
+const FREEING: &str =
+    "Files deleted in a running box free their space, and stopping a box frees its /tmp.";
 
 /// Why a box waits.
 pub(crate) fn paused() -> String {

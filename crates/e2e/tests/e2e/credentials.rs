@@ -255,7 +255,7 @@ fn scan(
 /// A disk box work writes to: the project's home disk, or a box's `/tmp`
 /// scratch image in its state directory under `boxes`.
 fn box_writes(path: &Path, home: &Path, boxes: &Path) -> bool {
-    path == home || (path.starts_with(boxes) && path.file_name() == Some("tmp.ext4".as_ref()))
+    path == home || (path.starts_with(boxes) && path.file_name() == Some("tmp.xfs".as_ref()))
 }
 
 #[test]

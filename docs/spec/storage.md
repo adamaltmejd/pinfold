@@ -26,20 +26,20 @@ Mounts, share admission, XFS disks, the disk CLI, and guest-to-host copy-stream 
 ### Format, templates, and durability
 
 - Each disk is an XFS image with reflink at `~/.local/state/pinfold/disks/<name>.xfs`, mode `0600`, formatted with `mkfs.xfs -m reflink=1` in the formatter VM. It has no labels and no owner beyond its attachments; its file, its attachments, and its records belong to one state root (another root naming the same disk gets its own).
-- Each start's `/tmp` is an APFS clone of a 64 GiB template in the state root. A build's 24 GiB work disk is an APFS clone of the build cache. Without a cache, and for each converter, it is a clone of an empty template beside the cache (formatted when absent).
+- Each start's `/tmp` is an APFS clone of a 64 GiB XFS template in the state root. A build's 24 GiB work disk is an APFS clone of the build cache. Without a cache, and for each converter, it is a clone of an empty template beside the cache (formatted when absent).
 - `pinfold disk list` reads each filled disk's primary XFS superblock on the host to report filesystem used/free bytes and inode usage (advisory while attached writable).
 - The next `up` naming a disk pinfold created whose box never reached `ready` treats it as absent, removes it, and recreates it.
 - Before `ready`, the guest syncs the home seeds; pinfold then fsyncs each new disk's image so a disk whose box reached `ready` holds them after host power loss.
 - Every VZ disk (in box and job VMs) attaches in VZ's cached caching mode, and each writable disk attaches in VZ's full synchronization mode so guest flushes reach stable storage.
 
-### Space reclamation (`FITRIM`)
+### Space reclamation
 
-Free extents of at least 1 MiB are returned to the host on the next stop pinfold requests (lifecycle step 7; [runtime.md](runtime.md)):
+Deleted space returns to the host while the box runs:
 
-- VZ offers discard on each writable drive. Init runs `FITRIM` in 128 MiB ranges with a 1 MiB minimum extent length, starting no range after a 20 s deadline, punching holes in that disk's own image.
-- XFS frees deleted files in the background, so init first waits for it to finish.
-- Init opens each writable disk's root at mount, so a root the box makes private is still trimmed.
-- Unreached ranges or a failed trim leave space allocated and do not fail the stop. A box ending otherwise returns nothing until a later requested stop.
+- VZ offers discard on each writable drive. Init mounts each writable disk and `/tmp` with XFS's online `discard`, which punches holes in the image once the log commit that frees the extents is on disk. XFS frees deleted files in the background and commits its log at the latest every 30 s, so space follows a delete within about a minute.
+- On a stop pinfold requests (lifecycle step 7; [runtime.md](runtime.md)), init also runs `FITRIM` on each writable disk for free extents of at least 1 MiB. It returns what no discard did: space freed under an older pinfold, or just before a VM ended without a stop. Init opens each writable disk's root at mount, so a root the box makes private is still trimmed.
+- Discards of many scattered extents can be slow on a busy host. 5 s into a stop, init sets each drive's discard limit to 0, which fails queued and later ones at once, so they delay neither the sync nor the unmount.
+- A failed or cut-off discard leaves space allocated until a later requested stop and fails nothing.
 
 ### Low host space
 

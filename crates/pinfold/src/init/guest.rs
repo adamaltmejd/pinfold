@@ -51,13 +51,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use nix::libc;
-use nix::mount::MntFlags;
+use nix::mount::{MntFlags, MsFlags};
 use nix::poll::{PollFd, PollFlags, PollTimeout};
 use nix::sys::signal::{SigHandler, Signal};
 use nix::unistd::ForkResult;
 
 use super::bootstrap::{
-    PIDS_MAX, WORK, accept_host, drop_to_user, prepare, start, stop_work, vsock_listen,
+    PIDS_MAX, WORK, accept_host, drop_to_user, prepare, start, stop_work, trim, vsock_listen,
 };
 use super::exec_wire::{
     ENV, EXEC, FAILED, FrameReader, FrameWriter, STDERR, read_frame, write_frame,
@@ -297,13 +297,18 @@ fn set_clock(payload: &[u8], ahead: &mut Option<Instant>) -> io::Result<()> {
 
 /// End box work, so nothing keeps a disk busy, then sync each writable
 /// disk and unmount every attachment, the nested ones first. With `reclaim`,
-/// trimming each writable disk first returns its freed blocks to the host
-/// as holes in the image.
+/// trim each writable disk first: the `discard` mounts return what box work
+/// frees, but not what an older pinfold or a VM's sudden end left allocated.
 fn unmount(request: &BootRequest, trims: Vec<OwnedFd>, reclaim: bool) -> io::Result<()> {
-    // The host waits 30 s for the answer. Trims start only in the first
-    // 20, so the unmounts keep the rest.
-    let started = Instant::now();
-    let stopped = stop_work(Some(started + Duration::from_secs(10)));
+    let drives = request.attachments.iter().map(|disk| &disk.device);
+    let drives: Vec<String> = drives.chain(&request.tmp).cloned().collect();
+    // Without the thread, only a stop with many discards queued suffers.
+    let _ = thread::Builder::new().spawn(move || {
+        thread::sleep(DISCARD_TIME);
+        stop_discards(&drives)
+    });
+    // The host waits 30 s for the answer.
+    let stopped = stop_work(Some(Instant::now() + Duration::from_secs(10)));
     // Not a global sync: that would also write back `/tmp`'s dirty pages,
     // which can take the whole deadline. One disk's failure still leaves
     // the others synced and unmounted, so the host keeps their writes.
@@ -317,8 +322,8 @@ fn unmount(request: &BootRequest, trims: Vec<OwnedFd>, reclaim: bool) -> io::Res
     }
     // Work that did not end keeps its disks busy.
     stopped?;
-    for disk in trims.iter().filter(|_| reclaim) {
-        trim(disk, started + Duration::from_secs(20));
+    if reclaim {
+        trims.iter().for_each(trim);
     }
     // A held descriptor would make its unmount EBUSY.
     drop(trims);
@@ -330,35 +335,28 @@ fn unmount(request: &BootRequest, trims: Vec<OwnedFd>, reclaim: bool) -> io::Res
     synced
 }
 
-/// FITRIM the filesystem `disk` is on, 128 MiB at a time, starting no
-/// range after `deadline`; one FITRIM cannot be interrupted. Ranges past
-/// the end fail, as does any other error, which leaves only space
-/// unreclaimed and does not fail the stop.
-fn trim(disk: &OwnedFd, deadline: Instant) {
-    // linux/fs.h: _IOWR('X', 121, struct fstrim_range).
-    const FITRIM: libc::c_ulong = 0xc018_5879;
-    // With MINLEN a range sends at most 128 discards, measured at about
-    // 0.06 s, so the last one started ends long before the host's deadline.
-    const RANGE: u64 = 128 << 20;
-    // XFS keeps no record of what it trimmed, so each stop discards every
-    // free extent again; extents under 1 MiB are skipped.
-    const MINLEN: u64 = 1 << 20;
-    // linux/fs/xfs/libxfs/xfs_fs.h: _IOR('X', 58, struct xfs_fs_eofblocks).
-    const FREE_EOFBLOCKS: libc::c_ulong = 0x8080_583a;
-    // XFS frees a deleted file's extents in the background, and syncfs does
-    // not wait for that. This does; the unmount would wait for it anyway.
-    let mut version_1 = [0u32; 32];
-    version_1[0] = 1;
-    // SAFETY: the kernel only reads the 128-byte xfs_fs_eofblocks.
-    unsafe { libc::ioctl(disk.as_raw_fd(), FREE_EOFBLOCKS as _, version_1.as_ptr()) };
-    let mut start = 0;
-    while Instant::now() < deadline {
-        let mut range: [u64; 3] = [start, RANGE, MINLEN];
-        // SAFETY: the kernel reads and writes only the 24-byte fstrim_range.
-        if unsafe { libc::ioctl(disk.as_raw_fd(), FITRIM as _, range.as_mut_ptr()) } < 0 {
-            return;
-        }
-        start += RANGE;
+/// How long a stop lets discards run. On a busy host, those queued for
+/// scattered deletes can take longer than the host waits, and box work
+/// blocked behind them does not end.
+const DISCARD_TIME: Duration = Duration::from_secs(5);
+
+/// Make every discard on `drives` fail at once, queued ones and a running
+/// FITRIM's included: only the space they would return is lost. The kernel
+/// cannot turn them on again.
+fn stop_discards(drives: &[String]) {
+    // Box work is killed by now and runs no more code, so `/sys` can become
+    // writable.
+    let _ = nix::mount::mount(
+        None::<&str>,
+        "/sys",
+        None::<&str>,
+        MsFlags::MS_REMOUNT | MsFlags::MS_NOSUID | MsFlags::MS_NODEV | MsFlags::MS_NOEXEC,
+        None::<&str>,
+    );
+    for drive in drives {
+        let name = drive.trim_start_matches("/dev/");
+        let limit = format!("/sys/block/{name}/queue/discard_max_bytes");
+        let _ = fs::write(limit, "0");
     }
 }
 
@@ -658,7 +656,6 @@ fn psi_avg10(pressure: &str, prefix: &str) -> Option<f64> {
 /// pinned kernel). `/sys` is mounted read-only by `bootstrap::prepare`, so it is
 /// remounted writable only while setting `disksize` and always restored.
 fn enable_zram() -> io::Result<()> {
-    use nix::mount::MsFlags;
     use std::io::Write;
 
     let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };

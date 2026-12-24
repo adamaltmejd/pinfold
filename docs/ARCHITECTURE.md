@@ -38,7 +38,8 @@ pinfold owner (dispatch2 serial queue)   |
   TLS only for routed hosts, and logs every decision.
 - **Named projects, persistent disks:** decouples state from host cwd; boxes stay
   disposable while project and home disks survive.
-- **XFS with reflink:** fast copy-on-write cloning and discard of free extents on stop.
+- **XFS with reflink:** fast copy-on-write cloning, and online discard that returns deleted
+  space to the host as the box runs.
 - **`zram` + PSI early-OOM:** absorbs memory spikes in compressed RAM alongside
   the VZ balloon without writing guest pages to host swap.
 - **Separate internal VM roles:** isolates image build, convert, and format VMs
@@ -90,9 +91,9 @@ model, the controls, and what is not protected.
 ## Always applied
 
 - **`/tmp` scratch image:** created fresh at each start ([Lifecycle step 4](spec/runtime.md#lifecycle))
-  before box work starts: sparse 64 GiB ext4, root-owned, mode `1777`, empty, no
-  `lost+found`, mounted `nodev`. Host allocation grows to peak use and is freed
-  only with the box's state directory.
+  before box work starts: sparse 64 GiB XFS, root-owned, mode `1777`, empty,
+  mounted `nodev`. Host allocation follows use
+  ([Space reclamation](spec/storage.md#space-reclamation)).
   Not a Disk (no name, claim, or clean mark); never unmounted, trimmed, or synced.
   Image-preparation builder, converter, and formatter VMs keep a tmpfs `/tmp`.
 - **Unprivileged workload:** all box work runs as host `uid:gid` with an empty

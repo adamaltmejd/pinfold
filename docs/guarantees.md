@@ -110,8 +110,8 @@ each test's sabotage lives in its comment. See
 - **Contract:** A disk outlives its box, and keeps every completed write when box
   work kills the box's own exec service. One box at a time writes it, and a disk
   left unclean is not read until a writable run recovers it. A disk a running
-  VM holds is never removed or resized, whatever the claims say. Free extents
-  of at least 1 MiB inside a disk are returned to the host by the next stop.
+  VM holds is never removed or resized, whatever the claims say. Space
+  box work deletes returns to the host while the box runs.
   A box pauses before the host volume with its disks is full, when its writes
   would be lost, and stopping it while paused keeps its completed writes.
   Offline `disk resize` grows only an unattached, clean disk and never shrinks
@@ -131,10 +131,9 @@ each test's sabotage lives in its comment. See
   - The writable run that recovers the disk appends to a file without a sync and
     kills every process it can signal, which ends the box as `exited`. The next
     writable run reads the append.
-  - That next run writes a 256 MiB file, deletes it, and makes the disk's root
-    mode `0700`; after the stop, the image's allocated bytes on the host are at
-    least 240 MiB below where they stood after the delete.
-  - After that trim and an offline `disk resize` from `1G` to `2G`, shrinking
+  - That next run writes a 256 MiB file and deletes it; while the box still
+    runs, the image's allocated bytes on the host fall by at least 240 MiB.
+  - After that run and an offline `disk resize` from `1G` to `2G`, shrinking
     back from `2G` to `1G` is refused `spec`.
   - After the last box, `disk rm` removes the image file.
   - With the state root on a small volume and 4 GiB free there, a box holds a
@@ -143,7 +142,7 @@ each test's sabotage lives in its comment. See
     never ran.
 - **Positive control:**
   - A file one box writes is read by the next box that attaches the disk.
-  - After that trim and an offline `disk resize` from `1G` to `2G`, the
+  - After that run and an offline `disk resize` from `1G` to `2G`, the
     read-only box reads the file on a `>1.5 GiB` filesystem.
   - The image grew by at least 240 MiB when the 256 MiB file was written.
   - The first command held back completes once space is back.

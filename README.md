@@ -18,7 +18,7 @@ Requires macOS 26+ on Apple silicon. No Docker, Podman, or `sudo` is needed—pi
 - **Projects and boxes:** A *project* holds your config and persistent disks (`/home/pinfold` and `/work`). A *box* is the disposable Linux VM that runs it; stopping a box wipes the root filesystem and `/tmp` while keeping your project disks.
 - **No direct internet:** Boxes have no network interface other than loopback. Outbound traffic goes through a per-box allowlisting proxy on the host.
 - **Credentials stay on the host:** Configure a login or injecting route and the host proxy adds your API key or GitHub token to outbound requests. The secret never enters the VM.
-- **Isolated from your Mac:** Projects live inside their own sparse disks (up to 64 GiB each by default; they only consume what you write, and freed space returns on stop). Clone repos inside the box, copy files with `pinfold cp`, or explicitly mount a host folder.
+- **Isolated from your Mac:** Projects live inside their own sparse disks (up to 64 GiB each by default; they only consume what you write, and deleted space returns to your Mac). Clone repos inside the box, copy files with `pinfold cp`, or explicitly mount a host folder.
 
 ## Install
 

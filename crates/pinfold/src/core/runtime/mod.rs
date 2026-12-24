@@ -199,7 +199,7 @@ pub(crate) fn wait_released(name: &str) -> io::Result<()> {
 
 /// The box's `/tmp` scratch image in its state directory.
 pub(crate) fn tmp_image(state_dir: &Path) -> PathBuf {
-    state_dir.join("tmp.ext4")
+    state_dir.join("tmp.xfs")
 }
 
 /// Create an empty disk of `bytes`, formatted with its root the user's.
@@ -210,7 +210,7 @@ pub fn create_disk(name: &str, bytes: u64) -> io::Result<()> {
         nix::unistd::getuid().as_raw(),
         nix::unistd::getgid().as_raw(),
     );
-    vz::formatter::new_disk(&path, bytes, owner)
+    vz::formatter::new_disk(&path, bytes, owner, None)
 }
 
 /// Grow `name`'s filesystem to its image's size in the formatter VM.

@@ -1,9 +1,9 @@
 //! The formatter (Image preparation): a VM that makes an ext4 image with
 //! the builder root's `mkfs.ext4`, and for an image preparation input
-//! copies a host tree onto it from the copy stream; or makes a Disk with
-//! `mkfs.xfs` and grows one with `xfs_growfs`. Its attachments are exactly
-//! the builder root, read-only, and the one image it formats or grows. It
-//! has no network device, proxy or workload.
+//! copies a host tree onto it from the copy stream; or makes a Disk or
+//! `/tmp` image with `mkfs.xfs`, or grows a Disk with `xfs_growfs`. Its
+//! attachments are exactly the builder root, read-only, and the one image
+//! it formats or grows. It has no network device, proxy or workload.
 
 use std::ffi::CString;
 use std::fs;
@@ -26,11 +26,9 @@ use crate::init::{BOOT, CLEAN, CONTROL_PORT, FORMAT, READY, RESIZE, wire};
 const TMP_BYTES: u64 = 64 << 30;
 /// The options every host-made ext4 image starts with.
 const MKFS_BASE: [&str; 4] = ["-q", "-F", "-m", "0"];
-/// `mkfs.ext4`'s options for a `/tmp` image. No journal: the contents go
-/// with the box, and one would allocate on every start.
-const TMP_MKFS_OPTIONS: [&str; 2] = ["-O", "^has_journal"];
-/// `mkfs.xfs`'s options for a Disk. `-K` skips discarding the new sparse
-/// image; reflink is named so a changed default cannot drop it.
+/// `mkfs.xfs`'s options for a Disk or `/tmp` image. `-K` skips discarding
+/// the new sparse image; reflink is named so a changed default cannot drop
+/// it.
 const DISK_MKFS_OPTIONS: [&str; 4] = ["-q", "-K", "-m", "reflink=1"];
 
 const COMMAND_LINE: &str = "console=hvc0 reboot=k panic=1 -- init format";
@@ -83,17 +81,22 @@ pub(crate) fn new_image_with(
     format(path, bytes, &payload, input, artifacts, cancel)
 }
 
-/// Create a sparse 0600 Disk image of `bytes` with an XFS filesystem, its
-/// root owned by `uid:gid`.
-pub(crate) fn new_disk(path: &Path, bytes: u64, (uid, gid): (u32, u32)) -> io::Result<()> {
+/// Create a sparse 0600 Disk or `/tmp` image of `bytes` with an XFS
+/// filesystem, its root owned by `uid:gid`.
+pub(crate) fn new_disk(
+    path: &Path,
+    bytes: u64,
+    (uid, gid): (u32, u32),
+    cancel: Option<&AtomicBool>,
+) -> io::Result<()> {
     let payload = wire::encode_format(
         "vdb",
         wire::Filesystem::Xfs { uid, gid },
         DISK_MKFS_OPTIONS,
         false,
     );
-    run_with_artifacts(None, |artifacts| {
-        format(path, bytes, &payload, None, artifacts, None)
+    run_with_artifacts(cancel, |artifacts| {
+        format(path, bytes, &payload, None, artifacts, cancel)
     })
 }
 
@@ -243,7 +246,7 @@ pub(crate) fn work_image(
 /// recovery can probe a formatter that may still hold it; the template is
 /// then its clone, published by rename.
 pub(crate) fn tmp_image(image: &Path, cancel: Option<&AtomicBool>) -> io::Result<()> {
-    let template = crate::dirs::state_dir()?.join("tmp-template.ext4");
+    let template = crate::dirs::state_dir()?.join("tmp-template.xfs");
     if template.is_file() {
         return clone(&template, image);
     }
@@ -260,10 +263,8 @@ pub(crate) fn tmp_image(image: &Path, cancel: Option<&AtomicBool>) -> io::Result
     if template.is_file() {
         return clone(&template, image);
     }
-    run_with_artifacts(cancel, |artifacts| {
-        new_image_with(image, TMP_BYTES, &TMP_MKFS_OPTIONS, None, artifacts, cancel)
-    })?;
-    let staging = template.with_extension(format!("ext4.{}", std::process::id()));
+    new_disk(image, TMP_BYTES, (0, 0), cancel)?;
+    let staging = template.with_extension(format!("xfs.{}", std::process::id()));
     publish_template(image, &template, &staging, false)
 }
 
