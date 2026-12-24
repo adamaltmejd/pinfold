@@ -530,6 +530,9 @@ impl Box {
                         endpoint.as_ref(),
                         seeding.as_ref(),
                         &directories,
+                        // An export is how a user moves data off a full
+                        // Mac, and its box writes nothing to keep.
+                        existing_only,
                     )
                 }));
             let booted = booting.await;
@@ -682,11 +685,6 @@ impl Box {
             };
         }
         self.audit_done == Some(true)
-    }
-
-    /// Never pause this box for low host space: it writes nothing to keep.
-    pub(crate) async fn keep_awake(&self) {
-        self.child.keep_awake().await;
     }
 
     /// After `down`: that its unmount failed or went unanswered, and why.
