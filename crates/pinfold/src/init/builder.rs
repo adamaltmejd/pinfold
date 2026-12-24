@@ -140,7 +140,7 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
                 "{detail}\ncache cleanup failed: {error}"
             )));
         }
-        return finish(host, work, Some(&detail))
+        return finish(host, work, relay, Some(&detail))
             .map_err(|error| io::Error::other(format!("{detail}\n{error}")));
     }
     let output = match job.phase {
@@ -182,7 +182,7 @@ fn run(host: &mut UnixStream) -> io::Result<()> {
     if job.phase == Phase::Build {
         fs::remove_dir_all(output)?;
     }
-    finish(host, work, None)
+    finish(host, work, relay, None)
 }
 
 /// The JSON file at `path`, refused as `resource: {what}` above [`JSON_BYTES`].
@@ -198,9 +198,19 @@ fn read_bounded(path: &str, what: &str) -> io::Result<Vec<u8>> {
 }
 
 /// Its end frame lets the host keep the disk, so it follows a checked sync.
-fn finish(host: &mut UnixStream, work: Vec<OwnedFd>, failure: Option<&str>) -> io::Result<()> {
+/// With `reclaim`, for a build's cache, a trim first returns freed blocks to
+/// the host.
+fn finish(
+    host: &mut UnixStream,
+    work: Vec<OwnedFd>,
+    reclaim: bool,
+    failure: Option<&str>,
+) -> io::Result<()> {
     bootstrap::stop_work(None)?;
     bootstrap::sync(&work)?;
+    if reclaim {
+        work.iter().for_each(bootstrap::trim);
+    }
     // A held descriptor would make the unmount EBUSY.
     drop(work);
     nix::mount::umount("/input")?;

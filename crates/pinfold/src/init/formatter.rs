@@ -104,9 +104,8 @@ pub(super) fn format() -> ! {
 /// Unmount `target` after a checked sync through `held`, open since the
 /// mount. The only other sync of it, at the end of `receive_into`, is
 /// checked too, so no failed metadata write goes unreported before the
-/// unmount. That matters for a `/tmp` image: it has no journal. A write that
-/// fails in the unmount itself leaves an ext4 or XFS journal for the next
-/// writable mount to replay.
+/// unmount. A write that fails in the unmount itself leaves an ext4 or XFS
+/// journal for the next writable mount to replay.
 fn finish(target: &Path, held: [OwnedFd; 1]) -> io::Result<()> {
     let synced = sync(&held);
     // An open descriptor would make the unmount EBUSY.

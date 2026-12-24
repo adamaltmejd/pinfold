@@ -178,15 +178,15 @@ pub(super) fn prepare(host: &mut UnixStream) -> io::Result<(BootRequest, OwnedFd
     match &request.tmp {
         None => mount_at(root, "/tmp", "tmpfs", "tmpfs", nodev, Some("mode=1777")).map(drop)?,
         Some(device) => {
-            // As for the disks below: the host image grows only with what
-            // the box writes.
+            // XFS batches discards after a log commit. ext4 without a
+            // journal waits for one inside each unlink.
             let tmp = mount_at(
                 root,
                 "/tmp",
                 device,
-                "ext4",
+                "xfs",
                 MsFlags::MS_NODEV,
-                Some("noinit_itable"),
+                Some("discard"),
             )?;
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&tmp, fs::Permissions::from_mode(0o1777))?;
@@ -216,7 +216,8 @@ pub(super) fn prepare(host: &mut UnixStream) -> io::Result<(BootRequest, OwnedFd
             // Not zeroing inode tables keeps the host image growing
             // only with what the VM writes.
             AttachmentKind::Ext4 => ("ext4", Some("noinit_itable")),
-            AttachmentKind::Xfs => ("xfs", None),
+            // Deleted space returns to the host as the box runs.
+            AttachmentKind::Xfs => ("xfs", Some("discard")),
         };
         let target = mount_at(
             root,
@@ -494,6 +495,18 @@ pub(super) fn sync(disks: &[OwnedFd]) -> io::Result<()> {
             .map_err(|error| io::Error::other(format!("write back the disk: {error}")))?;
     }
     Ok(())
+}
+
+/// FITRIM the filesystem `disk` is on. An error leaves only space
+/// unreclaimed.
+pub(super) fn trim(disk: &OwnedFd) {
+    // linux/fs.h: _IOWR('X', 121, struct fstrim_range).
+    const FITRIM: libc::c_ulong = 0xc018_5879;
+    // No filesystem records on disk what it trimmed, so each call discards
+    // every free extent again; those under 1 MiB are skipped.
+    let mut range: [u64; 3] = [0, u64::MAX, 1 << 20];
+    // SAFETY: the kernel reads and writes only the 24-byte fstrim_range.
+    unsafe { libc::ioctl(disk.as_raw_fd(), FITRIM as _, range.as_mut_ptr()) };
 }
 
 fn vsock_socket() -> io::Result<OwnedFd> {

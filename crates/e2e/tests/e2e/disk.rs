@@ -1,6 +1,7 @@
 //! Guarantees 11 and 45: a disk outlives its box, attaches to one writer
-//! at a time, is not read while unclean and returns freed blocks at stop,
-//! and its box pauses before the Mac volume is full; export writes only a new destination.
+//! at a time, is not read while unclean and returns deleted space as the box
+//! runs, and its box pauses before the Mac volume is full; export writes only
+//! a new destination.
 
 use std::fs;
 use std::os::fd::AsRawFd;
@@ -8,6 +9,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
+use std::time::Instant;
 
 use e2e::{
     BoxUp, COMMAND, Client, TestEnv, base_image, box_name, hold_maintenance, in_drop, json_lines,
@@ -173,10 +175,8 @@ fn pauses_before_the_mac_is_full() {
 fn disks_persist_and_attach_exclusively() {
     // Sabotage (run): delete the `disk-unclean` refusal in core/disk.rs's
     // `claim`. The read-only attachment after `box down` then comes ready.
-    // Sabotage (run): open each writable root in init's
-    // `unmount` instead of at mount; PID 1 cannot open the private root.
-    // Sabotage (run): stop init's `trim` after its first range. One range
-    // is 128 MiB, under the 240 MiB the check needs, wherever the file sits.
+    // Sabotage (run by hand): in init/bootstrap.rs, mount XFS attachments
+    // without `discard`. The running box's image then never shrinks.
     // Sabotage (not run): in core/disk.rs's `resize`, drop the attachment,
     // unclean, or shrink guard; `disk resize` then succeeds instead of
     // refusing `disk-in-use`, `disk-unclean`, or `spec`.
@@ -306,8 +306,8 @@ fn disks_persist_and_attach_exclusively() {
     let recovery = env.up(&spec(&first, &disk, false));
     assert_eq!(read(&first), marker);
 
-    // The recovery run writes and deletes a file, then makes the disk's
-    // root private. The stop returns the freed blocks to the host.
+    // The recovery run writes and deletes a file. The freed blocks return
+    // to the host while the box runs.
     let image = env
         .state_home()
         .join("pinfold/disks")
@@ -317,7 +317,7 @@ fn disks_persist_and_attach_exclusively() {
     // sixteenth of slack.
     const FILL: u64 = 256 << 20;
     const MOVED: u64 = FILL * 15 / 16;
-    let deleted = {
+    {
         let base = allocated();
         let out = env.exec(
             &first,
@@ -332,13 +332,17 @@ fn disks_persist_and_attach_exclusively() {
         assert_eq!(out.code, 0, "{out:?}");
         let written = allocated();
         assert!(written >= base + MOVED, "{base} -> {written}");
-        let out = env.exec(
-            &first,
-            &["sh", "-c", "rm /data/fill && chmod 700 /data && sync"],
-        );
+        let out = env.exec(&first, &["rm", "/data/fill"]);
         assert_eq!(out.code, 0, "{out:?}");
-        allocated()
-    };
+        // XFS frees the file in the background and discards after its next
+        // log commit, which each sync asks for.
+        let deadline = Instant::now() + COMMAND;
+        while allocated() + MOVED > written {
+            assert!(Instant::now() < deadline, "{written} -> {}", allocated());
+            let out = env.exec(&first, &["sync"]);
+            assert_eq!(out.code, 0, "{out:?}");
+        }
+    }
 
     // A running box's claim files gone, as a host cleaner would leave them:
     // its disk is still in use, attached writable or read-only.
@@ -367,8 +371,6 @@ fn disks_persist_and_attach_exclusively() {
     refused_unclaimed(&first);
 
     drop(recovery);
-    let stopped = allocated();
-    assert!(stopped + MOVED <= deleted, "{deleted} -> {stopped}");
 
     // Grow the clean stopped 1G disk to 2G offline and refuse shrinking back
     // to 1G.
@@ -386,7 +388,7 @@ fn disks_persist_and_attach_exclusively() {
     assert_eq!(fs::metadata(&image).unwrap().len(), 2u64 << 30);
 
     // After the writable run ends with `down`, a read-only one comes up
-    // and reads the file the trim kept and the expanded filesystem.
+    // and reads the file the discards kept and the expanded filesystem.
     let reading = env.up(&spec(&reader, &disk, true));
     assert_eq!(read(&reader), marker);
     let fs_stat = env.exec(&reader, &["stat", "-f", "-c", "%b %S", "/data"]);
