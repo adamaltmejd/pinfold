@@ -211,28 +211,16 @@ async fn from_box_path(
                 if size > CONTENT_BYTES {
                     return Err(io::Error::other("limit: copy content"));
                 }
-                let mode = Mode::from_bits_truncate(if tag == STREAM_EXECUTABLE {
-                    0o755
-                } else {
-                    0o644
-                });
-                let flags = OFlag::O_WRONLY
-                    | OFlag::O_CREAT
-                    | OFlag::O_EXCL
-                    | OFlag::O_NOFOLLOW
-                    | OFlag::O_CLOEXEC;
-                let file = File::from(openat(
+                disk_export::receive_file(
                     &staging.parent,
-                    staging.name.as_c_str(),
-                    flags,
-                    mode,
-                )?);
-                fchmod(&file, mode)?;
-                let file = active_file.insert(tokio::fs::File::from_std(file));
-                if tokio::io::copy(&mut (&mut output).take(size), file).await? != size {
-                    return Err(io::ErrorKind::UnexpectedEof.into());
-                }
-                disk_export::finish_file(&mut active_file, options.force).await?;
+                    &staging.name,
+                    tag,
+                    size,
+                    &mut output,
+                    &mut active_file,
+                    options.force,
+                )
+                .await?;
                 expect_end_async(&mut output).await?;
             }
             _ => return Err(io::Error::other("spec: invalid copy entry type")),
@@ -392,7 +380,7 @@ fn send_host_entry(
     let stat = fstatat(dir, name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
     match stat.st_mode & nix::libc::S_IFMT {
         nix::libc::S_IFDIR => {
-            let child = open_dir_cstr(dir, name)?;
+            let child = open_dir(dir, name)?;
             header(out, STREAM_DIR, path)?;
             out.write_all(&0o755u32.to_be_bytes())?;
             let mut iter = Dir::from_fd(child.try_clone()?.into())?;
@@ -431,11 +419,6 @@ fn send_host_entry(
         _ => return Err(io::Error::other("spec: source contains a special file")),
     }
     Ok(())
-}
-
-fn open_dir_cstr(parent: impl AsFd, name: &CStr) -> io::Result<File> {
-    let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
-    Ok(openat(parent, name, flags, Mode::empty())?.into())
 }
 
 /// Resolve a host destination without following a symlink at `dest`.
@@ -482,7 +465,7 @@ fn remove_at(parent: &File, name: &CStr) -> io::Result<()> {
     if (stat.st_mode & nix::libc::S_IFMT) != nix::libc::S_IFDIR {
         return Ok(unlinkat(parent, name, UnlinkatFlags::NoRemoveDir)?);
     }
-    let child = open_dir_cstr(parent, name)?;
+    let child = open_dir(parent, name)?;
     if fstat(&child)?.st_dev != fstat(parent)?.st_dev {
         return Err(io::Error::other("it holds a mount"));
     }
