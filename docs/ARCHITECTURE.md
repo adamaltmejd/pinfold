@@ -81,37 +81,11 @@ reads it when building a Plan. Profiles hold no code except pi packages and
 `home.sh`. See [spec/box.md](spec/box.md), [spec/projects.md](spec/projects.md),
 and [spec/images.md](spec/images.md).
 
-## Threat model (summary)
+## Threat model
 
 The primary threat is an agent reaching host data via files, credentials, or
-network position. Prompt injection can turn the agent against the user, and
-hostile models are untrusted; a share deliberately exposes selected host files.
-
-| Control | Effect | Spec |
-|---|---|---|
-| No network | Loopback only; one vsock port (3128) to the box's proxy. | [box](spec/box.md) |
-| Egress proxy | Default deny, allowlist by name, all decisions logged; TLS MITM on routes sets `Host` and injects host credentials. | [proxy](spec/proxy.md) |
-| Kernel boundary | One VM per box with its own guest kernel. | [runtime](spec/runtime.md) |
-| No privilege | No privilege gain; read-only root; only PID 1 stays root. | [below](#always-applied) |
-| VMM confinement | VM runs in Apple's sandboxed Virtualization service (unconfigured by pinfold). | [runtime](spec/runtime.md) |
-| Host files | Direct access reaches only declared mounts and disks; share admission rejects disallowed paths; `cp` and `disk export` have separate rules. | [box](spec/box.md), [storage](spec/storage.md) |
-| Profiles & config | Admission excludes protected configuration and profile paths from folders and shares. | [projects](spec/projects.md#protected-paths) |
-
-Key boundaries **not** protected (see [spec/threat-model.md](spec/threat-model.md)
-for the complete list):
-
-- **Allowed data channels:** contents of a project folder or share can be sent
-  to any allowed host or model endpoint; writes to allowlisted services are allowed.
-- **Host execution:** host tools running box-written files (Git hooks/config,
-  scripts, editor tasks, symlink targets) are outside containment; box work uses host uid.
-- **Share hazards:** no snapshot, conflict detection, or protection against
-  deletion, concurrent Git edits, or hard links pointing outside the share.
-- **Route authority & Rex:** a route grants its credential's authority to all
-  box processes within its `methods`/`paths` scope; the Rex relay accepts
-  notifications, focused clipboard writes, and loopback link forwarding.
-- **Trusted inputs & accepted risks:** image recipes and the first `op` on `PATH`
-  (and its readable items) are trusted; the VZ memory balloon surface and CDN
-  fronting on non-routed hosts are accepted risks.
+network position. [spec/threat-model.md](spec/threat-model.md) holds the attacker
+model, the controls, and what is not protected.
 
 ## Always applied
 
@@ -152,17 +126,9 @@ for the complete list):
   connection after boot and stays in the exec service's memory.
 - **Mounts & `/proc`:** VZ shares `readonly` directories read-only; the controls
   above stop box work from replacing guest mounts. Box work cannot list the exec
-  service's `/proc/<pid>/fd`. See [spec/box.md](spec/box.md).
+  service's `/proc/<pid>/fd`. See [spec/storage.md](spec/storage.md).
 
 ## Runtime & subsystem map
-
-pinfold targets macOS 26+ on Apple silicon only, running one VZ VM per box with
-a pinned arm64 Linux kernel. Preflight refuses startup as `runtime` on older
-macOS (`macos`), without `com.apple.security.virtualization` (`entitlement`), or
-with a state root off APFS (`apfs`); inventory and cleanup still work on older
-macOS. Cancellation reaps helpers and joins workers before teardown (DNS lookups
-have a 10 s deadline, 192 in-flight cap per process; unmount has a 30 s deadline);
-see [spec/runtime.md](spec/runtime.md).
 
 CLI subcommands live with their subsystem spec;
 [spec/projects.md#cli](spec/projects.md#cli) owns only the top-level dispatch

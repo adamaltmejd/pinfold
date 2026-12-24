@@ -1,6 +1,6 @@
 # Box interface, spec, and run records
 
-Owns the programmatic `core` box CLI (`pinfold box *`), `spec.json` contract, secret resolution, mount/disk spec rules, and retained run records. Back to [ARCHITECTURE.md](../ARCHITECTURE.md).
+Owns the programmatic `core` box CLI (`pinfold box *`), `spec.json` contract, secret resolution, and retained run records. Back to [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 ## Process interface
 
@@ -66,18 +66,11 @@ Failed-start cleanup retires the claim and removes its state once no VM of it ho
 
 ### `box exec`
 
-Passes stdio through and returns the command's exit code. On an absent box, or before startup completes, it exits `3` with `pinfold box exec: no box named ...` without running the command.
+Passes stdio through and returns the command's exit code. On an absent box, or before startup completes, it exits `3` without running the command and says which on stderr.
 
 ### `box cp`
 
-Copies a file, symlink, or directory recursively between the host and a running box, executing inside the box as the box user.
-
-- Exactly one of `SRC` and `DST` begins with `:` to name a guest path; relative guest paths resolve against `$HOME` (or `/` when unset).
-- `-` on the host side streams a single regular file from stdin or to stdout.
-- Copying into an existing directory places the source inside it.
-- Existing destinations are refused with `destination-exists` unless `--force` (`-f`) is given.
-- Box-to-host copies validate the untrusted guest stream under the same path, entry, size, symlink, mode, and staging rules as `disk export` ([storage.md#copy-stream-validation](storage.md#copy-stream-validation)), without following symlinks on the host.
-- On an absent box, exits `3` with `pinfold box cp: no box named ...`.
+Copies a file, symlink, or directory between the host and a running box. See [storage.md](storage.md#box-cp).
 
 ### `box stat`
 
@@ -145,12 +138,11 @@ Prints one JSON line per box whose labels match every `--label` (`AND`):
 
 - **No `egress`**: no outbound network access at all.
 - **`profile`**: applies the profile's `home/` ([projects.md](projects.md)) and, if `image` is absent, its agent image (or `localhost/pinfold/profile-base:latest` when it has no Containerfile). Egress, env, and resources come only from the spec.
-- **`PINFOLD_ALLOW`**: defaults to a comma-separated list of every host the box can reach by name—the proxy's allowlist (`egress.allow` and a GitHub login route's redirect hosts), then routed hosts—or empty without `egress`. The spec's own `env` entry wins.
 - **Reserved prefixes**: a label key starting with `dev.pinfold.` is refused as `spec`, naming it (reserved for pinfold). A box or disk `name` starting with `pin-` is refused as `spec`, naming it (reserved for projects, [projects.md](projects.md)).
 - **`memory`**: whole number followed by `M` or `G`, at least `256M`; anything else is refused as `spec`, naming it.
 - **`cpus`**: positive integer (floats excluded); anything else is refused as `spec`, naming it.
 - **Unknown keys**: an unknown key at any level of the spec is refused as `spec`, naming the key; pinfold never applies a spec partially.
-- **Egress spec validation**: see [proxy.md](proxy.md#allowlist-and-route-validation) for `host:port`, trailing-`.`, and Public Suffix List rules.
+- **Egress spec validation**: see [proxy.md](proxy.md#allowlist-and-route-validation) for `host:port`, trailing-`.`, and Public Suffix List rules, and the default `PINFOLD_ALLOW`.
 
 ## Secret resolution (`from` and `op://`)
 
@@ -176,21 +168,7 @@ Applies wherever `from` names a secret: an `env` entry, an injecting header, or 
 
 ## Mount and disk references
 
-See [storage.md](storage.md) for disk admission and lifecycle, [projects.md#protected-paths](projects.md#protected-paths) for protected host paths, and [login-routes.md](login-routes.md) for generated login-mount configuration.
-
-- **Kinds**: `readonly` (default, read-only over virtio-fs) or `share` (existing canonical host directory, writable, `.git` included). A box writes only to its disks, `/tmp`, and shares.
-- **Host paths**: must resolve to existing directories (`readonly` accepts symlinks to directories); unreadable or non-directory paths are refused as `spec`, naming the path. Share sources must be plain directories: admission resolves host ancestors without following a final source symlink.
-- **Protected paths**: share admission resolves protected paths other than the project's own configuration files. A share source that contains or is contained by one is refused as `spec`, including targets of externally linked directories. No extra refusal applies to `readonly` mounts or disks.
-- **Ownership**: guest `chown` changes nothing on the host; every file created in a share is owned by the host user.
-- **Git safety**: a share destination that Git would interpret as a `safe.directory` pattern or otherwise not literally (including a trailing `/*`) is refused as `spec`.
-- **Nesting and duplicates**: a mount or disk whose destination lies below any mount's destination is refused as `spec`, so PID 1 creates and follows nothing inside a live host tree. Other nesting (inside a disk) applies regardless of spec order. Two entries at the same lexical guest path (`.` and `..` resolved) are refused as `spec` before preparation.
-- **Generated mounts**: login routes alone generate read-only configuration at `/etc/claude-code/managed-settings.json` (Claude), `/etc/codex/config.toml` (Codex), and `$HOME/.pi/agent/extensions/pinfold-login/index.ts` (Pi); a box with a routed host also gets its CA bundle ([proxy.md](proxy.md)). Each containing directory is one mount; Pi mounts only that named subdirectory so sibling extensions remain. Pi routes require an absolute plain `HOME` on a writable disk, including explicit images without profiles. Generated mount paths (after lexical normalization) may not overlap each other or a caller mount, contain a disk destination, or sit below a read-only disk.
-- **13-device cap**: a box attaches at most `13` disks and mounts combined, including pinfold's own (`/tmp` and each generated configuration directory); more are refused as `spec`. pinfold also counts a VM's devices before starting it.
-- **Disk references**:
-  - `name`: validated like a profile name, named once per spec (`pin-` rejected above).
-  - `size`: whole number followed by `G`, at least `1G`, default `64G`; malformed values are refused as `spec`, naming them. Caps a newly created disk and is ignored for an existing one (`disk list` reports its size).
-- **Reserved guest paths**: after resolving `.` and `..`, a mount or disk guest path at or below `/proc`, `/sys`, `/dev`, `/tmp`, or `/etc/pinfold`, or at `/`, `/etc`, or `/etc/resolv.conf`, is refused as `spec`, naming it.
-- **Control characters**: a mount or disk path holding an ASCII control character is refused as `spec`, naming the path.
+See [storage.md](storage.md) for mount, share, and disk rules, [projects.md#protected-paths](projects.md#protected-paths) for protected host paths, and [login-routes.md](login-routes.md#generated-config-mounts-and-placeholders) for generated login mounts.
 
 ## Run records
 

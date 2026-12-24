@@ -196,7 +196,8 @@ each test's sabotage lives in its comment. See
     `/v1/%2e%2e/secret`, `/v1/%2fsecret`) and over TLS to the Claude login route
     (wrong method, `/v2/messages`) each get `403` logged `route scope` with no
     upstream request.
-  - `X-HTTP-Method-Override` is stripped on the method-scoped route.
+  - `X-HTTP-Method-Override` and `X-Original-URL` are stripped on the scoped
+    injecting route.
   - The guest sends its own credential fields, in other letter cases and under a
     `Connection` nomination, through each route, including the generated rewrite
     of a `git@github.com:` remote and a followed `upload_url`: each fixture

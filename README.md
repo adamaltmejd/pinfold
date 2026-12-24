@@ -173,12 +173,7 @@ pinfold doctor [NAME]                     # check environment and artifacts
 
 Run `pinfold --help` or `pinfold <command> --help` for full usage.
 
-To delete a project's disks, images and state, stop the box and remove the project. Its configuration stays:
-
-```sh
-pinfold stop myproj
-pinfold rm myproj
-```
+`pinfold rm` needs the project's box stopped, and keeps its configuration.
 
 ## How it compares
 
