@@ -137,8 +137,8 @@ Copies a file, symlink, or directory recursively between the host and a running 
 - `-` on the host side streams a single regular file from stdin or to stdout.
 - Copying into an existing directory places the source inside it.
 - Existing destinations refuse with `destination-exists` unless `--force` (`-f`) is given (unlike `disk export`, which never overwrites `DEST`).
-- With `--force`, the old target stays whole until the new copy is complete and synced beside it. The two then swap atomically and the old one is removed, so a copy that fails or is killed leaves one of them whole at the target. Where a directory is involved and the filesystem cannot exchange two names (exFAT, some network filesystems), the swap is two renames, and a kill between them leaves the old target whole beside it.
-- A mount point is never replaced. A guest target that holds a mount refuses as `spec`; a mount inside an old host target is never emptied.
+- With `--force`, the old target stays whole until the new copy is complete and synced beside it. The two then swap atomically and the old one is removed, so a copy that fails or is killed leaves one of them whole at the target. Where a directory is involved and the filesystem cannot exchange two names (exFAT, some network filesystems), the copy fails and the old target is untouched.
+- A mount point is never replaced. A guest target that holds a mount refuses as `spec`; a host mount inside an old target, on the host or in a share, is never emptied.
 - An old target that cannot be removed after the swap (a read-only directory, a host mount) exits 1, naming where it was left. That leftover, and any a hard kill leaves, sits beside the target under a `.pinfold-cp-` name.
 - Box-to-host copies validate the untrusted guest stream under the path, entry, size, symlink, mode, and staging rules above (without `disk export`'s 300 s post-startup deadline) and never follow symlinks on the host.
 - On an absent box, or before startup completes, `box cp` exits 3 and says which on stderr, like `box exec`.

@@ -264,7 +264,8 @@ each test's sabotage lives in its comment. See
 - **Contract:** Export copies a stopped disk's files into a new directory, never
   over an existing one, and `cp` copies from a running box without overwriting
   existing destinations unless `--force` is given or following a symlink at the
-  destination. A forced copy that fails leaves the old destination whole.
+  destination. A forced copy that fails leaves the old destination or the
+  complete new copy there.
 - **Scenario:**
   - A stopped disk holding a symlink to a host path and an executable file is
     exported: the link is copied as a link, its target is untouched, and the

@@ -28,7 +28,7 @@ use super::runtime;
 use crate::formatting::terminal_text;
 use crate::init::{
     ABORT, CP_ROOT, STREAM_CHUNKED_FILE, STREAM_DIR, STREAM_END, STREAM_EXECUTABLE, STREAM_FILE,
-    STREAM_SYMLINK, rename_needs_exchange,
+    STREAM_SYMLINK, exchange_failed, rename_needs_exchange,
 };
 
 pub struct CopyOptions<'a> {
@@ -484,10 +484,10 @@ fn remove_at(parent: &File, name: &CStr) -> io::Result<()> {
     if (stat.st_mode & nix::libc::S_IFMT) != nix::libc::S_IFDIR {
         return Ok(unlinkat(parent, name, UnlinkatFlags::NoRemoveDir)?);
     }
-    if stat.st_dev != fstat(parent)?.st_dev {
+    let child = open_dir_cstr(parent, name)?;
+    if fstat(&child)?.st_dev != fstat(parent)?.st_dev {
         return Err(io::Error::other("it holds a mount"));
     }
-    let child = open_dir_cstr(parent, name)?;
     let mut entries = Vec::new();
     for entry in Dir::from_fd(child.try_clone()?.into())?.iter() {
         let entry = entry?;
@@ -526,7 +526,8 @@ impl HostStaging {
         }
         match super::rename_with(&self.parent, &self.name, target, 0) {
             Err(error) if rename_needs_exchange(&error) => {
-                self.exchange(target)?;
+                super::rename_with(&self.parent, &self.name, target, RENAME_SWAP)
+                    .map_err(exchange_failed)?;
                 // The staging name now holds the old target.
                 self.published = true;
                 remove_at(&self.parent, &self.name).map_err(|error| {
@@ -540,23 +541,6 @@ impl HostStaging {
                 self.published = result.is_ok();
                 result
             }
-        }
-    }
-
-    fn exchange(&self, target: &CStr) -> io::Result<()> {
-        let rename = |old: &CStr, new: &CStr| super::rename_with(&self.parent, old, new, 0);
-        match super::rename_with(&self.parent, &self.name, target, RENAME_SWAP) {
-            // exFAT and some network filesystems cannot swap.
-            Err(error) if error.raw_os_error() == Some(nix::libc::ENOTSUP) => {
-                let aside = cstring(&[self.name.to_bytes(), b"-old"].concat())?;
-                rename(target, &aside)?;
-                if let Err(error) = rename(&self.name, target) {
-                    rename(&aside, target)?;
-                    return Err(error);
-                }
-                rename(&aside, &self.name)
-            }
-            result => result,
         }
     }
 }
