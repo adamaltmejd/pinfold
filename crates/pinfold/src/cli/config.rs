@@ -89,6 +89,7 @@ pub fn doctor(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
             human_size(plan.total())
         ));
     }
+    findings.extend(crate::pi::host_space::warning());
     // The disk measurement's one box list.
     let boxes = match &disk {
         Some(plan) if ready => plan.boxes.running.clone(),

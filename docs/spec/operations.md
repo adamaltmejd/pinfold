@@ -44,7 +44,7 @@ A run is inactive when its generation owns no lifetime lock. An inactive run's d
 
 ### `doctor` disk use
 
-`doctor` shows disk use per category and suggests `clean --dry-run` above 20 GiB. It runs no maintenance and changes no pinfold state or artifacts. It reports allocated backing-file bytes without booting or reading a cache filesystem; catalog inspection needs no runtime. Failed preflight reports each missing host requirement's token ([runtime.md](runtime.md)).
+`doctor` shows disk use per category and suggests `clean --dry-run` above 20 GiB. It also warns of [low host space](storage.md#low-host-space). It runs no maintenance and changes no pinfold state or artifacts. It reports allocated backing-file bytes without booting or reading a cache filesystem; catalog inspection needs no runtime. Failed preflight reports each missing host requirement's token ([runtime.md](runtime.md)).
 
 ### Project ownership locks
 

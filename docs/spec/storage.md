@@ -41,6 +41,13 @@ Free extents of at least 1 MiB are returned to the host on the next stop pinfold
 - Init opens each writable disk's root at mount, so a root the box makes private is still trimmed.
 - Unreached ranges or a failed trim leave space allocated and do not fail the stop. A box ending otherwise returns nothing until a later requested stop.
 
+### Low host space
+
+Disk images are sparse. When the host volume holding the state root is full, a box's writes fail behind its page cache and file contents are lost. pinfold therefore warns, and refuses nothing, below 10 GiB available there:
+
+- `start` and `pinfold -- CMD` print one line on stderr, and `doctor` a finding.
+- A project box's owner checks every 30 s and shows a macOS notification naming the project, once until space has recovered above 15 GiB. An undelivered notification is ignored. `box up` boxes have no check: their caller watches its own host.
+
 ### Attachment exclusivity and clean state
 
 - **Attachment:** recorded at `up`, after the claim. One box may attach a disk writable; while it does, another `up` naming that disk refuses as `disk-in-use`. Multiple boxes may share a disk read-only while none attaches it writable. Attachments count until confirmed runtime removal and published retirement, or removal of that claim.
