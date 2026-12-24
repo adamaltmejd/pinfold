@@ -131,4 +131,4 @@ Copies a file, symlink, or directory recursively between the host and a running 
 - Copying into an existing directory places the source inside it.
 - Existing destinations refuse with `destination-exists` unless `--force` (`-f`) is given (unlike `disk export`, which never overwrites `DEST`).
 - Box-to-host copies validate the untrusted guest stream under the path, entry, size, symlink, mode, and staging rules above (without `disk export`'s 300 s post-startup deadline) and never follow symlinks on the host.
-- On an absent box, `box cp` exits 3 with `pinfold box cp: no box named ...`, like `exec`.
+- On an absent box, or before startup completes, `box cp` exits 3 and says which on stderr, like `box exec`.
