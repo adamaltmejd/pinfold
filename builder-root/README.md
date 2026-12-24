@@ -38,8 +38,7 @@ raw root digest and compressed
 artifact digest. Filesystem bytes are not claimed to be bit-identical
 across builds. The archive filename contains its full SHA-256.
 Host tool versions are recorded. Build inputs move together in reviewed
-release work; never rehash an existing version. BuildKit uses the existing
-stable-release/seven-day publisher-digest policy.
+release work; never rehash an existing version.
 
 The public archive keys are Debian's automatic keys for 12 and 13 and
 stable key for 13, from `https://ftp-master.debian.org/keys.html`:

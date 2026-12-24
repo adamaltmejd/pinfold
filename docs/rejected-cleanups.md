@@ -17,9 +17,7 @@ An audit adds what it rejects and deletes a line once the code it names is gone.
 - Drop `Drop for Daemon` in `init/builder.rs`: init aborts on panic; until then it is the only cleanup.
 - Drop the session frame's `version`: a client can no longer meet an owner of another version; today Homebrew can upgrade pinfold under a live one.
 - Drop `serde(default)` on the claim record's `images`: no owner that omits the field can still be running.
-- Drop `Image.sources`, which `catalog.json` only records: a spec change to the catalog.
 - Store `session_snapshot.rs`'s `Bytes` as `Vec<u8>` instead of hex: admission stops using JSON.
-- Pass the box environment to init without the hex `PINFOLD_BOX_ENV_` keys: the exec transport is reworked.
 - Drop the `OutputFailure` marker: a form that does not write to stderr again after a failed diagnostic.
 - Send `write_diagnostics` through `process::diagnostic`: one that is async and stops on a signal.
 - Fold `Plan::validate`'s guest checks into `validate_guests`: the same refusal still wins for a doubly bad spec.
