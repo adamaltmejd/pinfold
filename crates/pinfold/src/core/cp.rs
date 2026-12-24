@@ -49,6 +49,11 @@ pub enum Direction<'a> {
 }
 
 pub fn run(options: &CopyOptions<'_>, direction: Direction<'_>) -> io::Result<i32> {
+    // The helper's stderr, which says that a box is paused, is kept for a
+    // failure.
+    if let Some(warning) = super::host_space::warning() {
+        super::process::diagnostic(warning);
+    }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

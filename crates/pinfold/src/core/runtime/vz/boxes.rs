@@ -27,14 +27,15 @@ use crate::core::plan::{Plan, Values};
 use crate::core::runtime::boot::{self, Boot, Drives};
 use crate::core::runtime::sockets;
 use crate::core::runtime::vsock;
-use crate::core::runtime::{Stopped, running, tmp_image};
-use crate::core::{artifacts, pipe, proxy};
+use crate::core::runtime::{PAUSED, Stopped, running, tmp_image};
+use crate::core::{artifacts, host_space, pipe, process, proxy};
 use crate::init::exec_wire::{FrameReader, FrameWriter, write_frame};
 use crate::init::{CONTROL_PORT, EXEC_PORT, HEARTBEAT};
 
 /// `psi=1`: the guest reports pressure for the memory controller (Memory).
 const COMMAND_LINE: &str = "console=hvc0 reboot=k panic=1 psi=1 -- init boot";
-/// The memory stream's interval: the owner writes at least this often.
+/// The memory stream's interval: the owner writes, and reads the host's
+/// free space, at least this often.
 const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(100);
 /// How long an end in a passing VZ state may take to settle.
 const SETTLE: Duration = Duration::from_secs(10);
@@ -233,6 +234,9 @@ enum Request {
     /// Stop the VM, unless it already ended, and answer once VZ reports it
     /// stopped: the `exited` detail when it ended on its own.
     Stop(oneshot::Sender<io::Result<Option<String>>>),
+    /// Resume the VM if it is paused, and never pause it again. The sender
+    /// drops once it is not paused.
+    KeepAwake(oneshot::Sender<()>),
 }
 
 /// A box's VM, owned by its `box up`.
@@ -289,9 +293,16 @@ impl Box {
         let (booted, boot_stream) = oneshot::channel();
         let (ended, ended_receiver) = watch::channel(None);
         let (requests, received) = mpsc::channel();
+        let space = SpaceGuard {
+            name: plan.name.clone(),
+            tasks: tokio::runtime::Handle::current(),
+            keep_awake: false,
+            awake: None,
+            told: None,
+        };
         thread::Builder::new()
             .name("box-vm".into())
-            .spawn(move || watch_vm(vm, memory_mib, booted, ended, received))?;
+            .spawn(move || watch_vm(vm, memory_mib, space, booted, ended, received))?;
         let stop = Arc::new(AtomicBool::new(false));
         let broker = {
             let (stop, connector) = (stop.clone(), connector.clone());
@@ -376,6 +387,15 @@ impl Box {
         Ok(())
     }
 
+    /// Keep the VM running from here on, whatever the host's free space.
+    /// Waits, bounded, until it is not paused.
+    pub async fn keep_awake(&self) {
+        let (awake, waited) = oneshot::channel();
+        if self.requests.send(Request::KeepAwake(awake)).is_ok() {
+            let _ = tokio::time::timeout(vsock::UNMOUNT_TIMEOUT, waited).await;
+        }
+    }
+
     /// Unmount the box's disks through PID 1, end the broker's relays,
     /// then stop the VM through VZ. An error leaves the VM's state
     /// unconfirmed, so the caller keeps the claim. The watcher classifies
@@ -386,6 +406,7 @@ impl Box {
         let unmounted = if ended {
             Err(io::Error::other("the VM ended first"))
         } else {
+            self.keep_awake().await;
             let connector = self.connector.clone();
             tokio::task::spawn_blocking(move || vsock::unmount(&connector))
                 .await
@@ -458,11 +479,67 @@ fn beat(
     }
 }
 
-/// The watcher: owns the VM until the owner's stop or its own end, and
-/// runs its balloon controller on the memory stream's samples.
+/// Pauses a VM before the host volume with its disks is full, when VZ would
+/// drop its writes, and resumes it once space is back.
+struct SpaceGuard {
+    name: String,
+    tasks: tokio::runtime::Handle,
+    /// Resume the VM if it is paused, and pause it no more.
+    keep_awake: bool,
+    /// Dropped once the VM is not paused, for an owner that waits for it.
+    awake: Option<oneshot::Sender<()>>,
+    /// Whether VZ did the pause the user was last told of, until space is
+    /// back.
+    told: Option<bool>,
+}
+
+impl SpaceGuard {
+    /// One beat. VZ's own state decides, so a change it refused is tried
+    /// again and one it finished late is seen.
+    fn check(&mut self, vm: &Vm) {
+        let free = if self.keep_awake {
+            u64::MAX
+        } else if let Ok(free) = host_space::free() {
+            free
+        } else {
+            return;
+        };
+        if free >= host_space::RESUME {
+            self.told = None;
+        }
+        match vm.state() {
+            State::Paused if free >= host_space::RESUME => {
+                let _ = vm.set_paused(false);
+            }
+            State::Running if free < host_space::PAUSE => {
+                let result = vm.set_paused(true);
+                if self.told.replace(result.is_ok()) != Some(result.is_ok()) {
+                    self.tell(result);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn tell(&self, result: Result<(), String>) {
+        let (text, what) = match result {
+            Ok(()) => (host_space::paused(), "is paused"),
+            Err(error) => (host_space::unpaused(&error), "is not paused"),
+        };
+        let title = format!("pinfold: {} {what}", self.name);
+        process::diagnostic(&text);
+        self.tasks
+            .spawn(async move { host_space::notify(&text, &title).await });
+    }
+}
+
+/// The watcher: owns the VM until the owner's stop or its own end, runs
+/// its balloon controller on the memory stream's samples, and pauses it
+/// while the host is nearly out of disk space.
 fn watch_vm(
     vm: Vm,
     memory_mib: u64,
+    mut space: SpaceGuard,
     booted: oneshot::Sender<UnixStream>,
     ended: watch::Sender<Option<String>>,
     requests: mpsc::Receiver<Request>,
@@ -500,12 +577,25 @@ fn watch_vm(
                 let _ = answer.send(result);
                 return;
             }
+            Some(Request::KeepAwake(sender)) => {
+                space.keep_awake = true;
+                space.awake = Some(sender);
+            }
             None => {}
         }
         let Some(running) = vm.as_ref() else {
+            space.awake = None;
             thread::sleep(HEARTBEAT_INTERVAL);
             continue;
         };
+        // From ready, when box work can start.
+        if heartbeat.is_some() {
+            space.check(running);
+        }
+        let paused = running.state() == State::Paused;
+        if !paused {
+            space.awake = None;
+        }
         let ending = match running.events().recv_timeout(HEARTBEAT_INTERVAL) {
             Ok(Event::Boot(stream)) => match booted.take() {
                 Some(booted) => {
@@ -520,7 +610,8 @@ fn watch_vm(
             Err(mpsc::RecvTimeoutError::Disconnected) => Some(State::Error),
         }
         .or_else(|| {
-            let (stream, reader, writer) = heartbeat.as_mut()?;
+            // A paused guest reads no heartbeats.
+            let (stream, reader, writer) = heartbeat.as_mut().filter(|_| !paused)?;
             let standing = beat(stream, reader, writer, |payload| {
                 if let Some(target) =
                     controller.sample(payload, balloon::host_pressure(), Instant::now())
@@ -537,7 +628,7 @@ fn watch_vm(
         end(match state {
             State::Stopped => "stopped",
             State::Running => "restarted",
-            State::Error | State::Other => "error",
+            State::Error | State::Paused | State::Other => "error",
         });
         stopped = Some(match state {
             State::Stopped | State::Error => {
@@ -546,7 +637,9 @@ fn watch_vm(
             }
             // Other is unresolved: stop it, and keep the claim if VZ never
             // confirms.
-            State::Running | State::Other => vm.take().expect("a running VM").stop(),
+            State::Running | State::Paused | State::Other => {
+                vm.take().expect("a running VM").stop()
+            }
         });
     }
 }
@@ -622,6 +715,37 @@ fn serve_broker(listener: UnixListener, connector: &Connector, stop: Arc<AtomicB
     }
 }
 
+/// Tell a client that its box is paused, and hold it until the box resumes.
+fn wait_while_paused(
+    client: &UnixStream,
+    connector: &Connector,
+    stop: &AtomicBool,
+) -> io::Result<()> {
+    if connector.state() != State::Paused {
+        return Ok(());
+    }
+    write_frame(&mut &*client, PAUSED, host_space::paused().as_bytes())?;
+    let mut paused = true;
+    while paused {
+        // Read before the poll, so a client that left before the resume is
+        // seen to have.
+        paused = connector.state() == State::Paused;
+        let hung_up = pipe::wait_ready(
+            Some(client.as_fd()),
+            nix::poll::PollFlags::POLLHUP,
+            Instant::now() + HEARTBEAT_INTERVAL,
+            Some(stop),
+            "box broker",
+        );
+        match hung_up {
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
+            Err(error) => return Err(error),
+            Ok(()) => return Err(io::ErrorKind::ConnectionAborted.into()),
+        }
+    }
+    Ok(())
+}
+
 fn broker_client(
     client: UnixStream,
     connector: &Connector,
@@ -629,11 +753,18 @@ fn broker_client(
     sockets: &Mutex<Vec<UnixStream>>,
 ) {
     let setup = (|| -> io::Result<UnixStream> {
-        let deadline = Instant::now() + BROKER_DEADLINE;
         // Released when the relay ends: VZ holds the connection until then.
-        let (guest, _held) = connector.connect(EXEC_PORT, || {
-            pipe::remaining(deadline, Some(stop), "box broker").map(drop)
-        })?;
+        let (guest, _held) = loop {
+            wait_while_paused(&client, connector, stop)?;
+            let deadline = Instant::now() + BROKER_DEADLINE;
+            match connector.connect(EXEC_PORT, || {
+                pipe::remaining(deadline, Some(stop), "box broker").map(drop)
+            }) {
+                // Paused meanwhile, which fails a connection.
+                Err(_) if connector.state() == State::Paused => {}
+                connected => break connected?,
+            }
+        };
         sockets
             .lock()
             .unwrap_or_else(|error| error.into_inner())

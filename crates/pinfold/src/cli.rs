@@ -22,6 +22,7 @@ use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::core::r#box::RefusalReason;
+use crate::core::human_size;
 use crate::core::image as core_image;
 use crate::formatting::terminal_text;
 use crate::pi::config::Config;
@@ -428,21 +429,6 @@ fn refused(
         );
     }
     1
-}
-
-pub(super) fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
 }
 
 /// The selected profile, where it lives, and the settings file over it;

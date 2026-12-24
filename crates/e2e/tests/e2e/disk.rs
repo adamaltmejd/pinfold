@@ -1,14 +1,18 @@
 //! Guarantees 11 and 45: a disk outlives its box, attaches to one writer
-//! at a time, is not read while unclean and returns freed blocks at stop;
-//! export writes only a new destination.
+//! at a time, is not read while unclean and returns freed blocks at stop,
+//! and its box pauses before the Mac volume is full; export writes only a new destination.
 
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 
-use e2e::{BoxUp, COMMAND, TestEnv, base_image, box_name, hold_maintenance, json_lines, run};
+use e2e::{
+    BoxUp, COMMAND, Client, TestEnv, base_image, box_name, hold_maintenance, in_drop, json_lines,
+    run,
+};
 use serde_json::{Value, json};
 
 /// A box with one disk at `/data`.
@@ -62,6 +66,107 @@ fn hide_claim(name: &str) -> Vec<(PathBuf, PathBuf)> {
     }
     assert!(hidden.len() > 1, "lock and record: {hidden:?}");
     hidden
+}
+
+/// A small Mac volume of its own, mounted over a test's state root.
+struct Volume(PathBuf);
+
+impl Volume {
+    fn new(env: &TestEnv) -> Volume {
+        let image = env.root().join("volume.sparseimage");
+        let hdiutil = |args: &[&str], path: &Path| {
+            run(Command::new("hdiutil").args(args).arg(path), COMMAND).ok("hdiutil");
+        };
+        let create = ["create", "-size", "9g", "-type", "SPARSE", "-fs", "APFS"];
+        hdiutil(&create, &image);
+        let at = env.state_home().to_str().unwrap();
+        hdiutil(&["attach", "-nobrowse", "-mountpoint", at], &image);
+        // It owns the mount before anything else can fail.
+        let volume = Volume(env.state_home().to_path_buf());
+        // Spend the new root's daily pass now.
+        let _hold = hold_maintenance();
+        run(env.command().args(["disk", "list", "--json"]), COMMAND).ok("pinfold disk list");
+        volume
+    }
+
+    /// Leave 4 GiB free, below the 5 GiB at which boxes pause. The space is
+    /// reserved, not written.
+    fn fill(&self) {
+        let volume = nix::sys::statfs::statfs(&self.0).unwrap();
+        let free = volume.blocks_available() * u64::from(volume.block_size());
+        let file = fs::File::create(self.0.join("filler")).unwrap();
+        let mut store = nix::libc::fstore_t {
+            fst_flags: nix::libc::F_ALLOCATEALL,
+            fst_posmode: nix::libc::F_PEOFPOSMODE,
+            fst_offset: 0,
+            fst_length: (free - (4 << 30)) as i64,
+            fst_bytesalloc: 0,
+        };
+        // SAFETY: an open file and a valid fstore_t.
+        let result =
+            unsafe { nix::libc::fcntl(file.as_raw_fd(), nix::libc::F_PREALLOCATE, &mut store) };
+        assert_eq!(result, 0, "{}", std::io::Error::last_os_error());
+    }
+
+    fn clear(&self) {
+        fs::remove_file(self.0.join("filler")).unwrap();
+    }
+}
+
+impl Drop for Volume {
+    fn drop(&mut self) {
+        let mut detach = Command::new("hdiutil");
+        detach.args(["detach", "-force"]).arg(&self.0);
+        if let Err(error) = in_drop(move || match run(&mut detach, COMMAND) {
+            out if out.code == 0 => Ok(()),
+            out => Err(format!("{out:?}")),
+        }) {
+            eprintln!("e2e: {} is still mounted: {error}", self.0.display());
+        }
+    }
+}
+
+/// At zero free space on the Mac, VZ fails a box's writes behind its page
+/// cache, so a box must stop running before that.
+fn pauses_before_the_mac_is_full() {
+    // Sabotage (run): in core/runtime/vz/boxes.rs's `watch_vm`, drop the
+    // `space.check` call. The box then never reports its pause.
+    // Sabotage (run): in its `down`, drop `keep_awake`. The stop of the
+    // paused box then fails its unmount and exits 1.
+    let env = TestEnv::new("disk-full");
+    let volume = Volume::new(&env);
+    let disk = format!("e2e-{}-full", std::process::id());
+    let name = box_name("full");
+    // A command the paused box holds back, once its client says so.
+    let held = |text: &str| {
+        let mut command = env.command();
+        command.args(["box", "exec", &name, "--"]).args([
+            "sh",
+            "-c",
+            &format!("echo {text} >> /data/file"),
+        ]);
+        let client = Client::spawn_stderr(command);
+        client.line();
+        client
+    };
+    let up = env.up(&spec(&name, &disk, false));
+    volume.fill();
+    up.reported();
+    let first = held("first");
+    volume.clear();
+    // Control: the held command runs once space is back.
+    assert_eq!(first.finish(), 0);
+
+    // Stopping is how a user frees space, so it works while paused, and
+    // keeps the write the box never synced. A command whose client left
+    // before the box resumed never runs.
+    volume.fill();
+    up.reported();
+    drop(held("second"));
+    drop(up);
+    volume.clear();
+    let _up = env.up(&spec(&name, &disk, true));
+    assert_eq!(env.exec(&name, &["cat", "/data/file"]).ok("cat"), "first");
 }
 
 #[test]
@@ -304,6 +409,8 @@ fn disks_persist_and_attach_exclusively() {
     let (code, lines) = rm(&env);
     assert_eq!(code, 0, "{lines:?}");
     assert!(!image.exists(), "{} after disk rm", image.display());
+
+    pauses_before_the_mac_is_full();
 }
 
 fn mode(path: &Path) -> u32 {

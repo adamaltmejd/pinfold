@@ -1,4 +1,5 @@
-//! Warn before the Mac volume holding the disks fills up.
+//! The free space of the Mac volume holding the disks: the user is warned
+//! before it runs out, and boxes pause before it does (Low host space).
 
 use std::io;
 use std::process::Stdio;
@@ -7,25 +8,51 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::time::{sleep, timeout};
 
-use crate::cli::human_size;
+use crate::core::human_size;
 use crate::core::process::AsyncCommandGuard;
 
 const LOW: u64 = 10 << 30;
+/// A box pauses below this. It must cover what guests can write before the
+/// pause takes hold, up to 2 GiB measured, and then the dirty page cache a
+/// stop writes out, up to a fifth of a box's memory.
+pub(crate) const PAUSE: u64 = 5 << 30;
+/// A paused box resumes here, so space hovering at `PAUSE` does not flap.
+pub(crate) const RESUME: u64 = PAUSE / 2 * 3;
 
 const NOTIFY: &str = "on run argv
 display notification (item 1 of argv) with title (item 2 of argv)
 end run";
 
-fn free() -> io::Result<u64> {
+pub(crate) fn free() -> io::Result<u64> {
     let volume = nix::sys::statfs::statfs(&crate::dirs::state_dir()?)?;
     Ok(volume.blocks_available() * u64::from(volume.block_size()))
+}
+
+const FREEING: &str = "Stopping a box returns the space of its deleted files.";
+
+/// Why a box waits.
+pub(crate) fn paused() -> String {
+    let left = free().map_or_else(|_| "too little".into(), human_size);
+    format!(
+        "The box is paused to protect its writes: {left} is free on the Mac volume holding box disks, and it resumes at {}. {FREEING}",
+        human_size(RESUME)
+    )
+}
+
+/// VZ refused the pause.
+pub(crate) fn unpaused(error: &str) -> String {
+    format!(
+        "The box could not be paused ({error}), and the Mac volume holding box disks is nearly full: at zero, boxes lose writes. {FREEING}"
+    )
 }
 
 fn low(free: u64) -> Option<String> {
     (free < LOW).then(|| {
         format!(
-            "Only {} is free on the Mac volume holding box disks. At zero, boxes lose writes. Stopping a box returns the space of its deleted files.",
-            human_size(free)
+            "Only {} is free on the Mac volume holding box disks. Boxes pause below {} until {} is free. {FREEING}",
+            human_size(free),
+            human_size(PAUSE),
+            human_size(RESUME)
         )
     })
 }
@@ -53,7 +80,7 @@ pub(crate) async fn watch(project: String) {
 }
 
 /// Best effort: the user may have notifications off, and nothing depends on one.
-async fn notify(text: &str, title: &str) {
+pub(crate) async fn notify(text: &str, title: &str) {
     let Ok(mut child) = Command::new("/usr/bin/osascript")
         .args(["-e", NOTIFY, text, title])
         .stdin(Stdio::null())

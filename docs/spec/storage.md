@@ -43,10 +43,12 @@ Free extents of at least 1 MiB are returned to the host on the next stop pinfold
 
 ### Low host space
 
-Disk images are sparse. When the host volume holding the state root is full, a box's writes fail behind its page cache and file contents are lost. pinfold therefore warns, and refuses nothing, below 10 GiB available there:
+Disk images are sparse. When the host volume holding the state root is full, a box's writes fail behind its page cache and file contents are lost. pinfold therefore warns, then pauses boxes, and refuses nothing.
 
-- `start` and `pinfold -- CMD` print one line on stderr, and `doctor` a finding.
-- A project box's owner checks every 30 s and shows a macOS notification naming the project, once until space has recovered above 15 GiB. An undelivered notification is ignored. `box up` boxes have no check: their caller watches its own host.
+- **Warning, below 10 GiB available there:** `start`, `pinfold -- CMD`, and `cp` print one line on stderr, and `doctor` a finding. A project box's owner checks every 30 s and shows a macOS notification naming the project, once until space has recovered above 15 GiB. `box up` boxes have no such check: their caller watches its own host.
+- **Pause, below 5 GiB:** from `ready`, every box's owner reads the free space at least every 100 ms and pauses the VM ([runtime.md](runtime.md#pause)) until 7.5 GiB is free. It prints one line on `box up`'s stderr and shows a notification naming the box; for a pause VZ refuses, the same two say so, once.
+- The 5 GiB cover what boxes write before a pause takes hold (up to 2 GiB) and the dirty page cache a stop writes out (up to a fifth of a box's memory). Several large boxes stopped at once, or another program filling the volume, can still use it up; a stop that then loses writes is reported unclean.
+- An undelivered notification is ignored. Build, converter, and formatter VMs never pause, nor does `disk export`'s box, which keeps nothing.
 
 ### Attachment exclusivity and clean state
 

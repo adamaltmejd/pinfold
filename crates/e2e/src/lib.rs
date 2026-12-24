@@ -328,10 +328,18 @@ impl TestEnv {
                 .args(["box", "up"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::inherit()),
+                .stderr(Stdio::piped()),
         );
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().expect("box up stdout");
+        let stderr = child.stderr.take().expect("box up stderr");
+        let (send, errors) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                eprintln!("{line}");
+                let _ = send.send(());
+            }
+        });
         // The guard owns the child before anything else can fail.
         let mut up = BoxUp {
             name: name.to_string(),
@@ -339,6 +347,7 @@ impl TestEnv {
             child: Some(child),
             stdin,
             lines: forward_lines(stdout),
+            errors,
             ready: Value::Null,
             failed: false,
         };
@@ -381,7 +390,7 @@ impl TestEnv {
 
 /// Run `work` on its own thread, so a panic or a deadline in it never
 /// panics a Drop.
-fn in_drop(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
+pub fn in_drop(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
     let (send, done) = mpsc::channel();
     thread::spawn(move || {
         let _ = send.send(work());
@@ -505,8 +514,23 @@ impl Client {
         }
     }
 
-    /// The command's next stdout line, waited for within the command
-    /// timeout.
+    /// The same for a command whose stderr the test reads, not its stdout.
+    pub fn spawn_stderr(mut command: Command) -> Client {
+        let mut child = spawn(
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+        );
+        let lines = forward_lines(child.stderr.take().expect("client stderr"));
+        Client {
+            stdin: None,
+            child,
+            lines,
+        }
+    }
+
+    /// The command's next line, waited for within the command timeout.
     pub fn line(&self) -> String {
         self.lines
             .recv_timeout(COMMAND)
@@ -677,6 +701,8 @@ pub struct BoxUp {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
     lines: Receiver<String>,
+    /// One message for each line `up` prints on stderr.
+    errors: Receiver<()>,
     ready: Value,
     failed: bool,
 }
@@ -690,6 +716,13 @@ impl BoxUp {
     /// The `ready` line.
     pub fn ready(&self) -> &Value {
         &self.ready
+    }
+
+    /// Wait, bounded, for `up`'s next line on stderr.
+    pub fn reported(&self) {
+        self.errors
+            .recv_timeout(COMMAND)
+            .unwrap_or_else(|error| panic!("box up {} reported nothing: {error}", self.name));
     }
 
     /// Wait, bounded, for `up` to end on its own with stdin still open:

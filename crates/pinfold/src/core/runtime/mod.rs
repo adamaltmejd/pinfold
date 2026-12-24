@@ -27,6 +27,10 @@ use crate::core::ownership;
 pub(crate) use vz::boxes::sysctl_text;
 pub use vz::boxes::{Box as Child, Prepared, describe, down, preflight, prepare, version};
 
+/// The exec frame an owner, never its guest, sends a client that waits
+/// while the box is paused: why it waits.
+const PAUSED: u8 = b'p';
+
 /// How a requested stop left the VM (Transport).
 pub enum Stopped {
     /// The guest synced and unmounted the box's disks.
