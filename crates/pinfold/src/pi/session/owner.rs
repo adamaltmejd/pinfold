@@ -18,11 +18,11 @@ use tokio::time::{Instant, timeout_at};
 use super::{CONTROL, launch_key, protocol, timed_out, unavailable};
 use crate::core::r#box::{Box, Shutdown, Signals};
 use crate::core::runtime;
-use crate::core::{ownership, runs};
+use crate::core::{host_space, ownership, runs};
 use crate::formatting::terminal_text;
 use crate::pi::session_snapshot::Snapshot;
 use crate::pi::session_wire::{self as wire, Intent, Reply, Request, Teardown};
-use crate::pi::{host_space, rex, state};
+use crate::pi::{rex, state};
 
 pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
     // The client starts its owner by path, where an upgrade may have put

@@ -8,8 +8,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use crate::core::pipe::{Bounded, check_cancel, remaining};
-use crate::core::runtime::sockets;
 use crate::core::runtime::vz::Connector;
+use crate::core::runtime::{PAUSED, sockets};
 use crate::formatting::terminal_text;
 use crate::init::exec_wire::{ENV, FAILED, read_frame, write_frame};
 use crate::init::wire::put;
@@ -23,12 +23,12 @@ pub(crate) const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const EXEC_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Read the answer to a request: the payload of a frame of `kind`, or the
-/// guest's FAILED text as the error.
+/// text of a FAILED or PAUSED as the error.
 pub(super) fn answer(stream: &mut impl Read, kind: u8) -> io::Result<Vec<u8>> {
     let (got, payload) = read_frame(stream)?;
     match got {
         _ if got == kind => Ok(payload),
-        FAILED => Err(io::Error::other(terminal_text(&String::from_utf8_lossy(
+        FAILED | PAUSED => Err(io::Error::other(terminal_text(&String::from_utf8_lossy(
             &payload,
         )))),
         _ => Err(io::Error::other(format!("the box answered frame {got}"))),

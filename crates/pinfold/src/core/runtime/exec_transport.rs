@@ -2,6 +2,7 @@
 
 use crate::core::pipe::{check_cancel, write_all};
 use crate::core::process::{ExitWait, StdioRelay};
+use crate::core::runtime::PAUSED;
 use crate::core::runtime::terminal::{Raw, Winch, window};
 use crate::formatting::terminal_text;
 use crate::init::exec_wire::{
@@ -150,6 +151,13 @@ fn relay(
                         input_open = false;
                         input.clear();
                         stdin.close();
+                    }
+                    PAUSED => {
+                        crate::core::process::diagnostic(String::from_utf8_lossy(&payload));
+                        if context.tty {
+                            // A raw terminal does not return the carriage.
+                            eprint!("\r");
+                        }
                     }
                     FAILED => {
                         return Err(io::Error::other(terminal_text(&String::from_utf8_lossy(

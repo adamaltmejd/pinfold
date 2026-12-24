@@ -112,6 +112,8 @@ each test's sabotage lives in its comment. See
   left unclean is not read until a writable run recovers it. A disk a running
   VM holds is never removed or resized, whatever the claims say. Free extents
   of at least 1 MiB inside a disk are returned to the host by the next stop.
+  A box pauses before the host volume with its disks is full, when its writes
+  would be lost, and stopping it while paused keeps its completed writes.
   Offline `disk resize` grows only an unattached, clean disk and never shrinks
   it.
 - **Scenario:**
@@ -135,11 +137,16 @@ each test's sabotage lives in its comment. See
   - After that trim and an offline `disk resize` from `1G` to `2G`, shrinking
     back from `2G` to `1G` is refused `spec`.
   - After the last box, `disk rm` removes the image file.
+  - With the state root on a small volume and 4 GiB free there, a box holds a
+    new command back. Filled again, the paused box stops clean, and the next box
+    reads the last write, which was never synced; the command held back then
+    never ran.
 - **Positive control:**
   - A file one box writes is read by the next box that attaches the disk.
   - After that trim and an offline `disk resize` from `1G` to `2G`, the
     read-only box reads the file on a `>1.5 GiB` filesystem.
   - The image grew by at least 240 MiB when the 256 MiB file was written.
+  - The first command held back completes once space is back.
 
 <a id="g15"></a>
 ### G15 — Cleanup removes only what pinfold made, and never a live project

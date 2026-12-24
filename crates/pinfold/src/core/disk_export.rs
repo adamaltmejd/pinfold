@@ -62,6 +62,8 @@ pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i3
             Err(UpError::Signal) => return Ok(128 + signals.last().unwrap_or(nix::sys::signal::Signal::SIGTERM) as i32),
             Err(error) => return Err(error.into()),
         };
+        // An export is how a user moves data off a full Mac.
+        box_.keep_awake().await;
         let args = ["/proc/self/exe".to_string(), "init".to_string(), "cp-send".to_string(), String::new(), "/export".to_string()];
         let mut command = runtime::exec_command(&box_.run_id, &args)?;
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());

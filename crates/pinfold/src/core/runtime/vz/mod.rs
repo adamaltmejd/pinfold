@@ -93,6 +93,7 @@ pub(crate) enum State {
     Stopped,
     Error,
     Running,
+    Paused,
     /// Starting, pausing, stopping or any other passing state.
     Other,
 }
@@ -349,6 +350,7 @@ impl Vm {
                 VZVirtualMachineState::Stopped => State::Stopped,
                 VZVirtualMachineState::Error => State::Error,
                 VZVirtualMachineState::Running => State::Running,
+                VZVirtualMachineState::Paused => State::Paused,
                 _ => State::Other,
             };
         });
@@ -368,6 +370,25 @@ impl Vm {
                 }
             }
         });
+    }
+
+    /// Pause or resume the VM. Whether it is paused once VZ answered.
+    pub(crate) fn set_paused(&self, paused: bool) -> bool {
+        let (sender, done) = mpsc::channel();
+        self.connector.on_queue(|machine| {
+            let handler = completion(sender, |result| result);
+            // SAFETY: on the VM's queue.
+            unsafe {
+                if paused && machine.vm.canPause() {
+                    machine.vm.pauseWithCompletionHandler(&handler);
+                } else if !paused && machine.vm.canResume() {
+                    machine.vm.resumeWithCompletionHandler(&handler);
+                }
+            }
+        });
+        // The state decides: VZ may finish a change after a timeout.
+        let _ = done.recv_timeout(STOP_TIMEOUT);
+        self.state() == State::Paused
     }
 
     /// Stop the VM through VZ and wait for its stopped state. A VM

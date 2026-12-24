@@ -34,6 +34,14 @@ The box owner runs steps 1–5, holds the proxy, and runs step 7 on shutdown. Pu
 
 An abnormal end leaves its claim in place; pinfold recovers nothing automatically, except that a build retires a dead build's claim on its cache. A dead owner's claim keeps its disks attached and unclean; `box list` shows `unclean`, and conflicting starts refuse until `clean`, `box down NAME`, `pinfold stop`, or `pinfold rm` retires it. A claim is retired at least `5 s` after first seeing the owner dead, once no VM holds an image (see [VM liveness](#vm-liveness)). A detached project owner uses the same lifecycle. A reboot voids every claim ([box.md](box.md#box-down)).
 
+### Pause
+
+The owner pauses a box's VM through VZ while the host is low on disk space ([storage.md](storage.md#low-host-space)). The guest and its clock stand still; connections stay open, and no heartbeat is sent. On resume the clock catches up ([Time](#time)).
+
+- A new exec waits, and its client prints why on stderr; it never runs if the client leaves first. `box stat` fails, saying why. A command already running stalls without a message.
+- A stop resumes the VM before the unmount and does not pause it again.
+- Owner death ends a paused VM like a running one.
+
 ## Transport
 
 ### vsock channels and heartbeat
@@ -42,7 +50,7 @@ An abnormal end leaves its claim in place; pinfold recovers nothing automaticall
 - The host listens for init's boot connection only until the box is ready, then closes that listener. Once ready, no other host port listens, so a guest connection to CID 2 on any other port is reset.
 - Exec, the memory stream, and the unmount request are connections the owner opens to guest listeners. Only the host can connect to a guest listener.
 - The host never half-closes an exec connection; stdin's end travels as a frame.
-- The owner opens the memory stream before `ready` (a start without it fails), holds it for the VM's life, and writes a heartbeat carrying the host wall clock every `100 ms` without blocking ([Time](#time)). Because a guest restart raises no VZ callback, the stream ends at the next heartbeat.
+- The owner opens the memory stream before `ready` (a start without it fails), holds it for the VM's life, and writes a heartbeat carrying the host wall clock every `100 ms`, except while the VM is [paused](#pause), without blocking ([Time](#time)). Because a guest restart raises no VZ callback, the stream ends at the next heartbeat.
 
 The owner handles VZ state callbacks and memory-stream end on one serial queue:
 

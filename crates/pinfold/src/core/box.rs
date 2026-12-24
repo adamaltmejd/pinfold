@@ -684,6 +684,11 @@ impl Box {
         self.audit_done == Some(true)
     }
 
+    /// Never pause this box for low host space: it writes nothing to keep.
+    pub(crate) async fn keep_awake(&self) {
+        self.child.keep_awake().await;
+    }
+
     /// After `down`: that its unmount failed or went unanswered, and why.
     pub fn unclean(&self) -> Option<&str> {
         self.unclean.as_deref()

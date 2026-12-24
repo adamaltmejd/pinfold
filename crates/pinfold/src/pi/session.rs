@@ -36,7 +36,7 @@ use crate::core::{clean, ownership, runs};
 use crate::formatting::terminal_text;
 use crate::pi::session_snapshot::{OpValues, Resolved, Roots, Snapshot};
 use crate::pi::session_wire::{self as wire, Intent, Reply, Request};
-use crate::pi::{host_space, launch, rex, state};
+use crate::pi::{launch, rex, state};
 
 const CONTROL: Duration = Duration::from_secs(10);
 
@@ -406,7 +406,7 @@ fn client(project: &str, args: Option<&[String]>) -> io::Result<i32> {
                 checked
             };
         }
-        if let Some(warning) = host_space::warning() {
+        if let Some(warning) = crate::core::host_space::warning() {
             crate::core::process::diagnostic(warning);
         }
         let Some(mut lease) = admitted? else {
