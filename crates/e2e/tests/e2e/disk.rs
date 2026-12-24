@@ -324,8 +324,11 @@ fn disk_export_writes_only_a_new_destination() {
     // (a symlink to `outside_dir`) then takes the directory branch and fails
     // the `O_NOFOLLOW` open with ELOOP instead of refusing `destination-exists`
     // (or replacing `link_dest` under `--force`).
-    // Export into a new destination and `box cp` into a real host directory
-    // are the positive controls.
+    // Sabotage (run by hand): in init/export.rs's `cp_recv`, remove the old target
+    // before the rename. The share's file is then gone from the host.
+    // Export into a new destination, `box cp` into a real host directory and
+    // `box cp --force` over a directory without a mount are the positive
+    // controls.
     base_image();
     let env = TestEnv::new("export");
     let disk = format!("e2e-{}-export", std::process::id());
@@ -346,6 +349,7 @@ fn disk_export_writes_only_a_new_destination() {
             "sh",
             "-c",
             "ln -s \"$1\" /data/link && printf '#!/bin/sh\\n' > /data/tool && chmod 755 /data/tool \
+             && mkdir -p /data/tree/share /data/other/tree && touch /data/other/tree/old \
              && sync",
             "sh",
             target.to_str().unwrap(),
@@ -421,7 +425,12 @@ fn disk_export_writes_only_a_new_destination() {
     // Live `box cp` must never follow a symlink at the host destination,
     // either without or with `--force`.
     let cp_box = box_name("cp");
-    let cp_up = env.up(&spec(&cp_box, &disk, false));
+    let share = root.join("share");
+    fs::create_dir(&share).unwrap();
+    fs::write(share.join("kept"), "host\n").unwrap();
+    let mut cp_spec = spec(&cp_box, &disk, false);
+    cp_spec["mounts"] = json!([{ "host": share, "guest": "/data/tree/share", "kind": "share" }]);
+    let cp_up = env.up(&cp_spec);
     let wrote = env.exec(
         &cp_box,
         &["sh", "-c", "printf 'from-box\\n' > /data/payload"],
@@ -485,5 +494,37 @@ fn disk_export_writes_only_a_new_destination() {
     );
     assert_eq!(copied.code, 0, "{copied:?}");
     assert_eq!(fs::read(real_dir.join("payload")).unwrap(), b"from-box\n");
+
+    // A forced copy that fails leaves the old target. Removing this one
+    // first would empty the share on the host.
+    let tree = root.join("tree");
+    fs::create_dir(&tree).unwrap();
+    fs::write(tree.join("new"), "").unwrap();
+    let force = |dest: &str| {
+        run(
+            env.command()
+                .args(["box", "cp", &cp_box, "--force"])
+                .arg(&tree)
+                .arg(dest),
+            COMMAND,
+        )
+    };
+    let refused = force(":/data");
+    assert_eq!(fs::read(share.join("kept")).unwrap(), b"host\n");
+    assert_eq!(refused.code, 1, "{refused:?}");
+    assert!(
+        refused
+            .stderr
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .any(|word| word == "spec"),
+        "{}",
+        refused.stderr
+    );
+
+    // Control: the same copy over a directory without a mount.
+    let replaced = force(":/data/other");
+    assert_eq!(replaced.code, 0, "{replaced:?}");
+    let listed = env.exec(&cp_box, &["ls", "/data/other/tree"]);
+    assert_eq!(listed.stdout, "new\n", "{listed:?}");
     drop(cp_up);
 }

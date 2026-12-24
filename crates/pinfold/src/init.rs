@@ -163,5 +163,15 @@ pub const STREAM_END: u8 = 0;
 /// the destination's.
 pub(crate) const CP_ROOT: &str = "root";
 
+/// Whether a plain rename refused to replace a target because either side is
+/// a directory. It changed nothing, and an exchange can still replace it.
+pub(crate) fn rename_needs_exchange(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{AlreadyExists, DirectoryNotEmpty, IsADirectory, NotADirectory};
+    matches!(
+        error.kind(),
+        AlreadyExists | DirectoryNotEmpty | IsADirectory | NotADirectory
+    )
+}
+
 /// A guest stream's (`init cp-send`) abort tag.
 pub(crate) const ABORT: u8 = b'!';

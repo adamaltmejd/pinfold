@@ -90,3 +90,26 @@ pub(crate) fn pidfd_open(pid: i32) -> io::Result<std::os::fd::OwnedFd> {
     // Safety: the descriptor is new and owned here alone.
     Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) })
 }
+
+/// Atomically exchange `old` and `new`, neither followed if a symlink.
+pub(crate) fn rename_exchange(old: &std::path::Path, new: &std::path::Path) -> io::Result<()> {
+    use nix::libc;
+    use std::os::unix::ffi::OsStrExt;
+    let old = std::ffi::CString::new(old.as_os_str().as_bytes())?;
+    let new = std::ffi::CString::new(new.as_os_str().as_bytes())?;
+    // Safety: terminated paths and integer arguments. musl has no wrapper.
+    if unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD as libc::c_long,
+            old.as_ptr(),
+            libc::AT_FDCWD as libc::c_long,
+            new.as_ptr(),
+            libc::RENAME_EXCHANGE as libc::c_ulong,
+        )
+    } < 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}

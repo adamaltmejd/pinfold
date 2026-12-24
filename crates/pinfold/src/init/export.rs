@@ -92,19 +92,73 @@ pub(crate) fn cp_recv(args: &[String]) -> io::Result<()> {
     let _ = remove_any(&temp);
     fs::create_dir(&temp)?;
     let mut input = io::BufReader::new(io::stdin().lock());
-    let result = super::pid1::receive_into(&temp, &mut input, false).and_then(|()| {
-        if fs::symlink_metadata(&target).is_ok() {
-            if !force {
-                return Err(io::Error::other(
-                    "destination-exists: destination already exists",
-                ));
-            }
-            remove_any(&target)?;
+    let received = super::pid1::receive_into(&temp, &mut input, false).and_then(|()| {
+        if !force && fs::symlink_metadata(&target).is_ok() {
+            return Err(io::Error::other(
+                "destination-exists: destination already exists",
+            ));
         }
-        fs::rename(temp.join(CP_ROOT), &target)
+        let new = temp.join(CP_ROOT);
+        match fs::rename(&new, &target) {
+            // The old target lands in `temp` and is removed with it.
+            Err(error) if force && super::rename_needs_exchange(&error) => {
+                exchange(&new, &target, &temp.with_extension("old"))
+            }
+            result => result,
+        }
     });
-    let _ = fs::remove_dir_all(&temp);
-    result
+    let removed = fs::remove_dir_all(&temp);
+    received?;
+    removed.map_err(|error| {
+        io::Error::other(format!(
+            "copied, but could not remove {}: {error}",
+            temp.display()
+        ))
+    })
+}
+
+/// Exchange `new` and `target`, by way of `aside` where the filesystem
+/// cannot do it at once.
+fn exchange(new: &Path, target: &Path, aside: &Path) -> io::Result<()> {
+    // Such a mount would move along, and removing the old target empty it.
+    if holds_mount(target)? {
+        return Err(io::Error::other("spec: the destination holds a mount"));
+    }
+    match super::sys::rename_exchange(new, target) {
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(nix::libc::EINVAL | nix::libc::ENOTSUP)
+            ) =>
+        {
+            // One left by a killed copy may be the only old target.
+            if fs::symlink_metadata(aside).is_ok() {
+                return Err(io::Error::other(format!("{} exists", aside.display())));
+            }
+            fs::rename(target, aside)?;
+            if let Err(error) = fs::rename(new, target) {
+                fs::rename(aside, target)?;
+                return Err(error);
+            }
+            fs::rename(aside, new)
+        }
+        result => result,
+    }
+}
+
+fn holds_mount(target: &Path) -> io::Result<bool> {
+    let parent = fs::canonicalize(target.parent().unwrap_or(Path::new("/")))?;
+    let target = parent.join(target.file_name().unwrap_or_default());
+    Ok(fs::read_to_string("/proc/self/mounts")?
+        .lines()
+        .filter_map(|line| line.split(' ').nth(1))
+        .any(|mount| {
+            let mount = mount
+                .replace("\\040", " ")
+                .replace("\\043", "#")
+                .replace("\\134", "\\");
+            Path::new(&mount).starts_with(&target)
+        }))
 }
 
 fn resolve_guest_path(base: &str, path: &str) -> PathBuf {
