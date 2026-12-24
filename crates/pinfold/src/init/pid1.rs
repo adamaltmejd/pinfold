@@ -401,6 +401,9 @@ pub(super) fn back_off() {
 /// exchange and interrupts a guest that kept its upload half open.
 fn relay(client: TcpStream, mut server: UnixStream) -> io::Result<()> {
     const WRITE_TIMEOUT: Duration = Duration::from_secs(300);
+    // Otherwise a small write waits for the client's delayed ACK of the one
+    // before it, about 40 ms on a new TLS connection.
+    client.set_nodelay(true)?;
     let mut client_reader = client.try_clone()?;
     let server_writer = server.try_clone()?;
     let up = thread::Builder::new().spawn(move || {
