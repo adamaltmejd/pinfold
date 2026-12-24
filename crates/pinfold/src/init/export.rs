@@ -92,19 +92,50 @@ pub(crate) fn cp_recv(args: &[String]) -> io::Result<()> {
     let _ = remove_any(&temp);
     fs::create_dir(&temp)?;
     let mut input = io::BufReader::new(io::stdin().lock());
-    let result = super::pid1::receive_into(&temp, &mut input, false).and_then(|()| {
-        if fs::symlink_metadata(&target).is_ok() {
-            if !force {
-                return Err(io::Error::other(
-                    "destination-exists: destination already exists",
-                ));
-            }
-            remove_any(&target)?;
+    let received = super::pid1::receive_into(&temp, &mut input, false).and_then(|()| {
+        if !force && fs::symlink_metadata(&target).is_ok() {
+            return Err(io::Error::other(
+                "destination-exists: destination already exists",
+            ));
         }
-        fs::rename(temp.join(CP_ROOT), &target)
+        let new = temp.join(CP_ROOT);
+        match fs::rename(&new, &target) {
+            // The old target lands in `temp` and is removed with it.
+            Err(error) if force && super::rename_needs_exchange(&error) => exchange(&new, &target),
+            result => result,
+        }
     });
-    let _ = fs::remove_dir_all(&temp);
-    result
+    let removed = remove_any(&temp);
+    received?;
+    removed.map_err(|error| {
+        io::Error::other(format!(
+            "copied, but could not remove {}: {error}",
+            temp.display()
+        ))
+    })
+}
+
+fn exchange(new: &Path, target: &Path) -> io::Result<()> {
+    // Such a mount would move along, and removing the old target empty it.
+    if holds_mount(target)? {
+        return Err(io::Error::other("spec: the destination holds a mount"));
+    }
+    super::sys::rename_exchange(new, target).map_err(super::exchange_failed)
+}
+
+fn holds_mount(target: &Path) -> io::Result<bool> {
+    let parent = fs::canonicalize(target.parent().unwrap_or(Path::new("/")))?;
+    let target = parent.join(target.file_name().unwrap_or_default());
+    Ok(fs::read_to_string("/proc/self/mounts")?
+        .lines()
+        .filter_map(|line| line.split(' ').nth(1))
+        .any(|mount| {
+            let mount = mount
+                .replace("\\040", " ")
+                .replace("\\043", "#")
+                .replace("\\134", "\\");
+            Path::new(&mount).starts_with(&target)
+        }))
 }
 
 fn resolve_guest_path(base: &str, path: &str) -> PathBuf {
@@ -139,13 +170,21 @@ fn validate_plain_name(bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Remove `path`, a directory with its contents. A volume the host mounted
+/// inside a share looks like any other directory here, but `rmdir` refuses it
+/// as busy even when full, so try that before touching the contents.
 fn remove_any(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return fs::remove_file(path);
     }
+    match fs::remove_dir(path) {
+        Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+        result => return result,
+    }
+    for entry in fs::read_dir(path)? {
+        remove_any(&entry?.path())?;
+    }
+    fs::remove_dir(path)
 }
 
 fn write_header(output: &mut impl Write, tag: u8, bytes: &[u8]) -> io::Result<()> {

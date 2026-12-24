@@ -188,7 +188,13 @@ impl Staging {
         // Plain rename may replace an empty directory. The no-replace
         // operation also closes destination creation races. This promises
         // atomic visibility, not durability through a host crash.
-        super::rename_noreplace(&self.parent, &self.name, &self.destination).map_err(|error| {
+        super::rename_with(
+            &self.parent,
+            &self.name,
+            &self.destination,
+            nix::libc::RENAME_EXCL,
+        )
+        .map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
                 io::Error::other("destination-exists: export destination already exists")
             } else {

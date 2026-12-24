@@ -163,5 +163,24 @@ pub const STREAM_END: u8 = 0;
 /// the destination's.
 pub(crate) const CP_ROOT: &str = "root";
 
+/// Whether a plain rename refused to replace a target because either side is
+/// a directory; macOS reports a read-only one as PermissionDenied. It changed
+/// nothing, and an exchange can still replace it.
+pub(crate) fn rename_needs_exchange(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{
+        AlreadyExists, DirectoryNotEmpty, IsADirectory, NotADirectory, PermissionDenied,
+    };
+    matches!(
+        error.kind(),
+        AlreadyExists | DirectoryNotEmpty | IsADirectory | NotADirectory | PermissionDenied
+    )
+}
+
+pub(crate) fn exchange_failed(error: std::io::Error) -> std::io::Error {
+    std::io::Error::other(format!(
+        "cannot swap the copy with the old destination, which is unchanged: {error}"
+    ))
+}
+
 /// A guest stream's (`init cp-send`) abort tag.
 pub(crate) const ABORT: u8 = b'!';

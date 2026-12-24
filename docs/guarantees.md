@@ -264,7 +264,8 @@ each test's sabotage lives in its comment. See
 - **Contract:** Export copies a stopped disk's files into a new directory, never
   over an existing one, and `cp` copies from a running box without overwriting
   existing destinations unless `--force` is given or following a symlink at the
-  destination.
+  destination. A forced copy that fails leaves the old destination or the
+  complete new copy there.
 - **Scenario:**
   - A stopped disk holding a symlink to a host path and an executable file is
     exported: the link is copied as a link, its target is untouched, and the
@@ -276,9 +277,12 @@ each test's sabotage lives in its comment. See
     into that directory.
   - `box cp --force` to that symlink replaces the symlink itself with the file
     and leaves the target directory untouched.
+  - `box cp --force` of a directory over a guest directory that holds a share is
+    refused `spec`, and the share's file is still on the host.
 - **Positive control:**
   - Export into a new destination succeeds.
   - `box cp` into a real host directory writes the file inside it.
+  - `box cp --force` of the same directory over one without a mount replaces it.
 
 <a id="g47"></a>
 ### G47 — A project's sessions share one box

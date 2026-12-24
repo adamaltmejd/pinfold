@@ -14,8 +14,9 @@ use std::process::Stdio;
 
 use nix::dir::Dir;
 use nix::errno::Errno;
-use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, open, openat, readlinkat, renameat};
-use nix::sys::stat::{Mode, fchmod, fstatat, mkdirat};
+use nix::fcntl::{AT_FDCWD, AtFlags, OFlag, open, openat, readlinkat};
+use nix::libc::{RENAME_EXCL, RENAME_SWAP};
+use nix::sys::stat::{Mode, fchmod, fstat, fstatat, mkdirat};
 use nix::unistd::{UnlinkatFlags, symlinkat, unlinkat};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -27,7 +28,7 @@ use super::runtime;
 use crate::formatting::terminal_text;
 use crate::init::{
     ABORT, CP_ROOT, STREAM_CHUNKED_FILE, STREAM_DIR, STREAM_END, STREAM_EXECUTABLE, STREAM_FILE,
-    STREAM_SYMLINK,
+    STREAM_SYMLINK, exchange_failed, rename_needs_exchange,
 };
 
 pub struct CopyOptions<'a> {
@@ -178,7 +179,6 @@ async fn from_box_path(
     let mut staging = HostStaging {
         parent,
         name: staging_name,
-        is_dir: false,
         published: false,
     };
     let mut active_file: Option<tokio::fs::File> = None;
@@ -188,7 +188,6 @@ async fn from_box_path(
         match tag {
             STREAM_DIR => {
                 mkdirat(&staging.parent, staging.name.as_c_str(), Mode::S_IRWXU)?;
-                staging.is_dir = true;
                 let root = open_dir(&staging.parent, &staging.name)?;
                 disk_export::receive(&root, &mut output, &mut active_file).await?;
                 fchmod(&root, Mode::from_bits_truncate(0o755))?;
@@ -473,91 +472,83 @@ fn resolve_host_dest(dest: &Path, guest: &str) -> io::Result<(File, CString)> {
     Ok((parent, cstring(filename.as_bytes())?))
 }
 
-/// Recursively remove directory `name` under pinned `parent` without following
-/// any symlink or re-resolving any ancestor by path.
-fn remove_tree_at(parent: &File, name: &CStr) -> io::Result<()> {
+/// Remove `name` under pinned `parent`, a directory with its contents,
+/// without following any symlink, entering a mount or re-resolving any
+/// ancestor by path.
+fn remove_at(parent: &File, name: &CStr) -> io::Result<()> {
+    let stat = match fstatat(parent, name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+        // On exFAT, removing a file also removes its listed `._` twin.
+        Err(Errno::ENOENT) => return Ok(()),
+        stat => stat?,
+    };
+    if (stat.st_mode & nix::libc::S_IFMT) != nix::libc::S_IFDIR {
+        return Ok(unlinkat(parent, name, UnlinkatFlags::NoRemoveDir)?);
+    }
     let child = open_dir_cstr(parent, name)?;
+    if fstat(&child)?.st_dev != fstat(parent)?.st_dev {
+        return Err(io::Error::other("it holds a mount"));
+    }
     let mut entries = Vec::new();
-    {
-        let mut iter = Dir::from_fd(child.try_clone()?.into())?;
-        for entry in iter.iter() {
-            let entry = entry?;
-            let bytes = entry.file_name().to_bytes();
-            if bytes == b"." || bytes == b".." {
-                continue;
-            }
-            entries.push(entry.file_name().to_owned());
+    for entry in Dir::from_fd(child.try_clone()?.into())?.iter() {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name != c"." && name != c".." {
+            entries.push(name.to_owned());
         }
     }
-    for entry_name in entries {
-        let stat = fstatat(&child, entry_name.as_c_str(), AtFlags::AT_SYMLINK_NOFOLLOW)?;
-        if (stat.st_mode & nix::libc::S_IFMT) == nix::libc::S_IFDIR {
-            remove_tree_at(&child, entry_name.as_c_str())?;
-        } else {
-            unlinkat(&child, entry_name.as_c_str(), UnlinkatFlags::NoRemoveDir)?;
-        }
+    for entry in entries {
+        remove_at(&child, &entry)?;
     }
-    drop(child);
-    unlinkat(parent.as_fd(), name, UnlinkatFlags::RemoveDir)?;
-    Ok(())
+    Ok(unlinkat(parent, name, UnlinkatFlags::RemoveDir)?)
 }
 
 struct HostStaging {
     parent: File,
     name: CString,
-    is_dir: bool,
     published: bool,
 }
 
 impl HostStaging {
-    fn publish(&mut self, target: &CString, force: bool) -> io::Result<()> {
+    /// Rename the staged copy to `target`, without following a symlink there
+    /// or re-resolving `parent` by path. An old target stays whole until the
+    /// copy takes its place.
+    fn publish(&mut self, target: &CStr, force: bool) -> io::Result<()> {
         if !force {
-            super::rename_noreplace(&self.parent, &self.name, target).map_err(|error| {
+            super::rename_with(&self.parent, &self.name, target, RENAME_EXCL).map_err(|error| {
                 if error.kind() == io::ErrorKind::AlreadyExists {
                     io::Error::other("destination-exists: destination already exists")
                 } else {
                     error
                 }
             })?;
-        } else {
-            // Never follow a symlink at `target` and never re-resolve `parent`
-            // by path: remove an existing real directory (or non-directory when
-            // replacing with a directory) through the pinned `parent` fd.
-            if let Ok(stat) = fstatat(
-                &self.parent,
-                target.as_c_str(),
-                AtFlags::AT_SYMLINK_NOFOLLOW,
-            ) {
-                if (stat.st_mode & nix::libc::S_IFMT) == nix::libc::S_IFDIR {
-                    remove_tree_at(&self.parent, target.as_c_str())?;
-                } else if self.is_dir {
-                    unlinkat(&self.parent, target.as_c_str(), UnlinkatFlags::NoRemoveDir)?;
-                }
-            }
-            renameat(
-                &self.parent,
-                self.name.as_c_str(),
-                &self.parent,
-                target.as_c_str(),
-            )?;
+            self.published = true;
+            return Ok(());
         }
-        self.published = true;
-        Ok(())
+        match super::rename_with(&self.parent, &self.name, target, 0) {
+            Err(error) if rename_needs_exchange(&error) => {
+                super::rename_with(&self.parent, &self.name, target, RENAME_SWAP)
+                    .map_err(exchange_failed)?;
+                // The staging name now holds the old target.
+                self.published = true;
+                remove_at(&self.parent, &self.name).map_err(|error| {
+                    io::Error::other(format!(
+                        "copied, but could not remove the old destination, now {}: {error}",
+                        self.name.to_string_lossy()
+                    ))
+                })
+            }
+            result => {
+                self.published = result.is_ok();
+                result
+            }
+        }
     }
 }
 
 impl Drop for HostStaging {
     fn drop(&mut self) {
         if !self.published {
-            if self.is_dir {
-                let _ = remove_tree_at(&self.parent, self.name.as_c_str());
-            } else {
-                let _ = unlinkat(
-                    &self.parent,
-                    self.name.as_c_str(),
-                    UnlinkatFlags::NoRemoveDir,
-                );
-            }
+            let _ = remove_at(&self.parent, &self.name);
         }
     }
 }

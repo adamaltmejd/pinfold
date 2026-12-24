@@ -49,25 +49,20 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     written
 }
 
-/// Rename `old` to `new` inside `directory`, failing with AlreadyExists
-/// where plain rename would replace an empty directory.
-pub(crate) fn rename_noreplace(
+/// Rename `old` to `new` inside `directory`. `flags` is `RENAME_EXCL`, which
+/// fails with AlreadyExists where plain rename would replace an empty
+/// directory, or `RENAME_SWAP`, which exchanges the two.
+pub(crate) fn rename_with(
     directory: &fs::File,
     old: &std::ffi::CStr,
     new: &std::ffi::CStr,
+    flags: nix::libc::c_uint,
 ) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     let directory = directory.as_raw_fd();
     // SAFETY: a live directory descriptor and terminated names.
-    let result = unsafe {
-        nix::libc::renameatx_np(
-            directory,
-            old.as_ptr(),
-            directory,
-            new.as_ptr(),
-            nix::libc::RENAME_EXCL,
-        )
-    };
+    let result =
+        unsafe { nix::libc::renameatx_np(directory, old.as_ptr(), directory, new.as_ptr(), flags) };
     if result < 0 {
         Err(io::Error::last_os_error())
     } else {
