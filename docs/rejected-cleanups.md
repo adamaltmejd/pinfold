@@ -35,6 +35,8 @@ An audit adds what it rejects and deletes a line once the code it names is gone.
 
 - Edit a bundled profile recipe only to tidy it: a functional change to that file; each edit rebuilds images.
 - `nix::fcntl::Flock` to `File::lock`: a rework of ownership; it spans many modules.
+- One tree removal for the host and guest sides of `cp --force`: both recognize a mount the same way; a share hides the host's device numbers.
+- One wrapper for the three `cp-send` calls: a fourth caller.
 - One receive path for `core/cp.rs` and `core/disk_export.rs`: both use one runtime model.
 - One `block_on` helper for the current-thread runtimes: their drop timing becomes the same.
 

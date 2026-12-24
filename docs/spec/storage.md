@@ -129,7 +129,7 @@ Canonical untrusted guest-to-host transfer contract used by `disk export` and `b
 - **Rejection:** invalid framing, truncation, duplicate paths, ancestor or host-name collisions, special files, and traversal fail.
 - **Symlinks:** copied as links, never followed on the host.
 - **Modes and metadata:** regular files become `0644` or `0755` according to their executable bit; directories become `0755`. Ownership and special metadata do not cross.
-- **Staging and publication:** private staging is removed on catchable failure; a hard kill may leave private staging, never a partial `DEST`. The destination root is `0700`. After successful transfer and teardown, publication must not replace any existing `DEST`. Every write error fails the transfer, but only `cp --force`, which removes an old target, syncs the copy against power loss. An existing `DEST` (a symlink included) refuses with exit 1 and `destination-exists` on stderr.
+- **Staging and publication:** private staging is removed on catchable failure; a hard kill may leave private staging, never a partial `DEST`. `disk export`'s destination root is `0700`. Only a complete transfer (for `disk export`, after teardown) is published. Unless `cp --force` replaces it, an existing `DEST` (a symlink included) refuses with exit 1 and `destination-exists` on stderr. Every write error fails the transfer, but only `cp --force`, which removes an old target, syncs the copy against power loss.
 
 ### `box cp`
 
@@ -138,9 +138,7 @@ Copies a file, symlink, or directory recursively between the host and a running 
 - Exactly one of `SRC` and `DST` starts with `:` to name a guest path; relative guest paths resolve against `$HOME` (or `/` when unset).
 - `-` on the host side streams a single regular file from stdin or to stdout.
 - Copying into an existing directory places the source inside it.
-- Existing destinations refuse with `destination-exists` unless `--force` (`-f`) is given (unlike `disk export`, which never overwrites `DEST`).
-- With `--force`, the old target stays whole until the new copy is complete and synced beside it. The two then swap atomically and the old one is removed, so a copy that fails or is killed leaves one of them whole at the target. Where a directory is involved and the filesystem cannot exchange two names (exFAT, some network filesystems), the copy fails and the old target is untouched.
+- An existing target refuses with `destination-exists` unless `--force` (`-f`) is given. The old one then stays whole until the new copy is complete and synced beside it. The two then swap atomically and the old one is removed, so a copy that fails or is killed leaves one of them whole at the target. Where a directory is involved and the filesystem cannot exchange two names (exFAT, some network filesystems), the copy fails and the old target is untouched.
 - A mount point is never replaced. A guest target that holds a mount refuses as `spec`; a host mount inside an old target, on the host or in a share, is never emptied.
 - An old target that cannot be removed after the swap (a read-only directory, a host mount) exits 1, naming where it was left. That leftover, and any a hard kill leaves, sits beside the target under a `.pinfold-cp-` name.
-- Box-to-host copies validate the untrusted guest stream under the path, entry, size, symlink, mode, and staging rules above (without `disk export`'s 300 s post-startup deadline) and never follow symlinks on the host.
 - On an absent box, or before startup completes, `box cp` exits 3 and says which on stderr, like `box exec`.
