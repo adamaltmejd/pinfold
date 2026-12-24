@@ -172,19 +172,26 @@ fn validate_plain_name(bytes: &[u8]) -> io::Result<()> {
 
 /// Remove `path`, a directory with its contents. A volume the host mounted
 /// inside a share looks like any other directory here, but `rmdir` refuses it
-/// as busy even when full, so try that before touching the contents.
+/// as busy even when full, so try that before touching the contents. An entry
+/// already gone counts as removed.
 fn remove_any(path: &Path) -> io::Result<()> {
-    if !fs::symlink_metadata(path)?.is_dir() {
-        return fs::remove_file(path);
+    let removed = (|| {
+        if !fs::symlink_metadata(path)?.is_dir() {
+            return fs::remove_file(path);
+        }
+        match fs::remove_dir(path) {
+            Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+            result => return result,
+        }
+        for entry in fs::read_dir(path)? {
+            remove_any(&entry?.path())?;
+        }
+        fs::remove_dir(path)
+    })();
+    match removed {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
     }
-    match fs::remove_dir(path) {
-        Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
-        result => return result,
-    }
-    for entry in fs::read_dir(path)? {
-        remove_any(&entry?.path())?;
-    }
-    fs::remove_dir(path)
 }
 
 fn write_header(output: &mut impl Write, tag: u8, bytes: &[u8]) -> io::Result<()> {

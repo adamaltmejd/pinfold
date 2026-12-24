@@ -13,7 +13,7 @@ use nix::errno::Errno;
 use nix::fcntl::{AtFlags, OFlag, openat};
 use nix::sys::stat::{Mode, fchmod, fstatat, mkdirat};
 use nix::unistd::symlinkat;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 use super::r#box::{Box, Shutdown, Signals, UpError};
 use super::plan::{Disk, Plan};
@@ -79,7 +79,7 @@ pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i3
                     if root_entry(&mut output).await? != STREAM_DIR {
                         return Err(io::Error::other("spec: export root is not a directory"));
                     }
-                    receive(&staging.root, &mut output, &mut active_file).await?;
+                    receive(&staging.root, &mut output, &mut active_file, false).await?;
                     if !child.wait().await?.success() {
                         return Err(io::Error::other("failed: disk export helper failed"));
                     }
@@ -282,10 +282,32 @@ pub(crate) async fn root_entry(input: &mut (impl AsyncRead + Unpin)) -> io::Resu
     Ok(tag)
 }
 
+/// Close the written file, reporting every write error, delayed ones on a
+/// network filesystem included. `durable` also survives power loss, at about
+/// 3 ms a file.
+pub(crate) async fn finish_file(
+    active_file: &mut Option<tokio::fs::File>,
+    durable: bool,
+) -> io::Result<()> {
+    let file = active_file.as_mut().expect("active file");
+    file.flush().await?;
+    if durable {
+        file.sync_all().await?;
+    } else {
+        let file = file.try_clone().await?.into_std().await;
+        tokio::task::spawn_blocking(move || nix::unistd::fsync(&file))
+            .await
+            .map_err(io::Error::other)??;
+    }
+    drop(active_file.take().expect("active file").into_std().await);
+    Ok(())
+}
+
 pub(crate) async fn receive(
     root: &File,
     input: &mut (impl AsyncRead + Unpin),
     active_file: &mut Option<tokio::fs::File>,
+    durable: bool,
 ) -> io::Result<()> {
     let mut seen = BTreeSet::new();
     let mut directories = BTreeSet::new();
@@ -355,14 +377,7 @@ pub(crate) async fn receive(
                 if tokio::io::copy(&mut (&mut *input).take(size), file).await? != size {
                     return Err(io::ErrorKind::UnexpectedEof.into());
                 }
-                file.sync_all().await?;
-                drop(
-                    active_file
-                        .take()
-                        .expect("active export file")
-                        .into_std()
-                        .await,
-                );
+                finish_file(active_file, durable).await?;
             }
         }
     }

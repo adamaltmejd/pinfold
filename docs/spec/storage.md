@@ -129,7 +129,7 @@ Canonical untrusted guest-to-host transfer contract used by `disk export` and `b
 - **Rejection:** invalid framing, truncation, duplicate paths, ancestor or host-name collisions, special files, and traversal fail.
 - **Symlinks:** copied as links, never followed on the host.
 - **Modes and metadata:** regular files become `0644` or `0755` according to their executable bit; directories become `0755`. Ownership and special metadata do not cross.
-- **Staging and publication:** private staging is removed on catchable failure; a hard kill may leave private staging, never a partial `DEST`. The destination root is `0700`. After successful transfer and teardown, publication must not replace any existing `DEST`. An existing `DEST` (a symlink included) refuses with exit 1 and `destination-exists` on stderr.
+- **Staging and publication:** private staging is removed on catchable failure; a hard kill may leave private staging, never a partial `DEST`. The destination root is `0700`. After successful transfer and teardown, publication must not replace any existing `DEST`. Every write error fails the transfer, but only `cp --force`, which removes an old target, syncs the copy against power loss. An existing `DEST` (a symlink included) refuses with exit 1 and `destination-exists` on stderr.
 
 ### `box cp`
 
