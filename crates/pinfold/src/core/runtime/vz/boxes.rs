@@ -253,7 +253,8 @@ pub struct Box {
 
 impl Box {
     /// Start the VM in VZ, its watcher and the exec broker. The guest dials
-    /// the boot listener; [`Box::ready`] answers it.
+    /// the boot listener; [`Box::ready`] answers it. With `keep_awake`, low
+    /// host space never pauses it.
     pub fn up(
         prepared: Prepared,
         plan: &Plan,
@@ -261,6 +262,7 @@ impl Box {
         proxy: Option<&proxy::Handoff>,
         seeding: Option<&Seeding>,
         directories: &[Directory],
+        keep_awake: bool,
     ) -> io::Result<Box> {
         // vda is the root disk, then the box's disks and the `/tmp` image.
         let drives = Drives::new(plan, &prepared.tmp)?;
@@ -296,7 +298,7 @@ impl Box {
         let space = SpaceGuard {
             name: plan.name.clone(),
             tasks: tokio::runtime::Handle::current(),
-            keep_awake: false,
+            keep_awake,
             awake: None,
             told: None,
         };
@@ -389,7 +391,7 @@ impl Box {
 
     /// Keep the VM running from here on, whatever the host's free space.
     /// Waits, bounded, until it is not paused.
-    pub async fn keep_awake(&self) {
+    async fn keep_awake(&self) {
         let (awake, waited) = oneshot::channel();
         if self.requests.send(Request::KeepAwake(awake)).is_ok() {
             let _ = tokio::time::timeout(vsock::UNMOUNT_TIMEOUT, waited).await;

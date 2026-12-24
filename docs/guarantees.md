@@ -110,12 +110,11 @@ each test's sabotage lives in its comment. See
 - **Contract:** A disk outlives its box, and keeps every completed write when box
   work kills the box's own exec service. One box at a time writes it, and a disk
   left unclean is not read until a writable run recovers it. A disk a running
-  VM holds is never removed or resized, whatever the claims say. Space
-  box work deletes returns to the host while the box runs.
-  A box pauses before the host volume with its disks is full, when its writes
-  would be lost, and stopping it while paused keeps its completed writes.
-  Offline `disk resize` grows only an unattached, clean disk and never shrinks
-  it.
+  VM holds is never removed or resized, whatever the claims say. Space box
+  work deletes returns to the host while the box runs. A box pauses before the
+  host volume with its disks is full, when its writes would be lost, and
+  stopping it while paused keeps its completed writes. Offline `disk resize`
+  grows only an unattached, clean disk and never shrinks it.
 - **Scenario:**
   - Two writable `up`s race for one new disk: exactly one runs, and the other is
     refused `disk-in-use`.

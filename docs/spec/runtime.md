@@ -16,7 +16,7 @@ Preflight refuses box startup with `reason: "runtime"` and one of these tokens:
 
 There is no unsigned fallback; the release binary is signed. Inventory and cleanup remain available on older macOS.
 
-Cancellation reaps preparation helpers and joins startup, proxy, and diagnostic workers before completed teardown, except a host DNS lookup still in the system resolver (see [proxy.md](proxy.md) for the lookup timeout, concurrency cap, and abandonment contract). Unmount has a `30 s` absolute deadline.
+Cancellation reaps preparation helpers and joins startup, proxy, and diagnostic workers before completed teardown, except a host DNS lookup still in the system resolver (see [proxy.md](proxy.md) for the lookup timeout, concurrency cap, and abandonment contract).
 
 ## Lifecycle
 

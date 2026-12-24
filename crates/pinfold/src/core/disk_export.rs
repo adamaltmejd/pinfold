@@ -1,9 +1,10 @@
 //! Explicit extraction from a read-only guest disk into a new host directory.
 
 use std::collections::BTreeSet;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::io;
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -62,8 +63,6 @@ pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i3
             Err(UpError::Signal) => return Ok(128 + signals.last().unwrap_or(nix::sys::signal::Signal::SIGTERM) as i32),
             Err(error) => return Err(error.into()),
         };
-        // An export is how a user moves data off a full Mac.
-        box_.keep_awake().await;
         let args = ["/proc/self/exe".to_string(), "init".to_string(), "cp-send".to_string(), String::new(), "/export".to_string()];
         let mut command = runtime::exec_command(&box_.run_id, &args)?;
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -223,9 +222,9 @@ pub(crate) fn cstring(bytes: &[u8]) -> io::Result<CString> {
     CString::new(bytes).map_err(|_| io::Error::other("spec: export path contains NUL"))
 }
 
-pub(crate) fn open_dir(parent: &File, name: &CString) -> io::Result<File> {
+pub(crate) fn open_dir(parent: impl AsFd, name: &CStr) -> io::Result<File> {
     let flags = OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
-    Ok(openat(parent, name.as_c_str(), flags, Mode::empty())?.into())
+    Ok(openat(parent, name, flags, Mode::empty())?.into())
 }
 
 fn entry_parent(
@@ -282,14 +281,32 @@ pub(crate) async fn root_entry(input: &mut (impl AsyncRead + Unpin)) -> io::Resu
     Ok(tag)
 }
 
-/// Close the written file, reporting every write error, delayed ones on a
-/// network filesystem included. `durable` also survives power loss, at about
-/// 3 ms a file.
-pub(crate) async fn finish_file(
+/// Write `size` bytes of `input` to the new file `name`, 0755 for a `tag` of
+/// `STREAM_EXECUTABLE` and 0644 otherwise, reporting every write error,
+/// delayed ones on a network filesystem included. `durable` also survives
+/// power loss, at about 3 ms a file.
+pub(crate) async fn receive_file(
+    parent: &File,
+    name: &CStr,
+    tag: u8,
+    size: u64,
+    input: &mut (impl AsyncRead + Unpin),
     active_file: &mut Option<tokio::fs::File>,
     durable: bool,
 ) -> io::Result<()> {
-    let file = active_file.as_mut().expect("active file");
+    let mode = Mode::from_bits_truncate(if tag == STREAM_EXECUTABLE {
+        0o755
+    } else {
+        0o644
+    });
+    let flags =
+        OFlag::O_WRONLY | OFlag::O_CREAT | OFlag::O_EXCL | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
+    let file = File::from(openat(parent, name, flags, mode)?);
+    fchmod(&file, mode)?;
+    let file = active_file.insert(tokio::fs::File::from_std(file));
+    if tokio::io::copy(&mut input.take(size), file).await? != size {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     file.flush().await?;
     if durable {
         file.sync_all().await?;
@@ -361,23 +378,7 @@ pub(crate) async fn receive(
                     .checked_add(size)
                     .filter(|size| *size <= CONTENT_BYTES)
                     .ok_or_else(|| io::Error::other("limit: export content"))?;
-                let mode = Mode::from_bits_truncate(if tag == STREAM_EXECUTABLE {
-                    0o755
-                } else {
-                    0o644
-                });
-                let flags = OFlag::O_WRONLY
-                    | OFlag::O_CREAT
-                    | OFlag::O_EXCL
-                    | OFlag::O_NOFOLLOW
-                    | OFlag::O_CLOEXEC;
-                let file = File::from(openat(&parent, name.as_c_str(), flags, mode)?);
-                fchmod(&file, mode)?;
-                let file = active_file.insert(tokio::fs::File::from_std(file));
-                if tokio::io::copy(&mut (&mut *input).take(size), file).await? != size {
-                    return Err(io::ErrorKind::UnexpectedEof.into());
-                }
-                finish_file(active_file, durable).await?;
+                receive_file(&parent, &name, tag, size, input, active_file, durable).await?;
             }
         }
     }

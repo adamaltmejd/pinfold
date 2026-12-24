@@ -143,7 +143,7 @@ index and global rules.
 | [spec/runtime.md](spec/runtime.md) | VZ runtime, lifecycle, transport, memory, time | Changing VM boot, `zram`/balloon, init |
 | [spec/proxy.md](spec/proxy.md) | Egress proxy, TLS, allowlist, audit log | Touching networking, framing, or logging |
 | [spec/login-routes.md](spec/login-routes.md) | Provider login routes & credential injection | Adding/editing Claude, GitHub, Pi routes |
-| [spec/storage.md](spec/storage.md) | Mounts, XFS disks, claims, resize, trim, export/`cp` | Working on `disk` lifecycle or copy rules |
+| [spec/storage.md](spec/storage.md) | Mounts, XFS disks, claims, resize, host space, export/`cp` | Working on `disk` lifecycle or copy rules |
 | [spec/images.md](spec/images.md) | Image/agent builds, internal VMs, profiles | Changing image prep or profiles |
 | [spec/projects.md](spec/projects.md) | Projects, config, protected paths, Rex, CLI | Editing pi layer, sessions, or `op` |
 | [spec/operations.md](spec/operations.md) | `clean`, `rm`, `doctor`, update notice, pinned artifacts | Touching GC, diagnostics, upgrades, or pins |
