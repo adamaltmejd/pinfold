@@ -24,7 +24,7 @@ accepted risks (what is not protected). For the binding architecture index, see
 | Kernel boundary | One VM per box, with its own guest kernel. | [runtime.md](runtime.md) |
 | No privilege | Box work cannot gain privileges, and the root is read-only. Only the guest's PID 1 stays root. | [../ARCHITECTURE.md#always-applied](../ARCHITECTURE.md#always-applied) |
 | VMM confinement | The VM runs in Apple's sandboxed Virtualization service, which pinfold does not configure. | [runtime.md](runtime.md) |
-| Host files | Direct guest filesystem access reaches only declared mounts and disks. A writable share exposes its host files, Git metadata included, to modification. Share admission rejects the sources and destinations specified under Mounts. Explicit `cp` and `disk export` retain their separate rules. | [box.md](box.md), [storage.md](storage.md) |
+| Host files | Direct guest filesystem access reaches only declared mounts and disks. A writable share exposes its host files, Git metadata included, to modification. Share admission rejects the sources and destinations specified under [Mounts](storage.md#mounts-and-share-admission). Explicit `cp` and `disk export` retain their separate rules. | [box.md](box.md), [storage.md](storage.md) |
 | Profiles and configuration | Directory admission excludes protected configuration and profile paths from folders and shares. | [projects.md#protected-paths](projects.md#protected-paths), [box.md](box.md) |
 
 ## Not protected

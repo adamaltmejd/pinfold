@@ -260,13 +260,13 @@ fn box_writes(path: &Path, home: &Path, boxes: &Path) -> bool {
 
 #[test]
 fn credentials_stay_on_the_host() {
-    // Sabotage (run): in proxy.rs's `login_removals`, drop the fixed list's
+    // Sabotage (run): in core/proxy/rules.rs's `login_removals`, drop the fixed list's
     // `remove.extend`. The box's own Authorization and X-Api-Key fields then
     // reach the Pi fixture.
-    // Sabotage (run): in proxy.rs's `parse_request`, skip
+    // Sabotage (run): in core/proxy/http.rs's `parse_request`, skip
     // `nominated.push(option)`. The nominated X-E2E-Nominated field then
     // reaches the Pi fixture.
-    // Sabotage (run): in proxy.rs's `forward`, drop `inject` instead of
+    // Sabotage (run): in core/proxy/http.rs's `forward`, drop `inject` instead of
     // chaining it after filtering. The nominating request then reaches the
     // Pi fixture with no Authorization.
     // The same login request without the query, the unnominated field
@@ -348,7 +348,7 @@ fn credentials_stay_on_the_host() {
     let saved = fs::read_to_string(&file).unwrap();
     // The allowlist also names two routed hosts, one exactly and GitHub's by
     // `.suffix`: a routed host is terminated all the same.
-    // Sabotage (run): in proxy.rs's `connect`, check the allowlist before
+    // Sabotage (run): in core/proxy.rs's `connect`, check the allowlist before
     // the routed set. The GitHub API then tunnels to the real host: the
     // credential query below gets the real host's 401, not 403.
     let configure = |claude_op: &str| {
@@ -439,9 +439,9 @@ fn credentials_stay_on_the_host() {
 
     // The injecting route replaces the guest's own value, sent in another
     // letter case, and enforces optional `methods` and `paths` scoping.
-    // Sabotage (not run): in proxy.rs's `forward`, compare the injected names
+    // Sabotage (not run): in core/proxy/http.rs's `forward`, compare the injected names
     // with `==`. The fixture then also receives the box's own `x-e2e-key`.
-    // Sabotage (named): in proxy.rs's `check_scope`, skip the segment-boundary
+    // Sabotage (named): in core/proxy/rules.rs's `check_scope`, skip the segment-boundary
     // check, `;` check, or percent-decoded traversal check, or stop stripping
     // `X-HTTP-Method-Override` in `route()`. An out-of-scope request then
     // reaches the injecting fixture (418) or the override header arrives.
@@ -538,12 +538,12 @@ fn credentials_stay_on_the_host() {
     // and drops its X-Api-Key at its hosts, over TLS the box trusts with no
     // client option. Git reaches the route through the generated rewrite
     // of a github.com remote; the fixture's answer fails the command.
-    // Sabotage (run): in core/plan.rs's `Login::resolve`, put the github
+    // Sabotage (run): in core/plan/routes.rs's `Login::resolve`, put the github
     // token after `Basic ` unencoded. The Git request then holds the raw
     // value.
-    // Sabotage (not run): in proxy.rs's `route`, set `login_policy` false.
+    // Sabotage (not run): in core/proxy.rs's `route`, skip `login_removals`.
     // The `access_token` query is then forwarded: curl prints 200, not 403.
-    // Sabotage (run): in proxy.rs's `Rules`, serve the github names with
+    // Sabotage (run): in core/proxy/rules.rs's `Rules::new`, serve the github names with
     // `login: false`. X-Api-Key then reaches the fixture, and the
     // credential query is forwarded: curl prints 200, not 403.
     // The query hides `access_token` behind a `;` separator, a percent
@@ -590,7 +590,7 @@ fn credentials_stay_on_the_host() {
     assert_eq!(ask(&curl(&format!("{github_api}?per_page=2'"))), ["200"]);
     // A client follows the absolute `upload_url` the API returned, sending
     // its own credential again; it arrives with the host's alone.
-    // Sabotage (run): in core/plan.rs's `Login::served`, drop
+    // Sabotage (run): in core/plan/routes.rs's `Login::served`, drop
     // uploads.github.com. The upload then tunnels to the real host, which
     // answers 401, not the fixture's 200.
     assert_eq!(
@@ -682,7 +682,7 @@ fn credentials_stay_on_the_host() {
     // and `paths` scoping is enforced over TLS. The same `login_removals`
     // sabotage as above makes credential stripping fail.
     // Sabotage (named): drop `scope` in the login arm of `Rules::new` in
-    // proxy.rs. Out-of-scope TLS requests then reach the Claude fixture.
+    // core/proxy/rules.rs. Out-of-scope TLS requests then reach the Claude fixture.
     assert_eq!(
         ask(&curl(&format!(
             "-d '{claude_prompt}' -H 'AuThorization: Bearer pfbox-ca' \
@@ -847,7 +847,7 @@ fn credentials_stay_on_the_host() {
     let ps = run(Command::new("ps").args(["-axww", "-o", "args"]), COMMAND);
     assert_eq!(ps.code, 0, "ps exit {}", ps.code);
     assert!(ps.stdout.contains(&canary), "ps shows no client argv");
-    // Sabotage (not run): in pi/session.rs's `spawn_owner`, pass a `from`
+    // Sabotage (not run): in pi/session/control.rs's `spawn_owner`, pass a `from`
     // value as an argument. `ps` then lists it.
     assert_eq!(
         exposed(&ps.stdout, &secrets),

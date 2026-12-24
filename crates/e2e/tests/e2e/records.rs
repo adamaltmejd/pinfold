@@ -65,7 +65,7 @@ fn head(path: &Path, len: usize) -> (Vec<u8>, u64) {
 
 #[test]
 fn every_egress_decision_is_recorded_or_the_box_stops() {
-    // Sabotage (run): in proxy.rs's `record_at`, append even when the line
+    // Sabotage (run): in core/proxy/audit.rs's `record`, append even when the line
     // would pass MAX_LOG_BYTES. The padded log then grows and the box stays
     // up: `box up` does not end.
     // Sabotage (not run): in core/box.rs's `launch_record`, drop `memory`.

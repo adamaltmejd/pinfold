@@ -232,7 +232,7 @@ pub(crate) fn check_folder_guests(config: &Config) -> io::Result<()> {
     Ok(())
 }
 
-/// The plan both a project box and a transient crossing box start from: the
+/// The plan both a project box and a home step's box start from: the
 /// image, the project label and resources, and nothing else.
 fn box_plan(config: &Config, id: &str, image: &str) -> io::Result<Plan> {
     Ok(Plan {

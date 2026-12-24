@@ -180,11 +180,11 @@ fn sf_string(text: &str) -> Option<(String, &str)> {
 
 #[test]
 fn only_allowlisted_hosts_get_through() {
-    // Sabotage (run): delete the CONNECT IP-literal check in proxy.rs. The
+    // Sabotage (run): delete the CONNECT IP-literal check in core/proxy.rs. The
     // host address is then resolved and refused as `private`, not
     // `ip literal`. Sabotage (run): delete the loopback checks in
-    // network.rs; localhost's `::1` is then refused as `unspecified`.
-    // Sabotage (run): skip the SNI comparison in tls.rs; curl then rejects
+    // core/network.rs; localhost's `::1` is then refused as `unspecified`.
+    // Sabotage (run): skip the SNI comparison in core/proxy/dial.rs; curl then rejects
     // api.github.com's certificate (60, not 35). Sabotage (run): drop the
     // plain HTTP allowlist check; example.com over port 80 answers 200.
     // Sabotage (run): skip the proxy's `100 Continue` in `forward`; the
@@ -197,9 +197,9 @@ fn only_allowlisted_hosts_get_through() {
     // drop the field, or send it only with a 403; a refusal's response (the
     // 417 included) then no longer names its logged reason.
     // Sabotage (not run): drop the trailing-dot check on `egress.allow` in
-    // plan.rs; `.com.` then passes the public-suffix check and the box
+    // core/plan/validate.rs; `.com.` then passes the public-suffix check and the box
     // comes ready. Sabotage (not run): drop the `xn--` check on
-    // `egress.allow` in plan.rs; `.foo.XN--p1ai`, below the ASCII form of
+    // `egress.allow` in core/plan/validate.rs; `.foo.XN--p1ai`, below the ASCII form of
     // the public suffix `.рф`, then comes ready, as it does when the check
     // reads only the first label or only lowercase.
     // api.github.com and the route are the positive controls.
@@ -267,7 +267,7 @@ fn only_allowlisted_hosts_get_through() {
     let line = |host: &str, decision: &str, reason: &str| {
         vec![(host.to_string(), decision.to_string(), reason.to_string())]
     };
-    // Sabotage (not run): in core/proxy.rs's `parse_plain`, take `host`
+    // Sabotage (not run): in core/proxy/http.rs's `parse_plain`, take `host`
     // from the request's Host header instead of the absolute URI. The
     // plain request to api.github.com naming example.com in Host is then
     // refused, and the one to example.com naming api.github.com in Host
@@ -442,7 +442,7 @@ fn only_allowlisted_hosts_get_through() {
         "the model fixture's requests: {requests:?}"
     );
     assert!(requests[0].header("expect").is_empty(), "{requests:?}");
-    // Sabotage (not run): in core/proxy.rs's `parse_request`, answer
+    // Sabotage (not run): in core/proxy/http.rs's `parse_request`, answer
     // when any member is `100-continue`. The request whose second field
     // holds another expectation then reaches the fixture's 418. Judging
     // only the first or only the last `Expect` field (not run) fails the
@@ -467,7 +467,7 @@ fn only_allowlisted_hosts_get_through() {
     // Chunked HTTP/1.1 POST reaches the fixture with its body intact; adding
     // a conflicting Content-Length in either header order is refused 400
     // `ambiguous framing` before the fixture is dialed.
-    // Sabotage (run): in core/proxy.rs's `parse_request`, drop either the
+    // Sabotage (run): in core/proxy/http.rs's `parse_request`, drop either the
     // `content_length.is_some()` check under `transfer-encoding` or the
     // `chunked` check under `content-length`. That header order then reaches
     // `model.internal` instead of getting 400. Returning `Body::Length(0)`
