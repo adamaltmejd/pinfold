@@ -39,7 +39,7 @@ fn image_work_stays_in_its_own_vm() {
     // Sabotage (run): in core/proxy.rs's `start_build`, serve
     // `Allow::Listed(Vec::new())` instead of `Allow::Any`. The base image's
     // pull through the proxy is then refused and the build fails.
-    // Sabotage (not run): in core/proxy.rs's `resolve_checked`, skip the
+    // Sabotage (not run): in core/proxy/dial.rs's `resolve_checked`, skip the
     // refused-address check. localhost then reaches the runner's own
     // loopback instead of getting the 403 naming `loopback`.
     // The direct connection from the host and example.com through the

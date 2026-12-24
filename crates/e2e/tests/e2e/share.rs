@@ -108,8 +108,8 @@ fn a_share_reaches_only_its_folder_and_a_protected_path_is_refused() {
 /// A read-only folder inside the state root is refused at the box start,
 /// before a box exists. With a fixture folder in its place, the same
 /// project's box reads it and cannot write it.
-// Sabotage (not run), refusal: in pi/config.rs `admit_folder`, pass `false`
-// instead of `true` to `check_paths_outside`. The folder, a real directory
+// Sabotage (not run), refusal: in core/mounts.rs's `check_paths_outside`,
+// drop `source_beneath(&root, &path)`. The folder, a real directory
 // inside the state root that contains no protected path, then runs and
 // exits 0. This proves only the start check's direction "folder inside a
 // protected path".

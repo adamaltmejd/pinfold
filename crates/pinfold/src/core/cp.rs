@@ -194,7 +194,7 @@ async fn from_box_path(
             STREAM_DIR => {
                 mkdirat(&staging.parent, staging.name.as_c_str(), Mode::S_IRWXU)?;
                 let root = open_dir(&staging.parent, &staging.name)?;
-                disk_export::receive(&root, &mut output, &mut active_file).await?;
+                disk_export::receive(&root, &mut output, &mut active_file, options.force).await?;
                 fchmod(&root, Mode::from_bits_truncate(0o755))?;
             }
             STREAM_SYMLINK => {
@@ -232,14 +232,7 @@ async fn from_box_path(
                 if tokio::io::copy(&mut (&mut output).take(size), file).await? != size {
                     return Err(io::ErrorKind::UnexpectedEof.into());
                 }
-                file.sync_all().await?;
-                drop(
-                    active_file
-                        .take()
-                        .expect("active copy file")
-                        .into_std()
-                        .await,
-                );
+                disk_export::finish_file(&mut active_file, options.force).await?;
                 expect_end_async(&mut output).await?;
             }
             _ => return Err(io::Error::other("spec: invalid copy entry type")),

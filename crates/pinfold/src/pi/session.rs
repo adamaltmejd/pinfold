@@ -12,7 +12,9 @@ use control::{
     reply_error, spawn_owner, timed_out, unavailable, wait_tick,
 };
 pub(crate) use discovery::{ProjectStatus, live_box, project_status, running_projects};
-use discovery::{discover, elsewhere, launch_key, locked_discovery, maintenance, try_launch};
+use discovery::{
+    discover, elsewhere, launch_key, locked_discovery, maintenance, stop_timed_out, try_launch,
+};
 pub(crate) use owner::owner;
 use setup::{confirm_first_run, confirm_setup, missing_image, run_setup_build};
 pub(crate) use setup::{confirm_removal, interactive};
@@ -523,7 +525,8 @@ pub(crate) fn stop(project_flag: Option<&str>, args: &[String]) -> io::Result<i3
                     wait_tick(&mut signals, Some(deadline)).await?;
                 }
             }
-            .await?;
+            .await
+            .map_err(|error| stop_timed_out(&project, error))?;
             // An owner publishes its record before its relay and removes it
             // after. Under the launch lock with no record, no owner holds a
             // relay and none can start, so a dead owner's Rex socket can go.
