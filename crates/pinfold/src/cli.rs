@@ -31,8 +31,8 @@ use crate::pi::config::Config;
 /// reader of stdout has gone (#359). A report then dies of SIGPIPE, as a
 /// Unix filter's writer does; a command that [`finishes_without_reader`]
 /// drops the line and carries on. SIGPIPE stays ignored for everything
-/// else: owners, relays, sessions and the Git remote helper handle EPIPE
-/// on their own pipes and sockets.
+/// else: owners, relays and sessions handle EPIPE on their own pipes and
+/// sockets.
 macro_rules! println {
     ($($arg:tt)*) => {{
         use ::std::io::Write as _;
@@ -387,21 +387,29 @@ fn syntax(verb: &str) -> String {
         .join("\n")
 }
 
-/// Print help for host verbs without interpreting project-command argv.
+/// Print help for host verbs without interpreting project-command argv. An
+/// unknown second verb gets none: running it reports the error.
 pub fn help(verb: &str, args: &[String]) -> bool {
     let asks = verb != "--"
         && args
             .iter()
             .take_while(|arg| arg.as_str() != "--")
             .any(|arg| arg == "--help" || arg == "-h");
-    if asks {
-        let specific = args
-            .first()
-            .map(|sub| syntax(&format!("{verb} {sub}")))
-            .filter(|line| !line.is_empty());
-        println!("{}", specific.unwrap_or_else(|| syntax(verb)));
+    if !asks {
+        return false;
     }
-    asks
+    let specific = args
+        .first()
+        .map(|sub| syntax(&format!("{verb} {sub}")))
+        .filter(|line| !line.is_empty());
+    if specific.is_none()
+        && matches!(verb, "box" | "disk" | "image" | "profile")
+        && args.first().is_some_and(|sub| !sub.starts_with('-'))
+    {
+        return false;
+    }
+    println!("{}", specific.unwrap_or_else(|| syntax(verb)));
+    true
 }
 
 fn refused(

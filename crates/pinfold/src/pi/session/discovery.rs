@@ -9,7 +9,7 @@ use nix::fcntl::{Flock, FlockArg};
 use tokio::time::Instant;
 
 use super::CONTROL;
-use super::control::{control_work, forward_diagnostics, timed_out, unavailable, wait_tick};
+use super::control::{control_work, forward_diagnostics, timed_out, wait_tick};
 use crate::core::r#box::Signals;
 use crate::core::plan::PROJECT_PREFIX;
 use crate::core::runtime::sockets;
@@ -65,8 +65,29 @@ pub(super) async fn maintenance(project: &str, signals: &mut Signals) -> io::Res
         if let Some(lock) = ownership::try_lock(&key, FlockArg::LockSharedNonblock)? {
             return Ok(close_only(lock));
         }
-        wait_tick(signals, Some(deadline)).await?;
+        // Only `rm` and `clean` take it exclusively.
+        wait_tick(signals, Some(deadline))
+            .await
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::TimedOut => io::Error::other(format!(
+                    "owner-timeout: {project} is being removed: `pinfold rm {project}`, which may be waiting for its answer, or `pinfold clean` is running. Finish it, then retry"
+                )),
+                _ => error,
+            })?;
     }
+}
+
+/// `stop`'s expired deadline, with the launch it waited for: a home step
+/// serves no control socket, and a start may not yet.
+pub(super) fn stop_timed_out(project: &str, error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::TimedOut
+        && ownership::lock_alive(&launch_key(project)).unwrap_or(false)
+    {
+        return io::Error::other(format!(
+            "owner-timeout: a start of {project} or the home step of `pinfold build {project}` is still running. Wait for it or interrupt it, then retry"
+        ));
+    }
+    error
 }
 
 pub(super) async fn launch_lock(
@@ -122,7 +143,10 @@ pub(super) fn discover(
         }
         let Some(lock) = ownership::try_name_lock(&record.name)? else {
             if record.name != name {
-                return Err(unavailable());
+                // No other box may attach a project's disks.
+                return Err(io::Error::other(format!(
+                    "owner-unavailable: a `pinfold disk export` is reading a disk of {project}. Wait for it to end, then retry"
+                )));
             }
             live = Some(record);
             continue;

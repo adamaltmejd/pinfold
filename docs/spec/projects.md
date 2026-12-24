@@ -37,7 +37,7 @@ Comparison uses the owner's in-memory startup snapshot, not its launch record:
 - **Compared:** Host roots (config, state, and cache roots and `HOME`, each canonicalized, plus `CODEX_HOME` as set, which selects the Codex login the helper reads), profile selection, image source/reference/resolved identity, resources, mount definitions, ordered `allow` entries, complete route declarations and sources, static referenced values, and environment names, literals, and the values their `from` variables hold (a differing `from` value refuses as `config-changed` (`env.values`)). A 1Password reference compares as written (`env.names`, `routes.declarations`), never its value. An absent value and an empty value differ. Route declarations compare as parsed, so omitted `headers` or `prefix` equals an empty one.
 - **Excluded:** Command metadata, refreshed Codex tokens, recipe freshness, seed/shared-file contents, and disk size keys (`home_disk_size`, `project_disk_size`).
 
-A project admission frame is at most 16 MiB. Malformed, unsupported, or oversized private messages fail as `session-protocol`; their contents are never reported. Unavailable ownership refuses as `owner-unavailable`; an expired control deadline refuses as `owner-timeout`.
+A project admission frame is at most 16 MiB. Malformed, unsupported, or oversized private messages fail as `session-protocol`; their contents are never reported. Unavailable ownership refuses as `owner-unavailable`; an expired control deadline refuses as `owner-timeout`. Each names a running `disk export`, `rm`, start, or home step that is in the way.
 
 When an owner's box start is refused as `spec` or `login`, it passes the reason token and detail of `up`'s `refused` line to the client, which prints both and exits `125`. Any other refusal's detail can carry tool output, so the owner passes the token alone, which the client prints with a fixed sentence.
 
@@ -167,7 +167,7 @@ Resolution follows symlinked ancestors, including missing suffixes. `-- CMD` and
 
 ### Global rules
 
-- **Help and version:** `pinfold --version` (`-V`) and `pinfold --help` (`-h`) answer without touching the runtime or state directory. `--help` or `-h` after a subcommand, before any `--`, prints that subcommand's syntax lines and exits `0`, touching neither.
+- **Help and version:** `pinfold --version` (`-V`) and `pinfold --help` (`-h`) answer without touching the runtime or state directory. `--help` or `-h` after a subcommand, before any `--`, prints that subcommand's syntax lines and exits `0`, touching neither. An unknown `box`, `disk`, `image`, or `profile` verb fails with or without it.
 - **Bare `pinfold`:** Shows the project named by `PINFOLD_PROJECT` (or lists configured and running projects when unset), ending with next steps, without creating state or starting a box.
 - **Literal separator (`--`):** The first top-level `--` introduces literal command argv; subsequent arguments are never interpreted as pinfold help. Bare `pinfold --` or an empty command name exits `125` before project setup.
 - **UTF-8:** Arguments must be UTF-8.
