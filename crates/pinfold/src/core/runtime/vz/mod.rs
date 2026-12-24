@@ -93,8 +93,9 @@ pub(crate) enum State {
     Stopped,
     Error,
     Running,
+    /// Paused, or on the way into or out of it.
     Paused,
-    /// Starting, pausing, stopping or any other passing state.
+    /// Starting, stopping or any other passing state.
     Other,
 }
 
@@ -341,20 +342,8 @@ impl Vm {
         self.connector.clone()
     }
 
-    /// VZ's state of the VM now.
     pub(crate) fn state(&self) -> State {
-        let mut state = State::Other;
-        self.connector.on_queue(|machine| {
-            // SAFETY: on the VM's queue.
-            state = match unsafe { machine.vm.state() } {
-                VZVirtualMachineState::Stopped => State::Stopped,
-                VZVirtualMachineState::Error => State::Error,
-                VZVirtualMachineState::Running => State::Running,
-                VZVirtualMachineState::Paused => State::Paused,
-                _ => State::Other,
-            };
-        });
-        state
+        self.connector.state()
     }
 
     /// Set the balloon's target: the memory the guest may keep (Memory).
@@ -372,8 +361,9 @@ impl Vm {
         });
     }
 
-    /// Pause or resume the VM. Whether it is paused once VZ answered.
-    pub(crate) fn set_paused(&self, paused: bool) -> bool {
+    /// Pause or resume the VM, and wait for VZ's answer. VZ may still finish
+    /// a change it did not answer in time: [`Vm::state`] tells.
+    pub(crate) fn set_paused(&self, paused: bool) -> Result<(), String> {
         let (sender, done) = mpsc::channel();
         self.connector.on_queue(|machine| {
             let handler = completion(sender, |result| result);
@@ -386,9 +376,8 @@ impl Vm {
                 }
             }
         });
-        // The state decides: VZ may finish a change after a timeout.
-        let _ = done.recv_timeout(STOP_TIMEOUT);
-        self.state() == State::Paused
+        done.recv_timeout(STOP_TIMEOUT)
+            .unwrap_or_else(|_| Err("VZ gave no reason".into()))
     }
 
     /// Stop the VM through VZ and wait for its stopped state. A VM
@@ -444,6 +433,24 @@ fn unconfirmed(what: &str) -> ! {
 }
 
 impl Connector {
+    /// VZ's state of the VM now.
+    pub(crate) fn state(&self) -> State {
+        let mut state = State::Other;
+        self.on_queue(|machine| {
+            // SAFETY: on the VM's queue.
+            state = match unsafe { machine.vm.state() } {
+                VZVirtualMachineState::Stopped => State::Stopped,
+                VZVirtualMachineState::Error => State::Error,
+                VZVirtualMachineState::Running => State::Running,
+                VZVirtualMachineState::Paused
+                | VZVirtualMachineState::Pausing
+                | VZVirtualMachineState::Resuming => State::Paused,
+                _ => State::Other,
+            };
+        });
+        state
+    }
+
     /// Dial a guest listener through VZ and retain the connection handle for
     /// the VM's life. The returned stream is nonblocking.
     pub(crate) fn dial(

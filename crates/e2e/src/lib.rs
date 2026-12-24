@@ -390,7 +390,7 @@ impl TestEnv {
 
 /// Run `work` on its own thread, so a panic or a deadline in it never
 /// panics a Drop.
-fn in_drop(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
+pub fn in_drop(work: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
     let (send, done) = mpsc::channel();
     thread::spawn(move || {
         let _ = send.send(work());
@@ -514,8 +514,23 @@ impl Client {
         }
     }
 
-    /// The command's next stdout line, waited for within the command
-    /// timeout.
+    /// The same for a command whose stderr the test reads, not its stdout.
+    pub fn spawn_stderr(mut command: Command) -> Client {
+        let mut child = spawn(
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+        );
+        let lines = forward_lines(child.stderr.take().expect("client stderr"));
+        Client {
+            stdin: None,
+            child,
+            lines,
+        }
+    }
+
+    /// The command's next line, waited for within the command timeout.
     pub fn line(&self) -> String {
         self.lines
             .recv_timeout(COMMAND)

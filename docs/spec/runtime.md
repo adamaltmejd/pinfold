@@ -36,7 +36,7 @@ An abnormal end leaves its claim in place; pinfold recovers nothing automaticall
 
 ### Pause
 
-The owner pauses a box's VM through VZ while the host is low on disk space ([storage.md](storage.md#low-host-space)). The guest and its clock stand still; connections stay open, and no heartbeat is sent. On resume the clock catches up ([Time](#time)).
+The owner pauses a box's VM through VZ while the host is low on disk space ([storage.md](storage.md#low-host-space)). VZ's own state decides, at every read, so a pause or resume VZ refuses is tried again. The guest and its clock stand still; connections stay open, and no heartbeat is sent. On resume the clock catches up ([Time](#time)).
 
 - A new exec waits, and its client prints why on stderr; it never runs if the client leaves first. `box stat` fails, saying why. A command already running stalls without a message.
 - A stop resumes the VM before the unmount and does not pause it again.

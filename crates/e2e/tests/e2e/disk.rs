@@ -3,15 +3,15 @@
 //! and its box pauses before the Mac volume is full; export writes only a new destination.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::thread;
 
 use e2e::{
-    BoxUp, COMMAND, TestEnv, base_image, box_name, hold_maintenance, json_lines, run, spawn,
+    BoxUp, COMMAND, Client, TestEnv, base_image, box_name, hold_maintenance, in_drop, json_lines,
+    run,
 };
 use serde_json::{Value, json};
 
@@ -81,10 +81,12 @@ impl Volume {
         hdiutil(&create, &image);
         let at = env.state_home().to_str().unwrap();
         hdiutil(&["attach", "-nobrowse", "-mountpoint", at], &image);
+        // It owns the mount before anything else can fail.
+        let volume = Volume(env.state_home().to_path_buf());
         // Spend the new root's daily pass now.
         let _hold = hold_maintenance();
         run(env.command().args(["disk", "list", "--json"]), COMMAND).ok("pinfold disk list");
-        Volume(env.state_home().to_path_buf())
+        volume
     }
 
     /// Leave 4 GiB free, below the 5 GiB at which boxes pause. The space is
@@ -113,19 +115,23 @@ impl Volume {
 
 impl Drop for Volume {
     fn drop(&mut self) {
-        let _ = Command::new("hdiutil")
-            .args(["detach", "-force"])
-            .arg(&self.0)
-            .status();
+        let mut detach = Command::new("hdiutil");
+        detach.args(["detach", "-force"]).arg(&self.0);
+        if let Err(error) = in_drop(move || match run(&mut detach, COMMAND) {
+            out if out.code == 0 => Ok(()),
+            out => Err(format!("{out:?}")),
+        }) {
+            eprintln!("e2e: {} is still mounted: {error}", self.0.display());
+        }
     }
 }
 
 /// At zero free space on the Mac, VZ fails a box's writes behind its page
 /// cache, so a box must stop running before that.
 fn pauses_before_the_mac_is_full() {
-    // Sabotage (not run): in core/runtime/vz/boxes.rs's `watch_vm`, drop the
-    // `guard_space` call. The box then never reports its pause.
-    // Sabotage (not run): in its `down`, drop `keep_awake`. The stop of the
+    // Sabotage (run): in core/runtime/vz/boxes.rs's `watch_vm`, drop the
+    // `space.check` call. The box then never reports its pause.
+    // Sabotage (run): in its `down`, drop `keep_awake`. The stop of the
     // paused box then fails its unmount and exits 1.
     let env = TestEnv::new("disk-full");
     let volume = Volume::new(&env);
@@ -133,36 +139,30 @@ fn pauses_before_the_mac_is_full() {
     let name = box_name("full");
     // A command the paused box holds back, once its client says so.
     let held = |text: &str| {
-        let mut child = spawn(
-            env.command()
-                .args(["box", "exec", &name, "--"])
-                .args(["sh", "-c", &format!("echo {text} >> /data/file")])
-                .stdin(Stdio::null())
-                .stderr(Stdio::piped()),
-        );
-        let mut line = String::new();
-        BufReader::new(child.stderr.as_mut().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        assert!(!line.is_empty(), "{text} ran in a paused box");
-        child
+        let mut command = env.command();
+        command.args(["box", "exec", &name, "--"]).args([
+            "sh",
+            "-c",
+            &format!("echo {text} >> /data/file"),
+        ]);
+        let client = Client::spawn_stderr(command);
+        client.line();
+        client
     };
     let up = env.up(&spec(&name, &disk, false));
     volume.fill();
     up.reported();
-    let mut first = held("first");
+    let first = held("first");
     volume.clear();
     // Control: the held command runs once space is back.
-    assert!(first.wait().unwrap().success());
+    assert_eq!(first.finish(), 0);
 
     // Stopping is how a user frees space, so it works while paused, and
     // keeps the write the box never synced. A command whose client left
     // before the box resumed never runs.
     volume.fill();
     up.reported();
-    let mut second = held("second");
-    second.kill().unwrap();
-    second.wait().unwrap();
+    drop(held("second"));
     drop(up);
     volume.clear();
     let _up = env.up(&spec(&name, &disk, true));

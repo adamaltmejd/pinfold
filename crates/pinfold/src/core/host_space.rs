@@ -39,6 +39,13 @@ pub(crate) fn paused() -> String {
     )
 }
 
+/// VZ refused the pause.
+pub(crate) fn unpaused(error: &str) -> String {
+    format!(
+        "The box could not be paused ({error}), and the Mac volume holding box disks is nearly full: at zero, boxes lose writes. {FREEING}"
+    )
+}
+
 fn low(free: u64) -> Option<String> {
     (free < LOW).then(|| {
         format!(
