@@ -36,7 +36,7 @@ use crate::core::r#box::Signals;
 use crate::core::runtime::{self, ExecContext};
 use crate::core::{clean, ownership, runs};
 use crate::formatting::terminal_text;
-use crate::pi::session_snapshot::{OpValues, Resolved, Snapshot};
+use crate::pi::session_snapshot::{Resolved, Snapshot};
 use crate::pi::session_wire::{self as wire, Intent, Reply, Request};
 use crate::pi::{launch, rex, state};
 
@@ -236,7 +236,7 @@ async fn admit(project: &str, intent: Intent, signals: &mut Signals) -> io::Resu
                 project: project.to_string(),
                 intent,
                 snapshot: resolved.snapshot,
-                op_values: OpValues::new(&resolved.values),
+                op_values: resolved.values.op_values(),
             },
         )
         .await;

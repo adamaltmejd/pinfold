@@ -84,9 +84,8 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         let setup_cancel = Arc::new(AtomicBool::new(false));
         let setup_flag = setup_cancel.clone();
         let setup_project = project.clone();
-        let values = snapshot.values(op_values).map_err(|_| protocol())?;
         let mut resolving = tokio::task::spawn_blocking(move || {
-            crate::core::process::with_cancellation(setup_flag, || Snapshot::resolve(&setup_project, Some(values), true))
+            crate::core::process::with_cancellation(setup_flag, || Snapshot::resolve(&setup_project, Some(op_values), true))
         });
         let setup = loop { tokio::select! {
             biased;

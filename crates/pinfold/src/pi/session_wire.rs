@@ -1,5 +1,6 @@
 //! Private owner admission framing. Payloads never appear in diagnostics.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::os::fd::AsFd;
 use std::time::Duration;
@@ -8,7 +9,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::core::r#box::DISKS_UNCLEAN;
-use crate::pi::session_snapshot::{OpValues, Snapshot};
+use crate::pi::session_snapshot::Snapshot;
 
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
@@ -27,7 +28,9 @@ pub(crate) enum Request {
         project: String,
         intent: Intent,
         snapshot: Snapshot,
-        op_values: OpValues,
+        /// The `op` values the starting client read, by reference. Beside
+        /// the snapshot, so no admission compares them.
+        op_values: BTreeMap<String, String>,
     },
     Join {
         project: String,
