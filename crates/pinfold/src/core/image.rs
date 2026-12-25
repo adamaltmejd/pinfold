@@ -119,8 +119,8 @@ pub struct Built {
 }
 
 /// Reuse a fresh managed profile or project stage without booting a builder
-/// when its recipe hash, base id, verified OCI layout and (when `convert` is
-/// requested) verified runnable root match `:latest`.
+/// when its recipe hash, base id and (when `convert` is requested) complete
+/// runnable root match `:latest`.
 pub fn reuse(
     source: &Source,
     containerfile: &[u8],

@@ -143,7 +143,7 @@ pub fn receive_root(
         if kind != b'D' || header.digest.is_some() || header.size == 0 || header.size > ROOT_BYTES {
             return Err(invalid("image-output: root frame or size limit"));
         }
-        let digest = copy_hashed(stream, &mut file, header.size, None)?;
+        let digest = copy_hashed(stream, &mut file, header.size)?;
         let (kind, bytes) = frame_header(stream)?;
         if kind != b'E' {
             return Err(invalid("image-output: missing root success"));
@@ -202,7 +202,7 @@ pub fn receive(
                     }
                     indexed = true;
                     let mut file = new_file(&staging.join("index.json"))?;
-                    copy_hashed(stream, &mut file, header.size, None)?;
+                    copy_hashed(stream, &mut file, header.size)?;
                     file
                 }
                 (b'B', Some(digest)) if indexed => {
@@ -213,7 +213,9 @@ pub fn receive(
                         return Err(invalid("image-output: duplicate object or object limit"));
                     }
                     let mut file = new_file(&path)?;
-                    copy_checked(stream, &mut file, header.size, digest, None)?;
+                    if copy_hashed(stream, &mut file, header.size)? != *digest {
+                        return Err(invalid("image-output: digest mismatch"));
+                    }
                     file
                 }
                 _ => return Err(invalid("image-output: unexpected frame")),
@@ -223,7 +225,7 @@ pub fn receive(
         if !indexed {
             return Err(invalid("image-output: missing index"));
         }
-        let verified = validate(staging, &objects, expected, true, None)?;
+        let verified = validate(staging, &objects, expected)?;
         let mut layout = new_file(&staging.join("oci-layout"))?;
         layout.write_all(b"{\"imageLayoutVersion\":\"1.0.0\"}")?;
         layout.sync_all()?;
@@ -242,32 +244,16 @@ fn invalid_json(error: serde_json::Error) -> io::Error {
     invalid(format!("image-output: invalid JSON: {error}"))
 }
 
-fn copy_checked(
-    source: &mut impl Read,
-    destination: &mut impl Write,
-    size: u64,
-    digest: &str,
-    cancel: Option<&AtomicBool>,
-) -> io::Result<()> {
-    digest_hex(digest)?;
-    if copy_hashed(source, destination, size, cancel)? != digest {
-        return Err(invalid("image-output: digest mismatch"));
-    }
-    Ok(())
-}
-
 /// Copies exactly `size` bytes and returns their `sha256:` digest.
 fn copy_hashed(
     source: &mut impl Read,
     destination: &mut impl Write,
     size: u64,
-    cancel: Option<&AtomicBool>,
 ) -> io::Result<String> {
     let mut hash = digest::Context::new(&digest::SHA256);
     let mut remaining = size;
     let mut buffer = [0u8; 64 << 10];
     while remaining != 0 {
-        cancel.map_or(Ok(()), check_cancel)?;
         let take = remaining.min(buffer.len() as u64) as usize;
         source.read_exact(&mut buffer[..take])?;
         destination.write_all(&buffer[..take])?;
@@ -395,10 +381,7 @@ fn validate(
     directory: &Path,
     objects: &BTreeMap<String, u64>,
     expected: &BTreeMap<String, String>,
-    normalize: bool,
-    cancel: Option<&AtomicBool>,
 ) -> io::Result<Verified> {
-    cancel.map_or(Ok(()), check_cancel)?;
     let index_metadata = fs::symlink_metadata(directory.join("index.json"))?;
     if !index_metadata.is_file() || index_metadata.len() > JSON_MAX {
         return Err(invalid("image-output: index limit"));
@@ -454,7 +437,6 @@ fn validate(
         return Err(invalid("image-output: invalid image configuration"));
     }
     for (layer, diff_id) in layers.iter().zip(&diff_ids) {
-        cancel.map_or(Ok(()), check_cancel)?;
         if !matches!(
             layer.media_type.as_str(),
             "application/vnd.oci.image.layer.v1.tar"
@@ -489,17 +471,14 @@ fn validate(
             Ok((name.to_string(), value.to_string()))
         })
         .collect::<io::Result<Vec<_>>>()?;
-    if normalize {
-        // Exporter index annotations vary independently of runnable identity.
-        let canonical = canonical_index(&runnable.digest, runnable.size)?;
-        cancel.map_or(Ok(()), check_cancel)?;
-        let mut index_file = File::options()
-            .write(true)
-            .truncate(true)
-            .open(directory.join("index.json"))?;
-        index_file.write_all(&canonical)?;
-        index_file.sync_all()?;
-    }
+    // Exporter index annotations vary independently of runnable identity.
+    let canonical = canonical_index(&runnable.digest, runnable.size)?;
+    let mut index_file = File::options()
+        .write(true)
+        .truncate(true)
+        .open(directory.join("index.json"))?;
+    index_file.write_all(&canonical)?;
+    index_file.sync_all()?;
     Ok(Verified {
         id: runnable.digest.clone(),
         labels: config.labels,
@@ -681,8 +660,7 @@ pub fn resolve_leased(reference: &str) -> io::Result<Result<(ImageInfo, Flock<Fi
 }
 
 /// The completed opaque root and image environment. This never converts.
-/// Start checks file type and size only; reuse by a build verifies the
-/// root's SHA-256 (Image preparation).
+/// It checks the root's file type and size only.
 pub fn root(id: &str) -> io::Result<(PathBuf, Vec<(String, String)>)> {
     let catalog = read_catalog()?;
     let image = catalog
@@ -712,116 +690,51 @@ fn check_root(id: &str, image: &Image) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-fn verify_root(
-    id: &str,
-    image: &Image,
-    cancel: Option<&AtomicBool>,
-) -> io::Result<(PathBuf, String, u64)> {
-    let path = check_root(id, image)?;
-    let (_, root_sha, root_bytes) = image.root().expect("checked root");
-    let mut file = File::open(&path)?;
-    copy_checked(&mut file, &mut io::sink(), root_bytes, root_sha, cancel)?;
-    Ok((path, root_sha.to_string(), root_bytes))
-}
-
-/// Reuse only a complete verified representation of this manifest and exact
-/// converter recipe. Missing or damaged output requires a fresh conversion.
+/// The root this manifest was converted to with this exact recipe, unless it
+/// is missing or not of its recorded size.
 pub fn complete_root(id: &str, recipe: &str) -> io::Result<Option<(PathBuf, String, u64)>> {
     let catalog = read_catalog()?;
-    let Some(image) = catalog
+    Ok(catalog
         .images
         .get(id)
         .filter(|image| image.recipe.as_deref() == Some(recipe))
-    else {
-        return Ok(None);
-    };
-    match verify_root(id, image, None) {
-        Ok(verified) => Ok(Some(verified)),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-            ) =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(error),
-    }
+        .and_then(|image| {
+            let path = check_root(id, image).ok()?;
+            let (_, root_sha, root_bytes) = image.root()?;
+            Some((path, root_sha.to_string(), root_bytes))
+        }))
 }
 
 /// Reuse a managed profile or project stage whose `:latest` already has the
-/// expected recipe hash, base id, verified OCI layout and, when `convert` is
-/// requested, a verified root for the current converter recipe.
+/// expected recipe hash, base id and, when `convert` is requested, a complete
+/// root for the current converter recipe.
 pub fn reuse_managed(
     repository: &str,
     expected_hash: &str,
     expected_base: &str,
     convert: bool,
 ) -> io::Result<Option<crate::core::image::Built>> {
-    if !store()?.join("catalog.json").exists() {
+    let latest = format!("{repository}:latest");
+    let mut catalog = read_catalog()?;
+    let Some((id, image)) = catalog
+        .references
+        .get(&latest)
+        .and_then(|id| catalog.images.remove_entry(id))
+    else {
+        return Ok(None);
+    };
+    let label = |name| image.labels.get(name).map(String::as_str);
+    if label(crate::core::image::CONTAINERFILE_LABEL) != Some(expected_hash)
+        || label(crate::core::clean::BASE_LABEL).unwrap_or("") != expected_base
+        || convert && complete_root(&id, &super::job::converter_recipe())?.is_none()
+    {
         return Ok(None);
     }
-    let latest = format!("{repository}:latest");
-    let candidate = {
-        let _lock = startup_lock("catalog")?;
-        let catalog = read_catalog()?;
-        let Some(id) = catalog.references.get(&latest).cloned() else {
-            return Ok(None);
-        };
-        let Some(image) = catalog.images.get(&id) else {
-            return Ok(None);
-        };
-        let hash = image
-            .labels
-            .get(crate::core::image::CONTAINERFILE_LABEL)
-            .map(String::as_str);
-        let base = image
-            .labels
-            .get(crate::core::clean::BASE_LABEL)
-            .map_or("", String::as_str);
-        if hash != Some(expected_hash) || base != expected_base {
-            return Ok(None);
-        }
-        if convert && image.recipe.as_deref() != Some(&super::job::converter_recipe()) {
-            return Ok(None);
-        }
-        let guard = startup_lock(&id)?;
-        (id, image.clone(), guard)
-    };
-    let (id, image, _guard) = candidate;
-    let layout = image_dir(&id)?.join("oci");
-    let cancel = AtomicBool::new(false);
-    let check = verify_stored_layout(
-        &layout,
-        &id,
-        &image.labels,
-        &image.env,
-        &cancel,
-        "image-store: existing OCI identity mismatch",
-    )
-    .and_then(|()| {
-        if convert {
-            verify_root(&id, &image, Some(&cancel)).map(|_| ())
-        } else {
-            Ok(())
-        }
-    });
-    match check {
-        Ok(()) => Ok(Some(crate::core::image::Built {
-            latest,
-            id,
-            labels: image.labels,
-        })),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-            ) =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(error),
-    }
+    Ok(Some(crate::core::image::Built {
+        latest,
+        id,
+        labels: image.labels,
+    }))
 }
 
 /// Once the catalog rename succeeds, the build is visible. Later cancellation
@@ -859,69 +772,9 @@ fn commit(catalog: &Catalog, cancel: Option<&AtomicBool>) -> io::Result<Option<S
     Ok(durability_error)
 }
 
-fn verify_layout(
-    path: &Path,
-    expected: &BTreeMap<String, String>,
-    cancel: Option<&AtomicBool>,
-) -> io::Result<Verified> {
-    cancel.map_or(Ok(()), check_cancel)?;
-    for directory in [
-        path.to_path_buf(),
-        path.join("blobs"),
-        path.join("blobs/sha256"),
-    ] {
-        if !fs::symlink_metadata(directory)?.is_dir() {
-            return Err(invalid("image-store: invalid OCI layout directory"));
-        }
-    }
-    let layout_path = path.join("oci-layout");
-    let layout_metadata = fs::symlink_metadata(&layout_path)?;
-    if !layout_metadata.is_file()
-        || layout_metadata.len() > HEADER_MAX as u64
-        || fs::read(layout_path)? != b"{\"imageLayoutVersion\":\"1.0.0\"}"
-    {
-        return Err(invalid("image-store: invalid OCI layout version"));
-    }
-    let mut objects = BTreeMap::new();
-    let mut total = fs::symlink_metadata(path.join("index.json"))?.len();
-    for entry in fs::read_dir(path.join("blobs/sha256"))? {
-        cancel.map_or(Ok(()), check_cancel)?;
-        let entry = entry?;
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| invalid("image-store: invalid object name"))?;
-        let digest = format!("sha256:{name}");
-        digest_hex(&digest)?;
-        let metadata = fs::symlink_metadata(entry.path())?;
-        total = total
-            .checked_add(metadata.len())
-            .filter(|total| *total <= OCI_BYTES)
-            .ok_or_else(|| invalid("image-store: payload limit"))?;
-        if !metadata.is_file() || objects.len() >= OBJECT_MAX {
-            return Err(invalid("image-store: invalid object or object limit"));
-        }
-        copy_checked(
-            &mut File::open(entry.path())?,
-            &mut io::sink(),
-            metadata.len(),
-            &digest,
-            cancel,
-        )?;
-        objects.insert(digest, metadata.len());
-    }
-    validate(path, &objects, expected, false, cancel)
-}
-
 /// Install immutable verified OCI bytes and a completed conversion before
 /// moving `name`, a repository's `latest`, to them in one atomic catalog
 /// generation. The image it named before is [`collect_unreferenced`]'s.
-///
-/// The heavy hashing runs outside the exclusive catalog lock while a
-/// per-image shared lease blocks `remove` and `collect_unreferenced` for this
-/// id. No caller ever blocks on an exclusive image lease (`leased` is
-/// non-blocking), so acquiring the exclusive catalog lock while holding the
-/// shared image lease cannot deadlock.
 pub fn publish(
     verified: Verified,
     root: Option<(&Path, &str, u64, &str)>,
@@ -954,76 +807,32 @@ pub fn publish(
         image.root_sha = Some(root_sha.to_string());
         image.root_bytes = Some(root_bytes);
     }
-    directory(&store()?)?;
-    let _lease = {
-        let _shared = lock("catalog", FlockArg::LockShared)?;
-        check_cancel(cancel)?;
-        lock(&verified.id, FlockArg::LockShared)?
-    };
-    let target = image_dir(&verified.id)?;
-    directory(&target)?;
-    let layout = target.join("oci");
-    let verify_existing = |id: &str, image: &Image| {
-        verify_stored_layout(
-            &layout,
-            id,
-            &image.labels,
-            &image.env,
-            cancel,
-            "image-store: existing OCI identity mismatch",
-        )
-    };
-    let mut layout_verified = false;
-    if layout.exists() {
-        verify_existing(&verified.id, &image)?;
-        layout_verified = true;
-    }
-    // A fresh root is the host's own hashed and synced file, in this cache;
-    // a reused one is already in place.
-    let fresh_root = match root {
-        Some((source, root_sha, _, recipe)) => {
-            let dest = root_path(&verified.id, recipe, root_sha)?;
-            match verify_root(&verified.id, &image, Some(cancel)) {
-                Ok(_) => None,
-                Err(error)
-                    if source != dest
-                        && matches!(
-                            error.kind(),
-                            io::ErrorKind::NotFound | io::ErrorKind::InvalidData
-                        ) =>
-                {
-                    Some((source, dest))
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        None => None,
-    };
     check_cancel(cancel)?;
     let _lock = lock("catalog", FlockArg::LockExclusive)?;
     check_cancel(cancel)?;
     let mut catalog = read_catalog()?;
-    if !layout.exists() {
-        // The receipt's layout contains only host-created fixed names.
-        fs::rename(&verified.directory, &layout)?;
-        File::open(&target)?.sync_all()?;
-    } else {
-        if !layout_verified {
-            verify_existing(&verified.id, &image)?;
-        }
-        fs::remove_dir_all(&verified.directory)?;
+    let target = image_dir(&verified.id)?;
+    directory(&target)?;
+    let layout = target.join("oci");
+    // The received bytes replace what the store has of this image, which may
+    // be damaged. Only a build reads a layout, and this is the one running.
+    if layout.exists() {
+        fs::rename(&layout, verified.directory.with_extension("replaced"))?;
     }
-    if let Some((source, dest)) = fresh_root {
-        check_cancel(cancel)?;
-        fs::rename(source, dest)?;
-        File::open(&target)?.sync_all()?;
-    } else if root.is_none()
-        && let Some(existing) = catalog.images.get(&verified.id)
-    {
+    fs::rename(&verified.directory, &layout)?;
+    if let Some((source, root_sha, _, recipe)) = root {
+        let dest = root_path(&verified.id, recipe, root_sha)?;
+        if source != dest {
+            fs::rename(source, dest)?;
+        }
+        // Nothing held a reused root since it was found.
+        check_root(&verified.id, &image)?;
+    } else if let Some(existing) = catalog.images.get(&verified.id) {
         image.recipe = existing.recipe.clone();
         image.root_sha = existing.root_sha.clone();
         image.root_bytes = existing.root_bytes;
     }
+    File::open(&target)?.sync_all()?;
     // An unchanged image starts its grace again.
     File::open(&target)?.set_modified(SystemTime::now())?;
     // Any other tag, as 0.26.0 made for every build, would hold its image
@@ -1047,71 +856,41 @@ pub struct Bases {
     pub images: Vec<(String, PathBuf, Flock<File>)>,
 }
 
-/// Lease and verify every image whose reference `recipe` spells out. This is
-/// a superset of what the build reads: BuildKit never loads an unused
-/// context. `bound`, a managed build's reference and recorded id, replaces
-/// whatever that reference names by now.
+/// Lease every image whose reference `recipe` spells out. This is a superset
+/// of what the build reads: BuildKit never loads an unused context. `bound`,
+/// a managed build's reference and recorded id, replaces whatever that
+/// reference names by now.
 pub fn lease_bases(
     recipe: &str,
     bound: Option<(String, String)>,
     cancel: &AtomicBool,
 ) -> io::Result<Bases> {
     let mut names = BTreeMap::new();
-    let mut leased = BTreeMap::new();
-    {
-        let _lock = lock("catalog", FlockArg::LockShared)?;
-        let mut catalog = read_catalog()?;
-        for (reference, id) in catalog.references {
-            let name = reference.strip_suffix(":latest").unwrap_or(&reference);
-            // `image-a` is not spelled out by `image-ab`.
-            if recipe.match_indices(name).any(|(at, _)| {
-                !recipe[at + name.len()..]
-                    .starts_with(|next: char| next.is_ascii_alphanumeric() || "._-".contains(next))
-            }) {
-                names.insert(name.to_string(), id);
-            }
-        }
-        names.extend(bound);
-        for id in names.values() {
-            check_cancel(cancel)?;
-            if leased.contains_key(id) {
-                continue;
-            }
-            let image = catalog.images.remove(id).ok_or_else(|| {
-                invalid("image-base-changed: the selected local image beneath is no longer present")
-            })?;
-            leased.insert(id.clone(), (image, lock(id, FlockArg::LockShared)?));
+    let mut images = Vec::new();
+    let _lock = lock("catalog", FlockArg::LockShared)?;
+    let catalog = read_catalog()?;
+    for (reference, id) in catalog.references {
+        let name = reference.strip_suffix(":latest").unwrap_or(&reference);
+        // `image-a` is not spelled out by `image-ab`.
+        if recipe.match_indices(name).any(|(at, _)| {
+            !recipe[at + name.len()..]
+                .starts_with(|next: char| next.is_ascii_alphanumeric() || "._-".contains(next))
+        }) {
+            names.insert(name.to_string(), id);
         }
     }
-    let mut images = Vec::with_capacity(leased.len());
-    for (id, (image, lease)) in leased {
-        let layout = image_dir(&id)?.join("oci");
-        verify_stored_layout(
-            &layout,
-            &id,
-            &image.labels,
-            &image.env,
-            cancel,
-            "image-store: local base OCI identity mismatch",
-        )?;
-        images.push((id, layout, lease));
+    names.extend(bound);
+    for id in names.values().collect::<BTreeSet<_>>() {
+        check_cancel(cancel)?;
+        if !catalog.images.contains_key(id) {
+            return Err(invalid(
+                "image-base-changed: the selected local image beneath is no longer present",
+            ));
+        }
+        let lease = lock(id, FlockArg::LockShared)?;
+        images.push((id.clone(), image_dir(id)?.join("oci"), lease));
     }
     Ok(Bases { names, images })
-}
-
-fn verify_stored_layout(
-    layout: &Path,
-    id: &str,
-    labels: &BTreeMap<String, String>,
-    env: &[(String, String)],
-    cancel: &AtomicBool,
-    mismatch: &str,
-) -> io::Result<()> {
-    let existing = verify_layout(layout, labels, Some(cancel))?;
-    if existing.id != id || existing.labels != *labels || existing.env != env {
-        return Err(invalid(mismatch));
-    }
-    Ok(())
 }
 
 /// Remove a reference if it names image `id`. Returns false for the last

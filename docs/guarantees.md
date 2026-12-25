@@ -151,8 +151,8 @@ each test's sabotage lives in its comment. See
 - **Contract:** `clean` never removes a project's state or disks, configuration
   files, the current image of a project whose state remains, or an image a box
   uses, and `clean --dry-run` removes nothing. `rm` removes only the project it
-  names (never `PINFOLD_PROJECT`'s), only once confirmed, never a live one, and
-  keeps its configuration.
+  names (never `PINFOLD_PROJECT`'s) and images no name points to and nothing
+  uses, only once confirmed, never a live project, and keeps its configuration.
 - **Scenario:**
   - Setup: a kept project with a live box and no clients (its image a retired
     profile's), beside an idle project with a project image and its agent image,

@@ -33,7 +33,7 @@ pub struct Box {
     /// The box's generation, which names its run records.
     pub run_id: String,
     /// Declared before the claim, so it is released before the box's name is
-    /// free: a caller that saw the box end can delete its image.
+    /// free: whoever waits for the name can delete the image.
     _image_lease: nix::fcntl::Flock<std::fs::File>,
     ownership: ownership::Claim,
     /// The spec's disks, recorded clean once `down` removes the box.
