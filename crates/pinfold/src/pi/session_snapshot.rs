@@ -3,13 +3,12 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::core::image;
-use crate::core::login::MAX_OP_VALUE;
 use crate::core::plan::{self, Env, MountKind, Plan, Source, Values, memory_mib};
 use crate::dirs;
 use crate::pi::config::Config;
@@ -150,25 +149,6 @@ pub(crate) struct Snapshot {
     env_values: BTreeMap<String, Option<Bytes>>,
 }
 
-/// The `op` values a starting client read, by reference. They travel beside
-/// its snapshot in the bootstrap request only, so no admission compares
-/// them and no joining client needs them. A list, not a map, so the owner
-/// sees a repeated reference rather than a decoder's choice of one.
-#[derive(Default, Serialize, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct OpValues(Vec<(String, Bytes)>);
-
-impl OpValues {
-    pub(crate) fn new(values: &Values) -> OpValues {
-        OpValues(
-            values
-                .op_values()
-                .map(|(reference, value)| (reference.to_string(), Bytes::new(value.as_bytes())))
-                .collect(),
-        )
-    }
-}
-
 pub(crate) struct Resolved {
     pub(crate) snapshot: Snapshot,
     pub(crate) config: Config,
@@ -208,107 +188,15 @@ impl Snapshot {
         fixed.chain(sources).collect()
     }
 
-    /// The values a starting client sent, decoded: its snapshot's `from`
-    /// values and the `op` values beside it, the table the owner starts the
-    /// box with. That client refused any unset variable, failed read and
-    /// malformed name or reference, so a declared source without a value,
-    /// such a name or reference, a NUL value, or an empty or non-UTF-8 `op`
-    /// value fails.
-    pub(crate) fn values(&self, op: OpValues) -> io::Result<Values> {
-        let invalid = || io::Error::other("invalid encoded environment");
-        let decode = |source: Source, value: Option<&Bytes>| {
-            let value = crate::core::decode_hex(value.ok_or_else(invalid)?.0.as_bytes())?;
-            let valid = match &source {
-                Source::From(name) => {
-                    matches!(Source::declared(name), Ok(Source::From(_)))
-                }
-                Source::Op(reference) => {
-                    matches!(Source::declared(reference), Ok(Source::Op(_)))
-                        && !value.is_empty()
-                        && value.len() <= MAX_OP_VALUE
-                        && std::str::from_utf8(&value).is_ok()
-                }
-            };
-            if !valid || value.contains(&0) {
-                return Err(invalid());
-            }
-            Ok((source, OsString::from_vec(value)))
-        };
-        // Each entry is decoded once; an env entry is one per box variable.
-        let routes = self
-            .route_values
-            .iter()
-            .map(|(from, value)| decode(Source::From(from.clone()), value.as_ref()));
-        let env = self
-            .env_names
-            .iter()
-            .filter_map(|(name, source)| match source {
-                EnvSource::From { name: from } => Some(decode(
-                    Source::From(from.clone()),
-                    self.env_values.get(name).and_then(Option::as_ref),
-                )),
-                EnvSource::Exact {} | EnvSource::Op { .. } => None,
-            });
-        // Exactly the declared references, each once.
-        let references: std::collections::BTreeSet<&str> =
-            op.0.iter()
-                .map(|(reference, _)| reference.as_str())
-                .collect();
-        let declared_op: std::collections::BTreeSet<&str> = self
-            .routes
-            .values()
-            .flat_map(|route| match route {
-                plan::Route::Inject(inject) => inject
-                    .headers
-                    .values()
-                    .map(|header| header.from.as_str())
-                    .collect(),
-                plan::Route::Login(login) => login.from.as_deref().into_iter().collect(),
-                plan::Route::Address(_) => Vec::new(),
-            })
-            .filter(|from| matches!(Source::declared(from), Ok(Source::Op(_))))
-            .chain(self.env_names.values().filter_map(|source| match source {
-                EnvSource::Op { reference } => Some(reference.as_str()),
-                EnvSource::Exact {} | EnvSource::From { .. } => None,
-            }))
-            .collect();
-        if references.len() != op.0.len() || references != declared_op {
-            return Err(invalid());
-        }
-        let op =
-            op.0.iter()
-                .map(|(reference, value)| decode(Source::Op(reference.clone()), Some(value)));
-        let values: BTreeMap<_, _> = routes.chain(env).chain(op).collect::<io::Result<_>>()?;
-        let has = |source: Result<Source, _>| source.is_ok_and(|s| values.contains_key(&s));
-        let declared = self.routes.values().all(|route| match route {
-            plan::Route::Inject(inject) => {
-                inject.headers.values().all(|header| has(header.source()))
-            }
-            // A login on the host's Codex login takes no `from`.
-            plan::Route::Login(login) => login.source().map_or(login.from.is_none(), has),
-            plan::Route::Address(_) => true,
-        }) && self.env_names.iter().all(|(name, source)| match source {
-            // An `op` value travels only in `op`, never in an env slot.
-            EnvSource::Op { reference } => {
-                values.contains_key(&Source::Op(reference.clone()))
-                    && self.env_values.get(name).is_none_or(Option::is_none)
-            }
-            EnvSource::Exact {} | EnvSource::From { .. } => true,
-        });
-        if !declared {
-            return Err(invalid());
-        }
-        Ok(Values::received(values))
-    }
-
-    /// Resolve the project's configuration. A client reads each `from`
-    /// value here, once, and a starting client its `op` values afterwards;
-    /// the owner passes the table its client sent. Only a `start` touches
-    /// folders on the host: a joining client compares them as
-    /// configured.
+    /// Resolve the project's configuration. Each `from`
+    /// value is read here, once: a client's from its caller's environment,
+    /// the owner's from the one its client gave it. A starting client reads
+    /// its `op` values afterwards and the owner passes them as `op`. Only a
+    /// `start` touches folders on the host: a joining client compares them
+    /// as configured.
     pub(crate) fn resolve(
         project: &str,
-        received: Option<Values>,
+        op: Option<BTreeMap<String, String>>,
         start: bool,
     ) -> io::Result<Resolved> {
         let roots = Roots::resolve()?;
@@ -320,11 +208,14 @@ impl Snapshot {
             launch::check_folder_guests(&config)?;
         }
         let plan = launch::build_plan(&config, project, &image)?;
+        let mut values = Values::read(&plan);
         // The owner compares snapshots before anything checks its table: a
-        // source edited since its client resolved is `config-changed`, and an
-        // equal snapshot names only sources its client checked.
-        let check = received.is_none();
-        let values = received.unwrap_or_else(|| Values::read(&plan));
+        // source edited since its client resolved is `config-changed`. The
+        // box start then refuses a source without a value.
+        let check = op.is_none();
+        if let Some(op) = op {
+            values.receive_op(op);
+        }
         // Only a start touches a folder on the host, and admits it before
         // the box layer reads its contents. The snapshot holds each host as
         // written, which a start requires to be its real path.

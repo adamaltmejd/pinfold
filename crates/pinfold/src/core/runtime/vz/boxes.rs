@@ -326,9 +326,9 @@ impl Box {
         })
     }
 
-    /// Answer the guest's boot: BOOT, the seeds' stream, then READY or
-    /// FAILED; then the box's environment over the exec port and the
-    /// memory stream over PID 1's. The boot listener closes at ready.
+    /// Answer the guest's boot: BOOT, the seeds' stream and the box's
+    /// environment, then READY or FAILED; then the memory stream over PID
+    /// 1's port. The boot listener closes at ready.
     pub async fn ready(&mut self) -> Result<(), String> {
         let (booted, boot) = self.booted.take().ok_or("the box already booted")?;
         let stream = tokio::select! {
@@ -341,7 +341,7 @@ impl Box {
         let connector = self.connector.clone();
         let cancel = self.boot_cancel.clone();
         self.handshake = Some(tokio::task::spawn_blocking(move || {
-            boot.run(stream, &connector, &cancel)?;
+            boot.run(stream, &cancel)?;
             memory_stream(&connector, &cancel)
         }));
         let joined = tokio::select! {

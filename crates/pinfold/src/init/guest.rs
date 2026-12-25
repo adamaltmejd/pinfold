@@ -6,9 +6,10 @@
 //! the root-owned work cgroup. PID 1 then keeps only `CAP_SYS_ADMIN` and
 //! `CAP_SYS_TIME`, reaps, sets the clock and answers the unmount at
 //! `down`. The exec service copies missing profile seeds from the boot
-//! connection and relays `127.0.0.1:3128` to the host's port 3128 when the
-//! box has a proxy, reports ready, and serves exec and stat. PID 1 reads no
-//! byte past BOOT.
+//! connection, reads the box's environment there, relays `127.0.0.1:3128`
+//! to the host's port 3128 when the box has a proxy, reports ready, and
+//! serves exec and stat. PID 1 reads no byte past BOOT, so it never holds
+//! the environment.
 //!
 //! Every connection carries frames: a kind byte, a u32 big-endian payload
 //! length, the payload. A payload's strings are a u32 length and bytes.
@@ -16,11 +17,10 @@
 //!
 //! - Boot (guest dials host port [`BOOT_PORT`]): host sends BOOT (see
 //!   `init/wire.rs` for the frame layout), then the home seeds' copy stream, if
-//!   any. The guest answers READY or FAILED (text).
+//!   any, then ENV (count u32, name and value each), the box's environment. The
+//!   guest answers READY or FAILED (text).
 //! - Exec (host dials guest [`EXEC_PORT`]): one request per connection.
-//!   ENV (count u32, name and value each) sets the box's environment once,
-//!   answered ENV_SET; an EXEC that arrives first waits for it. EXEC is
-//!   argv (count u32, strings), tty u8, the window (rows u16, cols u16, 0 when
+//!   EXEC is argv (count u32, strings), tty u8, the window (rows u16, cols u16, 0 when
 //!   unknown), the project directory or an empty string, then variables that
 //!   override the box's (count u32, name and value each), followed by STDIN,
 //!   STDIN_END, RESIZE (rows u16, cols u16) and OUTPUT_END (stream kind) frames.
@@ -46,7 +46,7 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{self, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -64,7 +64,7 @@ use super::exec_wire::{
 };
 use super::sys::{drop_bounding, pidfd_open, set_capabilities};
 use super::wire::{BootRequest, Fields};
-use super::{CLEAN, ENV_SET, EXEC_PORT, HEARTBEAT, READY, STAT, UNMOUNT};
+use super::{CLEAN, EXEC_PORT, HEARTBEAT, READY, STAT, UNMOUNT};
 
 const CAP_SYS_ADMIN: u32 = 21;
 const CAP_SYS_TIME: u32 = 25;
@@ -364,22 +364,29 @@ fn stop_discards(drives: &[String]) {
 /// [`become_box_user`].
 fn exec_service(request: &BootRequest, host: UnixStream, mut dropped: io::PipeReader) -> ! {
     let mut host = BufReader::new(host);
-    let started = (|| -> io::Result<(OwnedFd, Option<TcpListener>)> {
+    let started = (|| -> io::Result<(Vars, OwnedFd, Option<TcpListener>)> {
         become_box_user(request.uid, request.gid)?;
         if let Some(disk) = &request.seeded {
             super::pid1::receive_into(disk, &mut host, true).map_err(|error| {
                 io::Error::other(format!("copy into {}: {error}", disk.display()))
             })?;
         }
+        let (kind, payload) = read_frame(&mut host)?;
+        if kind != ENV {
+            return Err(io::Error::other(format!("expected ENV, got frame {kind}")));
+        }
+        let mut fields = Fields(&payload);
+        let env = decode_env(&mut fields)?;
+        fields.end()?;
         let exec = vsock_listen(EXEC_PORT)?;
         // Without a proxy nothing listens, so a request finds no listener.
         let relay = (request.relay)
             .then(|| TcpListener::bind(super::pid1::RELAY_LISTEN))
             .transpose()?;
-        Ok((exec, relay))
+        Ok((env, exec, relay))
     })();
     let mut host = host.into_inner();
-    let (exec, relay) = match started {
+    let (env, exec, relay) = match started {
         Ok(listeners) => listeners,
         Err(error) => fail(&mut host, &error),
     };
@@ -402,7 +409,7 @@ fn exec_service(request: &BootRequest, host: UnixStream, mut dropped: io::PipeRe
     }
     drop(host);
 
-    let env = Arc::new(Env::default());
+    let env = Arc::new(env);
     loop {
         if let Some(connection) = accept_host(&exec) {
             let env = Arc::clone(&env);
@@ -448,16 +455,12 @@ fn become_box_user(uid: u32, gid: u32) -> io::Result<()> {
     drop_to_user(uid, gid)
 }
 
-/// The box's environment, set once by `up` and held in memory.
-#[derive(Default)]
-struct Env {
-    vars: Mutex<Option<Vec<(OsString, OsString)>>>,
-    set: Condvar,
-}
+/// Environment variables: each name and value.
+type Vars = Vec<(OsString, OsString)>;
 
 /// Answer one request; a request that fails before its answer gets
 /// FAILED with the reason.
-fn serve(connection: UnixStream, env: &Env) {
+fn serve(connection: UnixStream, env: &Vars) {
     let Ok(mut failed) = connection.try_clone() else {
         return;
     };
@@ -466,31 +469,11 @@ fn serve(connection: UnixStream, env: &Env) {
     }
 }
 
-fn request(mut connection: UnixStream, env: &Env) -> io::Result<()> {
+fn request(mut connection: UnixStream, env: &Vars) -> io::Result<()> {
     let (kind, payload) = read_frame(&mut connection)?;
     match kind {
-        ENV => {
-            let mut fields = Fields(&payload);
-            let vars = decode_env(&mut fields)?;
-            fields.end()?;
-            let mut held = env.vars.lock().expect("env lock");
-            if held.is_some() {
-                return write_frame(&mut connection, FAILED, b"the environment is already set");
-            }
-            *held = Some(vars);
-            env.set.notify_all();
-            write_frame(&mut connection, ENV_SET, &[])
-        }
         STAT => write_frame(&mut connection, STAT, &stat()),
-        EXEC => {
-            let vars = env
-                .set
-                .wait_while(env.vars.lock().expect("env lock"), |vars| vars.is_none())
-                .expect("env lock")
-                .clone()
-                .unwrap_or_default();
-            exec(connection, &payload, vars)
-        }
+        EXEC => exec(connection, &payload, env.clone()),
         _ => write_frame(
             &mut connection,
             FAILED,
@@ -500,7 +483,7 @@ fn request(mut connection: UnixStream, env: &Env) -> io::Result<()> {
 }
 
 /// A frame's variables: their names and values.
-fn decode_env(fields: &mut Fields) -> io::Result<Vec<(OsString, OsString)>> {
+fn decode_env(fields: &mut Fields) -> io::Result<Vars> {
     (0..fields.u32()?)
         .map(|_| Ok((fields.os()?, fields.os()?)))
         .collect()
@@ -510,7 +493,7 @@ fn decode_env(fields: &mut Fields) -> io::Result<Vec<(OsString, OsString)>> {
 /// `oom_score_adj` 1000, and relay its stdio until it exits and its output
 /// ends. Project commands stop their process group when their client departs.
 /// `vars` is the box's environment for the child.
-fn exec(connection: UnixStream, payload: &[u8], vars: Vec<(OsString, OsString)>) -> io::Result<()> {
+fn exec(connection: UnixStream, payload: &[u8], vars: Vars) -> io::Result<()> {
     let mut fields = Fields(payload);
     let argv: Vec<OsString> = (0..fields.u32()?)
         .map(|_| fields.os())

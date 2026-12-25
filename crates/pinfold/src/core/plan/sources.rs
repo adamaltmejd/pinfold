@@ -57,23 +57,24 @@ pub struct Values {
 }
 
 impl Values {
-    /// A table of values another process read and sent.
-    pub(crate) fn received(values: BTreeMap<Source, OsString>) -> Values {
-        Values {
-            values,
-            failed: BTreeMap::new(),
-            op_read: true,
-        }
-    }
-
-    /// The `op` values, by reference.
-    pub(crate) fn op_values(&self) -> impl Iterator<Item = (&str, &OsStr)> {
+    /// The `op` values read, by reference.
+    pub(crate) fn op_values(&self) -> BTreeMap<String, String> {
         self.values
             .iter()
             .filter_map(|(source, value)| match source {
-                Source::Op(reference) => Some((reference.as_str(), value.as_os_str())),
+                Source::Op(reference) => Some((reference.clone(), value.to_str()?.to_owned())),
                 Source::From(_) => None,
             })
+            .collect()
+    }
+
+    /// Take the `op` values another process read. A reference it did not
+    /// send counts as read, so as missing.
+    pub(crate) fn receive_op(&mut self, read: BTreeMap<String, String>) {
+        self.op_read = true;
+        for (reference, value) in read {
+            self.values.insert(Source::Op(reference), value.into());
+        }
     }
 
     /// Each variable `plan` names, from this process's environment. A name

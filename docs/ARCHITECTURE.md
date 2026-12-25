@@ -123,8 +123,9 @@ model, the controls, and what is not protected.
 - **Secret placement:** no secret value in a kernel command line, VM configuration,
   image layer, disk, or persisted request (what a guest process writes is its own).
   Explicit `disk export` copies only user-requested bytes, never pinfold-forwarded
-  credentials or diagnostic payloads. Spec `env` reaches the guest only over the exec
-  connection after boot and stays in the exec service's memory.
+  credentials or diagnostic payloads. Spec `env` reaches the guest only on the boot
+  connection, where the exec service alone reads it, never PID 1, and stays in the
+  exec service's memory.
 - **Mounts & `/proc`:** VZ shares `readonly` directories read-only; the controls
   above stop box work from replacing guest mounts. Box work cannot list the exec
   service's `/proc/<pid>/fd`. See [spec/storage.md](spec/storage.md).

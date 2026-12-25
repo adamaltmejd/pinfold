@@ -3,18 +3,17 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use super::vsock;
-use super::vz::Connector;
 use crate::core::disk::{self, Directory, Seeding};
 use crate::core::pipe::Bounded;
 use crate::core::plan::{Env, MountKind, Plan, Values};
 use crate::core::proxy::{NO_PROXY, PROXY_URL};
 use crate::formatting::terminal_text;
-use crate::init::exec_wire::{FAILED, read_frame, write_frame};
+use crate::init::exec_wire::{ENV, FAILED, read_frame, write_frame};
 use crate::init::{BOOT, READY, wire};
 
 /// The VM size when the spec names none.
@@ -131,14 +130,9 @@ impl Boot {
         })
     }
 
-    /// Answer the guest's boot connection: BOOT, the seeds' stream, then
-    /// READY or FAILED; then the box's environment over the exec port.
-    pub(crate) fn run(
-        self,
-        stream: UnixStream,
-        guest: &Connector,
-        cancel: &AtomicBool,
-    ) -> io::Result<()> {
+    /// Answer the guest's boot connection: BOOT, the seeds' stream and the
+    /// box's environment, then READY or FAILED.
+    pub(crate) fn run(self, stream: UnixStream, cancel: &AtomicBool) -> io::Result<()> {
         stream.set_nonblocking(true)?;
         let mut transport = Bounded {
             stream: &stream,
@@ -151,31 +145,31 @@ impl Boot {
             if let Some(seeding) = &self.seeding {
                 disk::send_seeds(&seeding.relative, &seeding.seeds, &mut transport)?;
             }
-            Ok::<_, io::Error>(())
+            let mut env = Vec::new();
+            env.extend((self.env.len() as u32).to_be_bytes());
+            for (name, value) in &self.env {
+                wire::put(&mut env, name.as_bytes());
+                wire::put(&mut env, value.as_bytes());
+            }
+            write_frame(&mut transport, ENV, &env)
         })();
         // A guest that failed early has stopped reading; its FAILED says why.
         let answer = read_frame(&mut transport);
         match answer {
-            Ok((READY, _)) => sent?,
-            Ok((FAILED, text)) => {
-                return Err(io::Error::other(terminal_text(&String::from_utf8_lossy(
-                    &text,
-                ))));
-            }
-            Ok((kind, _)) => {
-                return Err(io::Error::other(format!(
-                    "the box answered boot with frame {kind}"
-                )));
-            }
+            Ok((READY, _)) => sent,
+            Ok((FAILED, text)) => Err(io::Error::other(terminal_text(&String::from_utf8_lossy(
+                &text,
+            )))),
+            Ok((kind, _)) => Err(io::Error::other(format!(
+                "the box answered boot with frame {kind}"
+            ))),
             Err(error) => {
                 sent?;
-                return Err(io::Error::other(format!(
+                Err(io::Error::other(format!(
                     "box exited before ready: {error}"
-                )));
+                )))
             }
         }
-        drop(stream);
-        vsock::set_env(guest, &self.env, cancel)
     }
 }
 

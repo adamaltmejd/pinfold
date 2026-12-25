@@ -632,7 +632,7 @@ pub fn list() -> io::Result<Vec<ImageInfo>> {
         .collect())
 }
 
-/// Resolve tags or an admitted runnable manifest digest locally.
+/// Resolve a reference or an admitted runnable manifest digest locally.
 pub fn resolve(reference: &str) -> io::Result<Option<ImageInfo>> {
     let catalog = read_catalog()?;
     let id = catalog

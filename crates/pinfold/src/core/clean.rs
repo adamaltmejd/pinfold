@@ -18,7 +18,7 @@ pub const PROFILE_LABEL: &str = "dev.pinfold.profile";
 /// The label naming a project source on an image, and the project on a box.
 pub const PROJECT_LABEL: &str = "dev.pinfold.project";
 /// The two labels naming a profile's or a project's source on an image. A
-/// caller's name lives only in its `localhost/pinfold/image-<NAME>` tags.
+/// caller's name lives only in its reference, `localhost/pinfold/image-<NAME>`.
 pub const FAMILY_LABELS: [&str; 2] = [PROFILE_LABEL, PROJECT_LABEL];
 /// The label recording the digest of the image an image was built from.
 pub const BASE_LABEL: &str = "dev.pinfold.base";
@@ -219,7 +219,7 @@ pub fn path_bytes(path: &Path) -> u64 {
     }
 }
 
-/// The `localhost/pinfold/` repository a reference tags.
+/// The `localhost/pinfold/` repository a reference names.
 fn repository(reference: &str) -> Option<&str> {
     let (repository, _) = reference.rsplit_once(':')?;
     repository
@@ -227,7 +227,7 @@ fn repository(reference: &str) -> Option<&str> {
         .then_some(repository)
 }
 
-/// The caller image name a reference tags, `localhost/pinfold/image-<NAME>:<tag>`.
+/// The caller image name in a reference, `localhost/pinfold/image-<NAME>:latest`.
 /// `None` for any other reference.
 fn caller_source(reference: &str) -> Option<&str> {
     repository(reference)?.strip_prefix("localhost/pinfold/image-")
@@ -258,10 +258,10 @@ pub fn managed_sources() -> io::Result<BTreeMap<(&'static str, String), bool>> {
     Ok(sources)
 }
 
-/// The tags of one source: a caller image name (`label` `None`), or a
+/// The named images of one source: a caller image name (`label` `None`), or a
 /// profile or project. A profile or a project, and the agent images built on
 /// them, carry `label = source`; a caller name lives only in its
-/// `localhost/pinfold/image-<NAME>` tags.
+/// reference, `localhost/pinfold/image-<NAME>`.
 pub fn source_images(label: Option<&str>, source: &str) -> io::Result<Vec<ImageInfo>> {
     let mut images = image::list_images()?;
     images.retain(|image| match label {

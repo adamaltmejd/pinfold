@@ -6,7 +6,7 @@ use std::io;
 
 use super::{human_size, println, usage};
 use crate::core::image::preparation::catalog;
-use crate::core::{absent_ok, clean, disk, ownership, runtime};
+use crate::core::{absent_ok, clean, disk, image, ownership, runtime};
 use crate::formatting::terminal_text;
 use crate::pi::{config, session, state};
 
@@ -76,15 +76,15 @@ pub fn rm(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     for disk in &disks {
         println!("  disk {}: {}", disk.name, human_size(disk.allocated));
     }
-    let mut tags: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut refs: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for image in &images {
-        tags.entry(&image.id).or_default().push(&image.reference);
+        refs.entry(&image.id).or_default().push(&image.reference);
     }
-    for (id, tags) in tags {
+    for (id, refs) in refs {
         let bytes = clean::path_bytes(&catalog::image_dir(id)?);
         println!(
             "  image {}: {}",
-            terminal_text(&tags.join(", ")),
+            terminal_text(&refs.join(", ")),
             human_size(bytes)
         );
     }
@@ -117,6 +117,11 @@ pub fn rm(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
         absent_ok(File::open(runtime::disks_dir()?).and_then(|dir| dir.sync_all()))?;
         for id in clean::remove_images(&images)?.in_use {
             println!("Kept image {id}: a box uses it; `pinfold clean` removes it later.");
+        }
+        // What a rebuild superseded under the project's box has no name to
+        // list it by. A failure leaves it to the daily pass.
+        if let Err(error) = image::collect_unreferenced() {
+            eprintln!("pinfold: maintenance: {error}");
         }
         clean::remove_paths(vec![state_dir])
     })();
