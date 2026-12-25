@@ -108,6 +108,8 @@ pub enum RefusalReason {
     Runtime,
     RuntimePath,
     ImageMissing,
+    /// A project start's only: `box up` expects no image id.
+    ImageChanged,
     NameInUse,
     Login,
     DiskInUse,
@@ -125,7 +127,13 @@ impl RefusalReason {
     /// Whether pinfold writes every detail of this reason itself, naming
     /// keys and paths only, never a tool's output.
     pub fn authored(self) -> bool {
-        matches!(self, RefusalReason::Spec | RefusalReason::Login)
+        matches!(
+            self,
+            RefusalReason::Spec
+                | RefusalReason::Login
+                | RefusalReason::ImageMissing
+                | RefusalReason::ImageChanged
+        )
     }
 
     /// The reason a token names, if it names one.
@@ -310,9 +318,12 @@ impl Box {
         })
         .await?;
         if expected_image.is_some_and(|expected| expected != identity.id) {
-            return Err(
-                io::Error::other("image-changed: selected image changed before startup").into(),
-            );
+            return Err(refused(
+                &plan,
+                RefusalReason::ImageChanged,
+                "the selected image was rebuilt while the box started; run the command again"
+                    .to_string(),
+            ));
         }
         let seeding = seeds
             .map(|seeds| home_disk(&plan, seeds))
