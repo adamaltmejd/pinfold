@@ -4,10 +4,11 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 
-use super::{print_table, project_config, usage};
+use super::{print_table, usage};
 use crate::core::profile::{self, Profile};
 use crate::dirs;
 use crate::formatting::terminal_text;
+use crate::project::config::Config;
 
 pub fn profile(args: &[String]) -> io::Result<i32> {
     match args.first().map(String::as_str) {
@@ -34,7 +35,7 @@ fn profile_list() -> io::Result<i32> {
     let selected = crate::project::state::optional_project(None, None)
         .ok()
         .flatten()
-        .and_then(|name| project_config(&name).ok())
+        .and_then(|name| Config::load(&name).ok())
         .map(|config| config.profile.name);
     let mut rows = vec![["", "PROFILE", "WHERE"].map(String::from).to_vec()];
     for name in names {

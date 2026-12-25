@@ -483,10 +483,6 @@ fn print_table(rows: &[Vec<String>]) {
     }
 }
 
-pub(super) fn project_config(project: &str) -> io::Result<Config> {
-    Config::load(project)
-}
-
 pub(crate) fn exit_code(status: ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     status

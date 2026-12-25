@@ -674,10 +674,8 @@ fn check_root(id: &str, image: &Image) -> io::Result<PathBuf> {
         ));
     };
     let path = root_path(id, recipe, root_sha)?;
-    if root_bytes == 0
-        || root_bytes > ROOT_BYTES
-        || !fs::symlink_metadata(&path)
-            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == root_bytes)
+    if !fs::symlink_metadata(&path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() == root_bytes)
     {
         return Err(invalid(
             "the image's converted root is missing or damaged; rebuild with pinfold build or pinfold image build",

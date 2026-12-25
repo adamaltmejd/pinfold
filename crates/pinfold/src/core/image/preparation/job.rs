@@ -634,7 +634,7 @@ async fn run_job(
         tokio::select! {
             result = &mut reader => result.map_err(io::Error::other)?,
             // A FAILED's detail says more than the failure; the reader's
-            // own cancellation (`JobReader::error`) says less.
+            // own cancellation says less.
             failure = vm.failed() => {
                 cancel.store(true, Ordering::Release);
                 match reader.await {
