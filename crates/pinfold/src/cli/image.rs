@@ -98,13 +98,10 @@ fn image_rm(args: &[String], json: bool) -> io::Result<i32> {
             println!("No local image named {name}.");
         }
         for id in removed.ids {
-            println!("Removed {name} tags from {}", terminal_text(&id));
+            println!("Removed the name {name} from {}", terminal_text(&id));
         }
         for id in removed.in_use {
-            println!(
-                "Kept the last tag on {} because a box uses it.",
-                terminal_text(&id)
-            );
+            println!("Kept {name}: a box uses {}.", terminal_text(&id));
         }
         return Ok(0);
     }
