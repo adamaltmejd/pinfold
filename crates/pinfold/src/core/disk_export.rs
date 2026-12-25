@@ -192,6 +192,7 @@ impl Staging {
         super::rename_with(
             &self.parent,
             &self.name,
+            &self.parent,
             &self.destination,
             nix::libc::RENAME_EXCL,
         )
