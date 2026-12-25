@@ -1,4 +1,4 @@
-//! The end-to-end suite's one test binary: one test per row of
+//! The end-to-end suite's one test binary: one test per guarantee in
 //! `docs/guarantees.md`.
 
 // libtest starts tests in name order. The modules whose tests build their

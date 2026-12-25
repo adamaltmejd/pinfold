@@ -61,9 +61,9 @@ counts beside the last release's.
 
 ## Tests
 
-The suite is `crates/e2e`: one test per row of the Guarantees table in
-`docs/guarantees.md`. It runs on the self-hosted Mac runner in CI for every
-same-repo pull request and release tag.
+The suite is `crates/e2e`: one test per guarantee in `docs/guarantees.md`.
+It runs on the self-hosted Mac runner in CI for every same-repo pull request
+and release tag.
 
 - **End-to-end only.** No unit tests, mocks, runtime stubs, or test-only code
   paths or flags in the binary. A test builds the real binary, starts real
@@ -78,15 +78,16 @@ same-repo pull request and release tag.
   guarantee, so a spec change; any other bug is fixed without a test.
   Nothing tests argv shapes, file layout, help text or log wording; a
   reason is a spec-named token, and the prose around it is never asserted.
-- **Critical behavior only.** A guarantee earns a row, and so a test, only
+- **Critical behavior only.** A guarantee earns its place, and so a test, only
   when its break would be silent and costly: a weakened control, lost or
   exposed data, or a wrong result the user would trust. A break the user
-  sees at once, as a crash or a clear error, gets no row; nor does
+  sees at once, as a crash or a clear error, gets no guarantee; nor
+  does
   convenience behavior. A missing refusal is silent, so a control (Always
   applied, the proxy rules, the threat model's controls) always keeps its
-  row. The bar applies to rows; a row's positive control is part of its
-  proof. The list stays small: a new row replaces or merges an old one
-  where it can, and a row that no longer meets the bar is cut, with its
+  guarantee. The bar applies to guarantees; a guarantee's positive control is
+  part of its proof. The list stays small: a new guarantee replaces or merges
+  an old one where it can, and one that no longer meets the bar is cut, with its
   test, as a spec change.
 - **The hardest case.** A test's scenario is where the guarantee's mechanism
   is most likely to give: a race, a second run, a nested or reordered
@@ -96,7 +97,7 @@ same-repo pull request and release tag.
   unless the guarantee is that two outputs agree.
 - **Every assertion block earns its place:** a spec line, an observer
   outside the binary, an expected value from outside pinfold, and no twin
-  elsewhere. One that fails the bar is deleted and the guarantee row edited
+  elsewhere. One that fails the bar is deleted and the guarantee edited
   to match; rewriting is the exception.
 - **Tests must be able to fail:**
   1. Positive controls. Every "refused" test shows the allowed version

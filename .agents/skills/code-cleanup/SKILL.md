@@ -44,7 +44,7 @@ These answer without judgment. Run them first.
   one subagent on the docs' tier (the work is lookup, not judgment): every key
   `project/config.rs` reads, to its line under `## Configuration` (`docs/spec/projects.md`), to the test
   that sets it; every verb and flag `cli/` (`cli.rs` and `cli/*.rs`) parses, to its line under `## CLI` (`docs/spec/projects.md`) or its owning spec, to a test; every
-  guarantee row in `docs/guarantees.md`, to its test. A row with a gap
+  guarantee in `docs/guarantees.md`, to its test. An entry with a gap
   is a finding: code without a spec line is yagni, and a spec line without
   a test is either an untested guarantee or a line to cut.
 - **Deferrals.** `rg -n -i 'TODO|FIXME|XXX|revisit' crates`. A TODO is a violation
@@ -95,7 +95,7 @@ Tags:
   path that a general change to the mechanism removes. Show the form.
 - `spec:` a cut that touches a control (the Always applied list, the proxy
   rules, the threat model's controls), removes a feature, or deletes
-  a guarantee row. Not the agent's call; it goes to Adam.
+  a guarantee. Not the agent's call; it goes to Adam.
 
 Examples, invented to show the shape:
 
@@ -143,7 +143,7 @@ Then sort each into one of three piles.
   one-module measured speedup with its numbers in the PR body. Group by
   module.
 - **Adam's.** Every `spec:` finding, and anything an agent mistagged that
-  touches a control, removes a feature, or deletes a guarantee row. These
+  touches a control, removes a feature, or deletes a guarantee. These
   are spec changes. Put them in one list with the spec line each would
   change and the reason, and stop there until he answers. A yes lands as
   a spec file edit in the same commit as the deletion.
@@ -180,42 +180,42 @@ or written ticket and what it removed, and Adam's list with his answers.
 ## 6. Tests
 
 AGENTS.md's Tests section is the bar. The unit is the assertion block,
-because a test is a guarantee row.
+because a test is a guarantee.
 
 **A change that adds or edits a test** answers five questions, from the diff
 and the ticket. A missing answer sends it back.
 
 1. Why the behavior is critical. If it is not, drop the test.
-2. Which guarantee row.
+2. Which guarantee.
 3. Which change to the binary makes it fail, named in the test's comment.
    Review the named change; do not run it by hand.
-4. Why the row's existing blocks do not already catch that failure, and
-   whether this is the row's hardest case.
+4. Why the guarantee's existing blocks do not already catch that failure, and
+   whether this is its hardest case.
 5. Which outside source gives each expected value.
 
 **The sweep** is read-only first: subagents on the code modules' tier, each
-with a few files of `crates/e2e/tests/e2e/` whole, AGENTS.md, the guarantees
-table and `crates/e2e/src/lib.rs`. One line per block that fails the bar:
+with a few files of `crates/e2e/tests/e2e/` whole, AGENTS.md, the
+guarantees and `crates/e2e/src/lib.rs`. One line per block that fails the bar:
 
-`<file>:L<a>-<b>: <tag> <what>. <delete|rewrite>. [row <N>]`
+`<file>:L<a>-<b>: <tag> <what>. <delete|rewrite>. [G<N>]`
 
 - `taut:` expected value from pinfold's own output or a copy of its logic.
-- `easy:` the row's simplest case. Name the harder one.
+- `easy:` the guarantee's simplest case. Name the harder one.
 - `unrelated:` a refusal that passes for another reason: a timeout, DNS, a
-  different guard than the row names.
+  different guard than the guarantee names.
 - `twin:` the same contract asserted in another block. Name the survivor.
-- `detector:` wording, layout, or a count that is not the row.
+- `detector:` wording, layout, or a count that is not the guarantee.
 - `promise:` the name or comment claims more than the scenario exercises.
 - `seam:` a helper in `lib.rs`, or anything in the binary, that only this
   block needs.
-- `minor:` the whole row fails Critical behavior only. A spec question for
+- `minor:` the whole guarantee fails Critical behavior only. A spec question for
   Adam.
 
-`rewrite` is for a block that is the row's only proof of a contract. The
+`rewrite` is for a block that is the guarantee's only proof of a contract. The
 agent ends with `<N> blocks, <M> to delete.` or `Lean already.`
 
 Delete a failing block and the helpers it orphans, one commit per test file.
-A deletion that leaves a row without proof is Adam's, as a spec change. A
+A deletion that leaves a guarantee without proof is Adam's, as a spec change. A
 kept block that fails on main is a product bug: reproduce it through the CLI
 and ticket it, never delete it. The report gives each disposition with its
-row, and test lines beside binary lines.
+guarantee, and test lines beside binary lines.
