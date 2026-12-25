@@ -22,7 +22,6 @@ macro_rules! bundled {
     };
 }
 
-// The order of every table below is part of `builtin_hash`.
 const BASE: &[u8] = bundled!("base/Containerfile");
 const DEFAULT: &[u8] = bundled!("default/Containerfile");
 const CONFIG: &[u8] = bundled!("default/pinfold.toml");
@@ -277,14 +276,6 @@ pub const BUILT_IN: [&str; 2] = ["base", "default"];
 /// The directory holding the user's profiles.
 pub fn user_dir() -> io::Result<PathBuf> {
     Ok(dirs::config_dir()?.join("profiles"))
-}
-
-/// Hash all bundled inputs with their path/content boundaries preserved.
-/// User overrides and extracted files do not enter this fingerprint.
-pub fn builtin_hash() -> io::Result<String> {
-    Ok(super::sha256_hex(serde_json::to_vec(&(
-        BASE, DEFAULT, CONFIG, AGENTS, HOME, SHARE,
-    ))?))
 }
 
 /// Read a profile from a user's directory.

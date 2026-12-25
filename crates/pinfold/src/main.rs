@@ -7,7 +7,6 @@ mod dirs;
 use crate::init::formatting;
 mod init;
 mod pi;
-mod update;
 
 use std::io::{self, Write};
 use std::process::ExitCode;

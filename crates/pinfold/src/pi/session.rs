@@ -443,7 +443,6 @@ fn client(project: &str, args: Option<&[String]>) -> io::Result<i32> {
             clean::maintain();
             return Ok(0);
         };
-        crate::update::notice();
         let argv = args.expect("join has a command").to_vec();
         let guest = state::guest_root(project);
         let generation = lease.generation.clone();
