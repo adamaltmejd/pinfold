@@ -35,23 +35,25 @@ they are not a spec.
   removes or decouples (a concept, path, special case, duplicate, or
   tangled module boundary). Speculative abstractions and unmeasured
   speedups are rejected.
-- Before each minor or major release, the `code-cleanup` skill with
-  its test sweep: a whole-tree read for yagni, duplication, wrong-altitude fixes,
-  unmeasured cost and assertion blocks under the bar, landed one commit
-  per module, or recorded as a written ticket when a module needs rework; then the
-  operator's spec pass over the spec files (`docs/ARCHITECTURE.md`,
-  `docs/guarantees.md`, `docs/spec/*.md`) and `README.md` (cut restatement and
-  history, reconcile `docs/guarantees.md` with the tests). The pass
-  reports the release's delete/add ratio, the largest source file,
-  total spec line and byte counts, and how many findings became written
-  tickets, in the PR body.
-  Patch releases inherit that audit from the latest minor or major release.
-- Every release, patches included, first runs `scripts/bump-pins.py` and
-  `cargo update` and ships what they move; no scheduled job does.
-  Action commit pins change only in reviewed manual updates.
-- Every GitHub release's notes carry a "Caller changes" heading: each
-  change to the box spec, a JSON line, an exit code or a CLI flag since
-  the last release, or "None". A removal is a hard break named there.
+- The whole-tree audit (the `code-cleanup` skill) runs when the operator asks
+  or after a large change, not before each release.
+- Action commit pins change only in reviewed manual updates.
+
+## Releases
+
+1. Read the changes since the last release, code and spec.
+2. Run `scripts/bump-pins.py` and `cargo update`, and ship what they move with
+   the version bump. No scheduled job does.
+3. Merge that pull request with CI green, then push an annotated tag
+   `v<version>` on the merge commit. Its message becomes the release notes.
+
+Every GitHub release's notes carry a "Caller changes" heading: each change to
+the box spec, a JSON line, an exit code or a CLI flag since the last release,
+and each allow entry `bump-pins.py` prints, or "None". A removal is a hard
+break named there. A pinfold release's notes also carry one line with the
+source (`git ls-files 'crates/*.rs' | xargs cat | wc -l`) and spec
+(`cat docs/ARCHITECTURE.md docs/guarantees.md docs/spec/*.md | wc -l`) line
+counts beside the last release's.
 
 ## Tests
 

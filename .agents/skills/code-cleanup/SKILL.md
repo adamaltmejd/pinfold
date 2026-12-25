@@ -1,14 +1,14 @@
 ---
 name: code-cleanup
-description: Audit pinfold's whole tree, tests included, for yagni, duplication, wrong-altitude fixes and unmeasured cost, then land the deletions or write tickets; and judge any change that adds or edits an end-to-end test. Load this whenever a change touches a test, even a single one; when asked to audit, prune or review tests; when asked for a cleanup, yagni, simplification or consolidation review of pinfold; and before every release (a patch release needs only section 5).
+description: Audit pinfold's whole tree, tests included, for yagni, duplication, wrong-altitude fixes and unmeasured cost, then land the deletions or write tickets; and judge any change that adds or edits an end-to-end test. Load this whenever a change touches a test, even a single one; when asked to audit, prune or review tests; when asked for a cleanup, yagni, simplification or consolidation review of pinfold; and after a large change.
 ---
 
 # /code-cleanup
 
-AGENTS.md says the tree stays lean; this file is the recipe. Run it before
-a minor or major release and whenever the tree feels fat. Preconditions:
-main is green, no other runtime suite is using the image store, and the
-operator has the sitting.
+AGENTS.md says the tree stays lean; this file is the recipe. Run it when
+the operator asks or after a large change. Preconditions: main is green, no
+other runtime suite is using the image store, and the operator has the
+sitting.
 
 The pass reads the whole tree, not only a diff. A change that only adds or
 edits a test needs only section 6's questions.
@@ -171,23 +171,11 @@ from them, or needs more than one sitting. Name the module(s), the
 behavior at issue, and what the rework should remove, decouple or speed
 up.
 
-## 5. Report, and at a release
+## 5. Report
 
 Repeat step 0. The PR body is the report: the numbers table with before and
 after columns, the possible net from step 2 beside the landed net, each commit
 or written ticket and what it removed, and Adam's list with his answers.
-
-Before a minor or major release, the same body then carries the spec pass
-from AGENTS.md. A patch release skips the cleanup and the spec pass,
-writes no report, and starts at the next step.
-
-Every release runs `scripts/bump-pins.py`, then `cargo update`: no scheduled
-job moves the pins or the lockfile. The allow entries the script prints as newly
-refused or no longer refused go under the notes' "Caller changes". Commit what
-moved with the workspace version bump, tag `v<version>` and push the commit and tag
-together (the release workflow runs the full CI suite on the tag before
-publishing); the release workflow refuses a tag that does not match the
-version.
 
 ## 6. Tests
 
