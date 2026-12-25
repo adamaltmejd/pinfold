@@ -16,7 +16,8 @@ use crate::core::{clean, ownership, sha256_hex};
 use crate::dirs;
 
 pub use catalog::{
-    list as list_images, remove as remove_image, resolve as resolve_image, reuse_managed,
+    collect_unreferenced, list as list_images, remove as remove_image, resolve as resolve_image,
+    reuse_managed,
 };
 pub use job::build;
 
@@ -51,7 +52,7 @@ fn every_cache(caches: &Path) -> io::Result<Vec<PathBuf>> {
 pub fn purge_build_cache() -> io::Result<()> {
     // Immutable output uses the catalog lock and image leases. A live
     // builder prevents only removal of its separate writable cache.
-    catalog::collect_unreferenced()?;
+    collect_unreferenced()?;
     let (name, caches) = caches()?;
     let Some(idle) = ownership::try_name_lock(&name)? else {
         return Ok(());

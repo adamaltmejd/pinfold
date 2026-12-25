@@ -43,7 +43,7 @@ fn image_build(args: &[String]) -> i32 {
             serde_json::json!({
                 "event": "built",
                 "image": name,
-                "ref": built.reference,
+                "ref": built.id,
                 "latest": built.latest,
                 "id": built.id,
                 "labels": built.labels,

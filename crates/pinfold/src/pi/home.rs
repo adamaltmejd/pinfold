@@ -27,7 +27,7 @@ struct Step {
 }
 
 /// Run the step for the project at `root` on `image`, the agent image's
-/// unique ref, after its build. `forced` is `--home`. Returns build's
+/// id, after its build. `forced` is `--home`. Returns build's
 /// exit code.
 pub(crate) fn run(
     project_name: &str,

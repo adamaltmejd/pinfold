@@ -27,9 +27,9 @@ Explicit images resolve locally. A project launch (`-- CMD` or `start`) checks l
 - **Context and cache:** A profile or project build gets an empty context: the `Containerfile` alone, plus a profile's `share/` files. Other files enter via `ADD --checksum` or from the profile image. Recipe steps use the layer cache. Without `--no-cache`, a managed build reuses any `base`, profile, or project image whose `:latest` matches its recipe hash and base image id and whose stored OCI layout (and converted root, when that stage converts one) verifies. It rebuilds in order from the first missing or outdated stage (`base`, then selected profile, then project) and always builds the agent stage last (when the selected profile has an agent recipe) so `PINFOLD_AGENT_RESOLVE` reruns. `--no-cache` forces every recipe in the managed build to run in full. Launch never installs agents.
 - **Partial publication:** Each image's publication is a separate operation, so a failed build may leave successfully rebuilt images beneath it published. Stderr names each image as it is reused or its build starts; those named before the failed one remain published.
 
-### Identity, tags, and labels
+### Names and labels
 
-A build's identity is its unique tag, never an image label. Every build is tagged `<repo>:<build>` and moves `<repo>:latest` to it. A caller build whose layers and labels are unchanged returns the existing image, even under another name.
+A repository has one name, `<repo>:latest`, which points to one image id. A build moves it; the image it pointed to before is deleted once nothing uses it ([operations.md](operations.md#automatic-pruning)). A caller build whose layers and labels are unchanged returns the existing image, even under another name.
 
 Every build sets `dev.pinfold.profile`, `dev.pinfold.project`, and `dev.pinfold.base` (empty when not its own):
 
@@ -53,14 +53,14 @@ pinfold image build NAME --containerfile PATH --context DIR [--label KEY=VALUE]�
 pinfold image rm NAME [--json]
 ```
 
-`pinfold image build` builds a caller image from a context directory the caller vouches for (as it vouches for its mounts): no project and no project configuration. The `Containerfile` may lie outside the context. `NAME` is validated like a profile name. A box spec's `image` may name either tag. Caller `--label` entries are applied; none may start with `dev.pinfold.`.
+`pinfold image build` builds a caller image from a context directory the caller vouches for (as it vouches for its mounts): no project and no project configuration. The `Containerfile` may lie outside the context. `NAME` is validated like a profile name. A box spec's `image` may be the name or an image id. Caller `--label` entries are applied; none may start with `dev.pinfold.`.
 
 Build progress goes to stderr. The default report names the resulting image. With `--json`, image operations print:
 
 - **Success (exit `0`):**
 
   ```json
-  {"event":"built","image":NAME,"ref":"localhost/pinfold/image-<NAME>:<build>","latest":"localhost/pinfold/image-<NAME>:latest","id":ID,"labels":{…}}
+  {"event":"built","image":NAME,"ref":ID,"latest":"localhost/pinfold/image-<NAME>:latest","id":ID,"labels":{…}}
   ```
 
   `id` is the runnable OCI manifest SHA-256, matching the `image.id` reported by `ready` and `list` (the converter recipe and raw-root hash are separate). `labels` is every label the build put on the image.
@@ -89,7 +89,7 @@ The agent stage installs agents on a selected recipe's image as a build of its o
 
 The agent build gets an empty context (the recipe alone) and two build arguments:
 
-- `PINFOLD_BASE`: the unique ref of the image beneath, which the recipe's last stage builds `FROM`.
+- `PINFOLD_BASE`: the name of the image beneath, which the recipe's last stage builds `FROM`.
 - `PINFOLD_AGENT_RESOLVE`: new on every build. A stage declaring it reruns on every build; other stages use the layer cache.
 
 pinfold does not read `FROM` and records the image beneath as the base regardless of what `FROM` names.
@@ -141,9 +141,9 @@ Size caps (snapshot accounting includes filesystem allocation and directory over
 
 The image cache lives at `$XDG_CACHE_HOME/pinfold/images/`. `catalog.json` maps refs to immutable manifests and records labels, config environment, and (for converted images) completed root derivation. There is no registry or resident daemon.
 
-Immutable OCI objects and, when converted, the completed root are published before one atomic catalog generation carrying the unique ref and `latest` together. Intermediate managed stages beneath a later stage publish only their verified OCI layout without converting an ext4 root; `base`, the final stage, and caller images convert. Republishing an existing manifest without conversion preserves its recorded root.
+Immutable OCI objects and, when converted, the completed root are published before one atomic catalog generation moves the name. Intermediate managed stages beneath a later stage publish only their verified OCI layout without converting an ext4 root; `base`, the final stage, and caller images convert. Republishing an existing manifest without conversion preserves its recorded root.
 
-The catalog rename commits the build. Before it, failure, truncation, deadline, or interruption changes neither ref. After it, late stop, durability, or cleanup errors do not change the successful outcome, though durability and cleanup problems are reported.
+The catalog rename commits the build. Before it, failure, truncation, deadline, or interruption leaves the name where it was. After it, late stop, durability, or cleanup errors do not change the successful outcome, though durability and cleanup problems are reported.
 
 Running-image and build-input leases prevent removal during concurrent `clean`, `rm`, or publication. Starting a prepared image reads only the catalog, completed root, and config, and works with the builder absent. Start requires a converted root (`image-missing` when absent) and checks that the root is a regular file of the recorded size. Freshness checks and builds read the published OCI layouts they use. A fresh root is hashed as it is received and published without being read back. A build that reuses a stored root verifies its SHA-256; a damaged one is reconverted, and partial roots are never reusable.
 

@@ -201,9 +201,8 @@ impl CleanPlan {
         }
     }
 
-    /// Remove everything the plan measured, then the builds older than
-    /// each source's newest. Image sizes are unmeasured: the runtime's image
-    /// list carries none.
+    /// Remove everything the plan measured, the images no name points to and
+    /// those whose source is gone, which `measure` does not size.
     fn remove(self) -> io::Result<()> {
         clean::retire_dead_claims()?;
         if let Err(error) = image::purge_build_cache() {
@@ -250,9 +249,6 @@ impl CleanPlan {
             Ok(())
         })() {
             let _ = writeln!(io::stderr(), "pinfold clean: retired images: {error}; kept");
-        }
-        if let Err(error) = clean::keep_newest_images(None) {
-            let _ = writeln!(io::stderr(), "pinfold clean: images: {error}; kept");
         }
         Ok(())
     }
