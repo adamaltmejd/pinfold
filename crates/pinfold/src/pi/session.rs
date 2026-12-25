@@ -308,6 +308,10 @@ async fn admit(project: &str, intent: Intent, signals: &mut Signals) -> io::Resu
                 drop(launch);
                 let _ = forward_diagnostics("pinfold start: started", signals).await;
                 if let Some(snapshot) = snapshot {
+                    // Writing that line can consume the signal that should end the start.
+                    if signals.last().is_some() {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
                     relay_started(project, &generation, snapshot, signals).await?;
                 }
                 return Ok(None);
