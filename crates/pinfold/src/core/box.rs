@@ -20,8 +20,8 @@ use crate::dirs;
 
 /// A started box, owned by this process.
 pub struct Box {
-    /// The box's full label set, as the runtime reports it once the box is
-    /// ready, the image's labels included.
+    /// The box's full label set as its claim records it, the image's labels
+    /// included.
     pub labels: BTreeMap<String, String>,
     /// The id of the image `image_ref` resolved to.
     pub image_id: String,
@@ -549,6 +549,12 @@ impl Box {
             // A new disk holds its seeds once the guest is ready, so it stays
             // even if a later step fails.
             disk::filled(&created).map_err(Stop::Failed)?;
+            // If macOS stopped holding these locks, a killed owner's disks could attach twice.
+            if !runtime::inspect(&plan.name)?.is_some_and(|box_| box_.running) {
+                return Err(Stop::Failed(io::Error::other(
+                    "the box's VM holds no lock on its images",
+                )));
+            }
             // Last before ready: every ready run has a launch record, and a
             // run that fails to start leaves none.
             runs::write_launch(&run_id, launch_record(&plan, &labels, &identity.id, &image))?;

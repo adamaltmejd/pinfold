@@ -75,6 +75,7 @@ A VM runs in Apple's Virtualization service, not as the owner's child, and holds
 - A VM is alive while any read-write image its claim records refuses a nonblocking shared lock: a box's disks and `/tmp` image, a build job's work disk, and a formatter's target disk (recorded before the formatter starts).
 - A VM holds a shared `flock` on its read-only root. An image whose root refuses a nonblocking exclusive lock is in use, whatever the claims say.
 - Liveness that cannot be probed retires nothing.
+- Readiness requires the claim's own VM alive.
 - Inventory reports per-box errors and lists an unprobeable box as `running`. Inventory and measurement report bad records and continue.
 - A resource decision consults only claims that can reference that resource; recovery of other verified-dead claims continues.
 
