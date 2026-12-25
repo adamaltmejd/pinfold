@@ -8,8 +8,8 @@ use super::{human_size, println, refused, usage};
 use crate::core::r#box::{Box, Refusal, Shutdown, Signals, UpError};
 use crate::core::clean as core_clean;
 use crate::core::plan::Plan;
-use crate::core::runs;
 use crate::core::runtime::{self, BoxInfo};
+use crate::core::{ownership, runs};
 use crate::formatting::terminal_text;
 use crate::pi::launch::utf8;
 
@@ -166,7 +166,7 @@ fn ready(verb: &str, name: &str) -> io::Result<Option<String>> {
     if found(verb, name)?.is_none() {
         return Ok(None);
     }
-    let generation = crate::core::ownership::ready(name)?;
+    let generation = ownership::ready(name)?;
     if generation.is_none() {
         eprintln!("pinfold box {verb}: box {name:?} has not completed startup");
     }
@@ -340,7 +340,9 @@ fn list(args: &[String]) -> io::Result<i32> {
         if !matches {
             continue;
         }
-        let (owner, owner_alive) = core_clean::owner(&box_)?;
+        let owner = box_.labels.get(core_clean::OWNER_LABEL);
+        let owner = owner.and_then(|pid| pid.parse::<i32>().ok());
+        let owner_alive = ownership::name_alive(&box_.id)?;
         println!(
             "{}",
             serde_json::json!({

@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use nix::fcntl::Flock;
 
 use crate::core::image::{self, ImageInfo};
-use crate::core::runtime::{self, BoxInfo, sockets};
+use crate::core::runtime::{self, sockets};
 use crate::core::{ownership, runs};
 use crate::dirs;
 
@@ -81,14 +81,9 @@ pub fn boxes() -> io::Result<Boxes> {
     let mut dead = Vec::new();
     let mut running = Vec::new();
     for box_ in runtime::list()? {
-        let observed = (|| {
-            if owner(&box_)?.1 {
-                return Ok(None);
-            }
-            Ok::<_, io::Error>(ownership::record(&box_.id)?.map(|record| record.state_dir))
-        })();
-        match observed {
-            Ok(state_dir) => dead.extend(state_dir),
+        match ownership::name_alive(&box_.id) {
+            Ok(true) => {}
+            Ok(false) => dead.push(box_.state_dir),
             Err(error) => eprintln!("pinfold: box inventory {:?}: {error}", box_.id),
         }
         if box_.running {
@@ -96,19 +91,6 @@ pub fn boxes() -> io::Result<Boxes> {
         }
     }
     Ok(Boxes { dead, running })
-}
-
-/// Labels identify the generation; the stable lock decides its liveness.
-pub fn owner(box_: &BoxInfo) -> io::Result<(Option<i32>, bool)> {
-    let owner = box_
-        .labels
-        .get(OWNER_LABEL)
-        .and_then(|pid| pid.parse::<i32>().ok());
-    let matching = ownership::record(&box_.id)?.is_some_and(|record| {
-        box_.labels.get(ownership::GENERATION_LABEL) == Some(&record.generation)
-    });
-    let alive = matching && ownership::name_alive(&box_.id)?;
-    Ok((owner, alive))
 }
 
 /// Remove the observed generation only while its name is unowned.

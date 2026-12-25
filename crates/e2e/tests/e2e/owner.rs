@@ -63,7 +63,7 @@ fn losing_the_owner_fails_closed() {
     let _ = held.wait();
 
     // Another state root sees the owner dead and the box unclean.
-    // Sabotage (not run): in core/clean.rs's `owner`, report `alive` true.
+    // Sabotage (not run): in cli/boxes.rs's `list`, set `owner_alive` true.
     // The other root then lists the owner alive and the box `running`.
     let listed = other.listed(leftover.run_id());
     assert_eq!(listed.len(), 1, "{listed:?}");

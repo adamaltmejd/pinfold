@@ -103,7 +103,7 @@ Prints one JSON line per box whose labels match every `--label` (`AND`):
 
 - A box is a claim that has claimed its disks ([runtime.md](runtime.md)). `list` reads pinfold's own claims and VM liveness without querying a runtime.
 - `--label KEY=VALUE` matches that value; `--label KEY` matches any value of `KEY`. Every box carries `dev.pinfold.owner`, so `--label dev.pinfold.owner` lists all boxes.
-- `owner` is the `dev.pinfold.owner` PID (or `null`); `owner_alive` reports whether its generation owns the lifetime lock; `created` is the claim's RFC 3339 timestamp.
+- `owner` is the `dev.pinfold.owner` PID (or `null`); `owner_alive` reports whether an owner holds its lifetime lock; `created` is the claim's RFC 3339 timestamp.
 - `state` is `unclean` when the owner is gone; otherwise `running` or `stopped` according to VM process liveness ([runtime.md](runtime.md)).
 
 ## Box spec (`spec.json`)
