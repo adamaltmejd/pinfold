@@ -119,7 +119,7 @@ impl Artifact {
     fn fetch(&self, asset: &Asset, staging: &Path, cancel: Option<&AtomicBool>) -> io::Result<()> {
         let url = &asset.url;
         let download = staging.join(".download");
-        let (_, actual) =
+        let actual =
             super::download::file(url, &download, DOWNLOAD_TIMEOUT, DOWNLOAD_LIMIT, cancel)?;
         if actual != asset.sha256 {
             return Err(io::Error::other(format!(

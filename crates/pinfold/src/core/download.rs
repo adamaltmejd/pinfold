@@ -1,4 +1,4 @@
-//! Bounded host downloads for pinned artifacts and the release check.
+//! Bounded host downloads for pinned artifacts.
 
 use crate::core::process::{CommandGuard, ExitWait};
 
@@ -11,29 +11,15 @@ use std::time::{Duration, Instant};
 
 use crate::core::pipe::{self, nonblocking};
 
-pub fn bytes(url: &str, timeout: Duration, limit: u64) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    transfer(url, timeout, limit, None, &mut bytes)?;
-    Ok(bytes)
-}
-
+/// Download `url` into `path` and return its SHA-256.
 pub fn file(
     url: &str,
     path: &Path,
     timeout: Duration,
     limit: u64,
     cancel: Option<&AtomicBool>,
-) -> io::Result<(u64, String)> {
-    transfer(url, timeout, limit, cancel, &mut File::create(path)?)
-}
-
-fn transfer(
-    url: &str,
-    timeout: Duration,
-    limit: u64,
-    cancel: Option<&AtomicBool>,
-    output: &mut impl Write,
-) -> io::Result<(u64, String)> {
+) -> io::Result<String> {
+    let mut output = File::create(path)?;
     let deadline = Instant::now() + timeout;
     let mut child = Command::new("curl")
         .args([
@@ -66,7 +52,7 @@ fn transfer(
             if read == 0 {
                 if let Some(status) = child.try_wait()? {
                     return if status.success() {
-                        Ok((total, crate::core::hex(hash.finish().as_ref())))
+                        Ok(crate::core::hex(hash.finish().as_ref()))
                     } else {
                         Err(io::Error::other(format!("download failed: {status}")))
                     };

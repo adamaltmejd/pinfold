@@ -55,9 +55,8 @@ jobs:
           merge-multiple: true
           path: dist
 
-      # A prerelease is never the latest release, which the update notice
-      # reads. A published asset is never replaced. A new build needs new pins
-      # or config.
+      # A prerelease is never shown as the latest release. A published asset
+      # is never replaced. A new build needs new pins or config.
       - name: Publish
         # Explicit bash adds pipefail, so a failed listing stops the step.
         shell: bash

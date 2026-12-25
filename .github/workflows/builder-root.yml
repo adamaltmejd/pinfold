@@ -53,9 +53,9 @@ jobs:
           name: builder-root-darwin-arm64
           path: dist
 
-      # A prerelease is never the latest release, which the update notice
-      # reads. The tag names the archive's digest, and gh refuses a tag that
-      # already has a release, so a published asset is never replaced.
+      # A prerelease is never shown as the latest release. The tag names the
+      # archive's digest, and gh refuses a tag that already has a release, so
+      # a published asset is never replaced.
       - name: Publish
         working-directory: dist
         env:

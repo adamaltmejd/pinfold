@@ -1,6 +1,6 @@
 # Operations
 
-Owns maintenance, cleanup, project removal, project locks, the update notice, and pinned host and guest artifacts. Back to [ARCHITECTURE.md](../ARCHITECTURE.md).
+Owns maintenance, cleanup, project removal, project locks, upgrades, and pinned host and guest artifacts. Back to [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 ## Maintenance
 
@@ -56,10 +56,6 @@ A detached owner's box holds shared project-maintenance ownership through teardo
 
 Releases install and upgrade with Homebrew. A project start whose executable changed version after its client began refuses as `executable-replaced`; rerun it.
 
-Before interactive `pinfold -- CMD` launches (stdin, stdout, and stderr all terminals), pinfold checks at most once per 24 hours and prints an update notice naming `brew upgrade pinfold` on stderr. The request has a 1-second total timeout. Failed checks are silent and count toward the interval. Top-level help and version, development builds, and noninteractive commands do not check.
-
-Each such launch also compares all bundled profiles against their last observed fingerprint. Changes print `bundled-profiles-changed` once, independently of the network interval. No history creates a silent baseline. Saved project settings and user profiles are preserved. `PINFOLD_NO_UPDATE_CHECK=1` disables both the update check and the `bundled-profiles-changed` notice.
-
 ## Pinned artifacts
 
 Image agents report their own versions ([images.md](images.md#agent-stage)). The host Codex authentication helper is the only agent pin; it never enters a box.
@@ -70,9 +66,9 @@ The guest kernel and the builder root are each built and published by their own 
 
 GitHub lets a workflow publish only a commit whose workflow files match `main`'s. Rebase the branch first; a workflow edit merges in an earlier pull request.
 
-### Shared downloader
+### Downloader
 
-Artifact downloads and the release check share a bounded HTTPS-only downloader. It ignores curl configuration, rejects HTTP redirects, caps artifact transfers at 512 MiB and 5 minutes, and checks SHA-256 before installation. An install is synced and renamed into place whole. A missing recorded file reinstalls it; nothing hashes an installed file again, so to replace a damaged one, delete its version directory. Cancellation kills and reaps the transfer before startup cleanup.
+Artifact downloads use a bounded HTTPS-only downloader. It ignores curl configuration, rejects HTTP redirects, caps transfers at 512 MiB and 5 minutes, and checks SHA-256 before installation. An install is synced and renamed into place whole. A missing recorded file reinstalls it; nothing hashes an installed file again, so to replace a damaged one, delete its version directory. Cancellation kills and reaps the transfer before startup cleanup.
 
 ### Pin files and embedded init
 

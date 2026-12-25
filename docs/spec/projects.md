@@ -99,7 +99,6 @@ Each key takes the highest layer that sets it; a list replaces the ones below it
 | `env` | — | `{}` | Box variables: `NAME = "literal"`, `NAME = { from = "VAR" }` (caller env at start), or `NAME = { from = "op://…" }` (1Password at start); see [box.md](box.md) |
 | — | `PINFOLD_ENV_<NAME>` | — | `<NAME>` in the box from caller's value, overriding `env`'s `NAME` |
 | — | `PINFOLD_PROJECT` | — | Default project name on the host when omitted from CLI |
-| — | `PINFOLD_NO_UPDATE_CHECK` | — | `1` disables interactive update checks and `bundled-profiles-changed` notices ([operations.md](operations.md#updates)) |
 
 Invalid disk sizes refuse as `spec`, naming the key. When a size key is set and its disk already exists (filled) at another size, the starting client prints a notice naming the key, both sizes, and the disk on stderr and starts with the disk unchanged. A joining client is not refused for a changed size key. `disk rm` and a new start recreate it empty at the set size.
 
