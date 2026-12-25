@@ -281,7 +281,7 @@ impl Box {
         });
         let layout_destinations = destinations.clone();
         let maintenance = expected_image.is_none() && !existing_only;
-        let mut plan = startup_work(signals, &mut cancel_start, None, move || {
+        let mut plan = startup_work(signals, &mut cancel_start, move || {
             crate::core::mounts::prepare(&mut plan, profile.as_ref())
                 .map_err(|error| refused(&plan, RefusalReason::Spec, error.to_string()))?;
             validate_generated(&plan, &layout_destinations)
@@ -293,42 +293,12 @@ impl Box {
         })
         .await?;
 
-        // The project's login tokens are read before its early claim.
-        let early_codex = match expected_image {
-            Some(_) => Some(resolve_logins(&plan, &values, signals, &mut cancel_start).await?),
-            None => None,
-        };
-
-        let state_dir = dirs::box_state_dir(&plan.name)?;
-        // Project inputs were checked before bootstrap. Publish control before
-        // helpers can wait, but never replace an existing name's evidence.
-        let mut early_claim = if expected_image.is_some() {
-            let (claim, listener) = take_claim(
-                &plan,
-                &state_dir,
-                control_ready.is_some(),
-                signals,
-                &mut cancel_start,
-            )
-            .await?;
-            if let (Some(tx), Some(listener)) = (control_ready, listener) {
-                let _ = tx.send((claim.generation().to_string(), listener));
-            }
-            Some(claim)
-        } else {
-            None
-        };
         let preflight_plan = plan.clone();
-        startup_work(
-            signals,
-            &mut cancel_start,
-            early_claim.as_mut(),
-            move || {
-                runtime::preflight().map_err(|error| {
-                    refused(&preflight_plan, RefusalReason::Runtime, error.to_string())
-                })
-            },
-        )
+        startup_work(signals, &mut cancel_start, move || {
+            runtime::preflight().map_err(|error| {
+                refused(&preflight_plan, RefusalReason::Runtime, error.to_string())
+            })
+        })
         .await?;
 
         // `validate` refused a spec with neither an image nor a profile, and
@@ -339,15 +309,10 @@ impl Box {
             .expect("a validated spec has an image after profile resolution");
         let image_plan = plan.clone();
         let selected = image.clone();
-        let (identity, image_lease) = startup_work(
-            signals,
-            &mut cancel_start,
-            early_claim.as_mut(),
-            move || {
-                crate::core::image::preparation::catalog::resolve_leased(&selected)?
-                    .map_err(|detail| refused(&image_plan, RefusalReason::ImageMissing, detail))
-            },
-        )
+        let (identity, image_lease) = startup_work(signals, &mut cancel_start, move || {
+            crate::core::image::preparation::catalog::resolve_leased(&selected)?
+                .map_err(|detail| refused(&image_plan, RefusalReason::ImageMissing, detail))
+        })
         .await?;
         if expected_image.is_some_and(|expected| expected != identity.id) {
             return Err(
@@ -358,23 +323,18 @@ impl Box {
             .map(|seeds| home_disk(&plan, seeds))
             .transpose()
             .map_err(|error| refused(&plan, RefusalReason::Profile, error.to_string()))?;
-        let codex = match early_codex {
-            Some(codex) => codex,
-            None => {
-                if reads_op {
-                    let reading = plan.clone();
-                    values = startup_work(signals, &mut cancel_start, None, move || {
-                        values.read_op(&reading);
-                        Ok(values)
-                    })
-                    .await?;
-                    requested
-                        .validate(Some(&values))
-                        .map_err(|error| refused(&plan, RefusalReason::Spec, error))?;
-                }
-                resolve_logins(&plan, &values, signals, &mut cancel_start).await?
-            }
-        };
+        if reads_op {
+            let reading = plan.clone();
+            values = startup_work(signals, &mut cancel_start, move || {
+                values.read_op(&reading);
+                Ok(values)
+            })
+            .await?;
+            requested
+                .validate(Some(&values))
+                .map_err(|error| refused(&plan, RefusalReason::Spec, error))?;
+        }
+        let codex = resolve_logins(&plan, &values, signals, &mut cancel_start).await?;
         // The image's identity labels are the box's too. Every image
         // also carries the other
         // families empty, so pinfold's own label (`dev.pinfold.project` for
@@ -396,15 +356,15 @@ impl Box {
             .filter(|id| !id.is_empty())
             .map(|id| ownership::project_lock(id))
             .transpose()?;
-        let mut claim = match early_claim {
-            Some(claim) => claim,
-            None => {
-                take_claim(&plan, &state_dir, false, signals, &mut cancel_start)
-                    .await?
-                    .0
-            }
-        };
+        let state_dir = dirs::box_state_dir(&plan.name)?;
+        let mut claim = take_claim(&plan, &state_dir, signals, &mut cancel_start).await?;
         let run_id = claim.generation().to_string();
+        if let Some(control_ready) = control_ready {
+            let listener = claim
+                .bind_control()
+                .map_err(|error| ownership_error(&plan, error))?;
+            let _ = control_ready.send((run_id.clone(), listener));
+        }
         plan.labels
             .insert(ownership::GENERATION_LABEL.to_string(), run_id.clone());
         // The inventory is this record. Its labels are the box's and under
@@ -1236,15 +1196,14 @@ fn home_disk(plan: &Plan, seeds: Vec<Seed>) -> io::Result<Seeding> {
     })
 }
 
-/// Claim the box's name and publish its control. An existing ownership
-/// record is evidence of an unclean end, which is never replaced.
+/// Claim the box's name. An existing ownership record is evidence of an
+/// unclean end, which is never replaced.
 async fn take_claim(
     plan: &Plan,
     state_dir: &Path,
-    bind_control: bool,
     signals: &mut Signals,
     cancel_start: &mut Option<tokio::sync::watch::Receiver<bool>>,
-) -> Result<(ownership::Claim, Option<crate::core::process::Listener>), UpError> {
+) -> Result<ownership::Claim, UpError> {
     let mut claim = tokio::select! {
         biased;
         _ = signals.recv() => return Err(UpError::Signal),
@@ -1272,16 +1231,7 @@ async fn take_claim(
     claim
         .prepare(state_dir, Vec::new())
         .map_err(|error| ownership_error(plan, error))?;
-    let listener = if bind_control {
-        Some(
-            claim
-                .bind_control()
-                .map_err(|error| ownership_error(plan, error))?,
-        )
-    } else {
-        None
-    };
-    Ok((claim, listener))
+    Ok(claim)
 }
 
 async fn run_blocking<T: Send + 'static>(
@@ -1322,26 +1272,13 @@ async fn run_blocking<T: Send + 'static>(
 async fn startup_work<T: Send + 'static>(
     signals: &mut Signals,
     cancel_start: &mut Option<tokio::sync::watch::Receiver<bool>>,
-    mut claim: Option<&mut ownership::Claim>,
     work: impl FnOnce() -> Result<T, UpError> + Send + 'static,
 ) -> Result<T, UpError> {
-    let mut control = claim
-        .as_deref_mut()
-        .map(ownership::Claim::take_startup_control);
-    let result = match run_blocking(signals, cancel_start, control.as_mut(), move |_| work()).await
-    {
+    match run_blocking(signals, cancel_start, None, move |_| work()).await {
         Ok((_, Some(stopped))) => Err(stopped),
         Ok((result, None)) => result,
         Err(_) => Err(UpError::Other(io::Error::other("startup worker failed"))),
-    };
-    if let Some(control) = control {
-        let claim = claim.expect("startup control belongs to the prepared claim");
-        claim.restore_startup_control(control);
-        if result.is_err() {
-            claim.finish(true).await?;
-        }
     }
-    result
 }
 
 /// Read each login route's token before the claim, so a missing value or
@@ -1357,7 +1294,7 @@ async fn resolve_logins(
     // `with_cancellation`.
     let login_values = values.clone();
     let login_plan = plan.clone();
-    startup_work(signals, cancel_start, None, move || {
+    startup_work(signals, cancel_start, move || {
         login_plan
             .resolve_login(&login_values)
             .map_err(|error| refused(&login_plan, RefusalReason::Login, error))

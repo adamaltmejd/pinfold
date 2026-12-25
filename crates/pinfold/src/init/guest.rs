@@ -387,7 +387,7 @@ fn exec_service(request: &BootRequest, host: UnixStream, mut dropped: io::PipeRe
     })();
     let mut host = host.into_inner();
     let (env, exec, relay) = match started {
-        Ok(listeners) => listeners,
+        Ok(started) => started,
         Err(error) => fail(&mut host, &error),
     };
     if let Some(relay) = relay
