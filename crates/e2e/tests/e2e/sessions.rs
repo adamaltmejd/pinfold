@@ -21,7 +21,7 @@ const OP_VALUE: &str = "e2esessionop";
 
 #[test]
 fn a_projects_sessions_share_one_box() {
-    // Sabotage (run): in pi/session_snapshot.rs's `differences`, drop the
+    // Sabotage (run): in project/session_snapshot.rs's `differences`, drop the
     // `env.values` comparison. The client holding another value then joins
     // and its `cat` exits 0, not 125.
     // The same value joining is the positive control.
@@ -83,7 +83,7 @@ fn a_projects_sessions_share_one_box() {
     ));
     assert_eq!(a.line(), "started");
     assert_eq!(b.line(), "started");
-    // Sabotage (run): in pi/session.rs, read `op` in `resolve_spec`,
+    // Sabotage (run): in project/session.rs, read `op` in `resolve_spec`,
     // which a join runs too. The first launch that joins then asks `op` as well,
     // and the stand-in logs more than one call.
     // The one that started the box asked `op` once; the other joined
@@ -143,7 +143,7 @@ fn a_projects_sessions_share_one_box() {
         other.stderr
     );
 
-    // Sabotage (run): in pi/session_snapshot.rs's `differences`, compare
+    // Sabotage (run): in project/session_snapshot.rs's `differences`, compare
     // `env.names` with each `op` source's reference blanked. The client
     // naming another reference then joins and exits 0, not 125.
     // An `op` source compares by its reference.
@@ -238,7 +238,7 @@ fn a_projects_sessions_share_one_box() {
         ["0"]
     );
 
-    // Sabotage (not run): in pi/session_snapshot.rs's `differences`,
+    // Sabotage (not run): in project/session_snapshot.rs's `differences`,
     // drop the `allow` comparison. The client launched after the allowlist
     // changes then joins and exits 0, not 125.
     // After the file's allowlist changes, a new client is refused naming

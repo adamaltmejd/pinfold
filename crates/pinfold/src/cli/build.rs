@@ -35,7 +35,7 @@ pub fn build(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     let (loaded, configured) = match profile_name {
         Some(name) => (Some(Profile::load(name)?), None),
         None => {
-            let project = crate::pi::state::select_project(explicit, project_flag)?;
+            let project = crate::project::state::select_project(explicit, project_flag)?;
             let config = project_config(&project)?;
             if config.image.is_some() {
                 return Err(io::Error::new(
@@ -154,7 +154,7 @@ pub fn build(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     let built = below.expect("a build has a recipe");
     println!("{}", built.latest);
     match configured {
-        Some((name, config)) => crate::pi::home::run(&name, &config, &built.id, forced),
+        Some((name, config)) => crate::project::home::run(&name, &config, &built.id, forced),
         None => Ok(0),
     }
 }

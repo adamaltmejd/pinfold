@@ -99,7 +99,7 @@ fn parse_mounts(value: Option<&toml::Value>, source: &str) -> io::Result<Vec<Mou
 /// `~/.config/pinfold/projects/<name>/`: the project's configuration file
 /// and its optional recipe.
 pub fn project_dir(name: &str) -> io::Result<PathBuf> {
-    crate::pi::state::validate_name(name)?;
+    crate::project::state::validate_name(name)?;
     Ok(dirs::config_dir()?.join("projects").join(name))
 }
 
@@ -356,7 +356,7 @@ pub(crate) fn admit_folder(name: &str, folder: &Mount, profile: &Profile) -> io:
         )));
     }
     // The box layer checks the rest of the path's form, and the directory.
-    crate::pi::launch::utf8(host, "folder")?;
+    crate::project::launch::utf8(host, "folder")?;
     let project = project_dir(name)?;
     let paths = crate::core::mounts::protected_paths(
         Some(profile),
@@ -398,7 +398,7 @@ struct Layer {
     /// Read from the project's file only; a profile's own value is ignored.
     profile: Option<String>,
     image: Option<String>,
-    /// Checked whole against the project mount and folders, so
+    /// Checked whole against the project's disks and folders, so
     /// any other value is refused as `spec`.
     mounts: Option<toml::Value>,
     allow: Option<Vec<String>>,

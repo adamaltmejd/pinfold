@@ -10,7 +10,7 @@ use nix::libc;
 use super::{Lease, forward_diagnostics};
 use crate::core::r#box::Signals;
 use crate::formatting::terminal_text;
-use crate::pi::launch;
+use crate::project::launch;
 
 /// Whether to prompt. Prompts read lines; a noncanonical terminal is treated
 /// as redirected.
@@ -83,8 +83,7 @@ pub(super) async fn confirm_setup(message: String, signals: &mut Signals) -> io:
 }
 
 /// First-run setup for `-- CMD` (`command`) and `start` (`None`): each saved
-/// setting in turn, then what the file will hold. `repository` is
-/// discovery's marker check; setup runs no host Git. `None` when the user
+/// setting in turn, then what the file will hold. `None` when the user
 /// declines or closes the terminal.
 pub(super) async fn confirm_first_run(
     project: &str,
@@ -95,7 +94,7 @@ pub(super) async fn confirm_first_run(
     let Some(profile) = setup_profile(signals).await? else {
         return Ok(None);
     };
-    let (path, lines) = crate::pi::config::setup_summary(project, &profile)?;
+    let (path, lines) = crate::project::config::setup_summary(project, &profile)?;
     forward_diagnostics(
         &format!(
             "These settings will be saved to {}:",
@@ -122,7 +121,7 @@ async fn setup_profile(signals: &mut Signals) -> io::Result<Option<String>> {
     .await?
     {
         None => return Ok(None),
-        Some(name) if name.is_empty() => crate::pi::config::DEFAULT_PROFILE.into(),
+        Some(name) if name.is_empty() => crate::project::config::DEFAULT_PROFILE.into(),
         Some(name) => name,
     };
     crate::core::profile::Profile::load(&name)?;

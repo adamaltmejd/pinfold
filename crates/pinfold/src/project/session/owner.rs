@@ -21,9 +21,9 @@ use crate::core::process::Listener;
 use crate::core::runtime::{self, sockets};
 use crate::core::{host_space, ownership, runs};
 use crate::formatting::terminal_text;
-use crate::pi::session_snapshot::Snapshot;
-use crate::pi::session_wire::{self as wire, Intent, Reply, Request, Teardown};
-use crate::pi::{rex, state};
+use crate::project::session_snapshot::Snapshot;
+use crate::project::session_wire::{self as wire, Intent, Reply, Request, Teardown};
+use crate::project::{rex, state};
 
 pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
     // The client starts its owner by path, where an upgrade may have put

@@ -11,7 +11,7 @@ use crate::core::plan::Plan;
 use crate::core::runtime::{self, BoxInfo};
 use crate::core::{ownership, runs};
 use crate::formatting::terminal_text;
-use crate::pi::launch::utf8;
+use crate::project::launch::utf8;
 
 pub fn run(args: &[String]) -> io::Result<i32> {
     match args.first().map(String::as_str) {
@@ -251,13 +251,13 @@ pub fn project_cp(project_flag: Option<&str>, args: &[String]) -> io::Result<i32
             ));
         }
     };
-    let project = crate::pi::state::select_project(target, project_flag)?;
-    let record = crate::pi::session::live_box(&project)?
+    let project = crate::project::state::select_project(target, project_flag)?;
+    let record = crate::project::session::live_box(&project)?
         .ok_or_else(|| io::Error::other(format!("no box running for project {project:?}")))?;
     if !record.ready || record.retiring {
         return Err(io::Error::other("box has not completed startup"));
     }
-    let guest_root = crate::pi::state::guest_root(&project);
+    let guest_root = crate::project::state::guest_root(&project);
     let base = utf8(&guest_root, "guest project directory")?;
     let host = (host_arg != "-").then(|| std::path::Path::new(host_arg));
     let direction = if from_box {
@@ -394,8 +394,8 @@ pub fn project_stat(project_flag: Option<&str>, args: &[String]) -> io::Result<i
             _ => return Err(usage("stat", "unexpected arguments")),
         }
     }
-    let project = crate::pi::state::select_project(explicit, project_flag)?;
-    let record = crate::pi::session::live_box(&project)?
+    let project = crate::project::state::select_project(explicit, project_flag)?;
+    let record = crate::project::session::live_box(&project)?
         .ok_or_else(|| io::Error::other(format!("no box running for project {project:?}")))?;
     if !record.ready {
         return Err(io::Error::other("project box is starting"));
@@ -445,8 +445,8 @@ pub fn project_events(project_flag: Option<&str>, args: &[String]) -> io::Result
             _ => return Err(usage("events", &format!("unexpected argument {arg:?}"))),
         }
     }
-    let project = crate::pi::state::select_project(explicit, project_flag)?;
-    let run_id = match crate::pi::session::live_box(&project)? {
+    let project = crate::project::state::select_project(explicit, project_flag)?;
+    let run_id = match crate::project::session::live_box(&project)? {
         Some(record) if record.ready => record.generation,
         _ => runs::latest_for_project(&project)?
             .ok_or_else(|| io::Error::other(format!("no runs found for project {project:?}")))?,

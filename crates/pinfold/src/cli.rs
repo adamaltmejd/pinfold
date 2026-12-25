@@ -25,7 +25,7 @@ use crate::core::r#box::RefusalReason;
 use crate::core::human_size;
 use crate::core::image as core_image;
 use crate::formatting::terminal_text;
-use crate::pi::config::Config;
+use crate::project::config::Config;
 
 /// Shadows std's `println!` here and where imported, which panics when the
 /// reader of stdout has gone (#359). A report then dies of SIGPIPE, as a
@@ -68,7 +68,7 @@ pub(crate) fn printed(result: io::Result<()>) {
 }
 
 pub fn print_intro(project_flag: Option<&str>) {
-    let selected = match crate::pi::state::optional_project(None, project_flag) {
+    let selected = match crate::project::state::optional_project(None, project_flag) {
         Ok(selected) => selected,
         Err(error) => {
             println!("{}", terminal_text(&error.to_string()));
@@ -147,9 +147,9 @@ struct ProjectEntry {
 }
 
 fn collect_projects() -> io::Result<Vec<ProjectEntry>> {
-    use crate::pi::session::{ProjectStatus, project_status, running_projects};
+    use crate::project::session::{ProjectStatus, project_status, running_projects};
 
-    let configured: BTreeSet<String> = crate::pi::state::configured_projects()?
+    let configured: BTreeSet<String> = crate::project::state::configured_projects()?
         .into_iter()
         .collect();
     let mut names = configured.clone();
@@ -211,14 +211,14 @@ pub fn list(args: &[String]) -> io::Result<i32> {
 /// Whether the project has a configuration file.
 /// `unconfigured` is set once known, so a later failure's footer has it.
 fn project_intro(project: &str, unconfigured: &mut bool) -> io::Result<bool> {
-    use crate::pi::session::{ProjectStatus, project_status};
+    use crate::project::session::{ProjectStatus, project_status};
 
     println!("Project   {}", terminal_text(project));
     let loaded = Config::load(project);
     let configured = !loaded.as_ref().is_err_and(|error| {
         error
             .get_ref()
-            .is_some_and(|e| e.is::<crate::pi::config::NoConfig>())
+            .is_some_and(|e| e.is::<crate::project::config::NoConfig>())
     });
     *unconfigured = !configured;
     let status = project_status(project);
@@ -247,7 +247,7 @@ fn project_intro(project: &str, unconfigured: &mut bool) -> io::Result<bool> {
     };
     println!("Profile   {}", terminal_text(&config.profile.name));
     println!("Files     {}", project_files(project));
-    let reference = crate::pi::launch::resolve_image(&config, project);
+    let reference = crate::project::launch::resolve_image(&config, project);
     // Only a definite absence earns a line; an unknown answer stays quiet.
     if matches!(
         core_image::resolve_image(&reference).map(|found| found.filter(|image| image.runnable)),
@@ -276,7 +276,7 @@ fn project_intro(project: &str, unconfigured: &mut bool) -> io::Result<bool> {
 
 /// The project disk as the intro, a running box and `pinfold config` state it.
 fn project_files(project: &str) -> String {
-    let guest = crate::pi::state::guest_root(project);
+    let guest = crate::project::state::guest_root(project);
     format!(
         "Isolated disk at {}",
         terminal_text(&guest.to_string_lossy())

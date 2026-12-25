@@ -19,8 +19,8 @@ use crate::core::r#box::{RefusalReason, Signals};
 use crate::core::ownership;
 use crate::core::runtime::sockets;
 use crate::formatting::terminal_text;
-use crate::pi::session_snapshot::Snapshot;
-use crate::pi::session_wire::{self as wire, Reply, Request};
+use crate::project::session_snapshot::Snapshot;
+use crate::project::session_wire::{self as wire, Reply, Request};
 
 pub(super) fn unavailable_at(source: &str) -> io::Error {
     io::Error::other(format!("owner-unavailable: {source}"))

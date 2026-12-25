@@ -637,8 +637,9 @@ pub(crate) fn request_stop(name: &str, observed: Option<&Record>) -> io::Result<
                 })();
                 match exchange {
                     Ok(answer) => return Ok(answer),
-                    // Startup can finish while its select is reading this
-                    // request. Reconnect only to the generation already observed.
+                    // The owner can close its socket without answering this
+                    // request, as when it ends. The claim then decides; only
+                    // the generation already observed is asked again.
                     Err(error)
                         if matches!(
                             error.kind(),

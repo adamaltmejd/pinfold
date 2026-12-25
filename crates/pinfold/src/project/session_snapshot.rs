@@ -6,15 +6,16 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::core::image;
 use crate::core::plan::{self, Env, MountKind, Plan, Source, Values, memory_mib};
 use crate::dirs;
-use crate::pi::config::Config;
-use crate::pi::launch;
+use crate::project::config::Config;
+use crate::project::launch;
 
-#[derive(Clone, PartialEq, Eq, Serialize)]
+/// Hex, since a path or value need not be UTF-8. Only ever compared.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Bytes(String);
 
 impl Bytes {
@@ -32,20 +33,6 @@ impl Bytes {
 
     fn value(values: &Values, source: &Source) -> Option<Self> {
         values.get(source).map(|value| Self::new(value.as_bytes()))
-    }
-}
-
-impl<'de> Deserialize<'de> for Bytes {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = String::deserialize(deserializer)?;
-        if value.len() % 2 != 0
-            || !value
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
-            return Err(serde::de::Error::custom("invalid encoded bytes"));
-        }
-        Ok(Self(value))
     }
 }
 
@@ -222,7 +209,7 @@ impl Snapshot {
         let mut checked = plan.clone();
         if start {
             for folder in &config.folders {
-                crate::pi::config::admit_folder(project, folder, &config.profile)?;
+                crate::project::config::admit_folder(project, folder, &config.profile)?;
             }
         } else {
             checked.mounts.clear();

@@ -13,8 +13,8 @@ use crate::core::plan::Route;
 use crate::core::process::CommandGuard;
 use crate::core::runtime;
 use crate::formatting::terminal_text;
-use crate::pi::config::Config;
-use crate::pi::launch::utf8;
+use crate::project::config::Config;
+use crate::project::launch::utf8;
 
 /// `pinfold doctor [NAME]`: print one report of what project commands depend on and
 /// what state it is in. Reads only: nothing is created, downloaded or fixed.
@@ -37,7 +37,7 @@ pub fn doctor(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
         return Ok(0);
     }
 
-    let selected = crate::pi::state::optional_project(explicit, project_flag)?;
+    let selected = crate::project::state::optional_project(explicit, project_flag)?;
     let mut findings = Vec::new();
     let project = selected
         .as_deref()
@@ -64,9 +64,9 @@ pub fn doctor(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     let mut image = None;
     match &project {
         Some(Ok((name, config))) => {
-            let reference = crate::pi::launch::resolve_image(config, name);
+            let reference = crate::project::launch::resolve_image(config, name);
             let found = image::resolve_image(&reference).and_then(|found| {
-                crate::pi::launch::outdated_images(config, name, &reference, found.as_ref())
+                crate::project::launch::outdated_images(config, name, &reference, found.as_ref())
             });
             match found {
                 Ok(found) => findings.extend(found),
@@ -166,7 +166,7 @@ pub fn config(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
             [name] if !name.is_empty() && !name.starts_with('-') => Some(name.as_str()),
             _ => return Err(usage("config edit", "edit takes at most a project name")),
         };
-        let project = crate::pi::state::select_project(explicit, project_flag)?;
+        let project = crate::project::state::select_project(explicit, project_flag)?;
         return config_edit(&project);
     }
     let mut json = false;
@@ -183,9 +183,9 @@ pub fn config(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
             }
         }
     }
-    let project = crate::pi::state::select_project(explicit, project_flag)?;
+    let project = crate::project::state::select_project(explicit, project_flag)?;
     let config = project_config(&project)?;
-    let reference = crate::pi::launch::resolve_image(&config, &project);
+    let reference = crate::project::launch::resolve_image(&config, &project);
     let resolved = image::resolve_image(&reference);
     let report = config_report(&project, &config, &reference, &resolved)?;
     if json {
@@ -229,7 +229,7 @@ pub fn config(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
 /// `pinfold config edit [NAME]`: write the project's configuration file when it is
 /// missing, then open it in the user's editor and return its exit code.
 fn config_edit(project: &str) -> io::Result<i32> {
-    let (path, created) = crate::pi::config::create(project, None)?;
+    let (path, created) = crate::project::config::create(project, None)?;
     let path_text = terminal_text(&path.to_string_lossy());
     if created {
         eprintln!("Created {path_text} with the default settings.");
@@ -268,7 +268,7 @@ fn config_report(
     image: &str,
     resolved: &io::Result<Option<image::ImageInfo>>,
 ) -> io::Result<serde_json::Value> {
-    let [home_disk, project_disk] = crate::pi::state::disk_names(project);
+    let [home_disk, project_disk] = crate::project::state::disk_names(project);
     let (image_built, image_error) = match resolved {
         Ok(found) => (
             Some(found.as_ref().is_some_and(|image| image.runnable)),
@@ -299,8 +299,8 @@ fn config_report(
         "env": config.env.iter().filter(|(name, _)| *name != "HOME").collect::<std::collections::BTreeMap<_, _>>(),
         "project": {
             "name": project,
-            "home": crate::pi::state::HOME,
-            "guest": utf8(&crate::pi::state::guest_root(project), "project guest root")?,
+            "home": crate::project::state::HOME,
+            "guest": utf8(&crate::project::state::guest_root(project), "project guest root")?,
             "folders": config.folders.iter().map(|folder| Ok(serde_json::json!({ "host": utf8(&folder.host, "folder")?, "guest": utf8(&folder.guest, "folder")?, "kind": folder.kind }))).collect::<io::Result<Vec<_>>>()?,
             "disks": { "home": home_disk, "project": project_disk },
         },
