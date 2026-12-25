@@ -18,8 +18,6 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
 pub(crate) enum Intent {
     Join,
     Keep,
-    /// Keep, and relay the box's Rex server to the host.
-    KeepRex,
 }
 
 #[derive(Serialize, Deserialize)]

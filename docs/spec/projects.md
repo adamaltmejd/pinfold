@@ -47,7 +47,7 @@ Host `from` values travel like `PINFOLD_ENV_*` values: in the detached owner's e
 
 ## Rex relay
 
-`pinfold start` asks its owner for a Rex relay when `REX_BLOCK` is set and stdin, stdout, and stderr are all terminals. The relay is set up only when:
+`pinfold start` asks its owner for a Rex relay when `REX_BLOCK` is set and stdin, stdout, and stderr are all terminals. It asks once the box is kept, so interrupting the wait leaves the box running. The relay is set up only when:
 
 1. `rex` runs in the box (`rex --autostart=false version` succeeds).
 2. The Rex app's Remote Control preference (`defaults read com.superlogical.rex rex.client.remoteControl`) reads `0`, checked **both before and after** the owner starts `rex server run` in the box on a fixed guest socket (with `REX_SERVER` naming that socket so `rex` in its panes reaches it).
