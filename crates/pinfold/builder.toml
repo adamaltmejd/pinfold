@@ -1,10 +1,14 @@
-# The image builder's bootstrap (builder-root/README.md).
+# The image builder's root disk (builder-root/README.md), embedded at build
+# time. Assets are pinned as in host-helper.toml.
+#
+# It has no `version` of its own: the archive's SHA-256 names the install
+# directory and the build cache, and is part of the converter recipe.
 
-[[builder]]
+name = "builder"
+
+[[asset]]
 os-arch = "darwin-arm64"
 url = "https://github.com/adamaltmejd/pinfold/releases/download/builder-root-e39424f4e0d84c7b6b48ae646e839a2777caa17737eaf28f820cad9133b0bdac/pinfold-builder-darwin-arm64-e39424f4e0d84c7b6b48ae646e839a2777caa17737eaf28f820cad9133b0bdac.tar.gz"
-archive_sha256 = "e39424f4e0d84c7b6b48ae646e839a2777caa17737eaf28f820cad9133b0bdac"
-archive_bytes = 110687478
-root_sha256 = "a0cdda6f5965fc225a04266146d6e97f1e69f79e0fc7c16ec50342e187f6719c"
-root_bytes = 536870912
-recipe_sha256 = "a25513399d49832e242ba9865073ea4cccc4b15281b022aaadeef12fe587049e"
+sha256 = "e39424f4e0d84c7b6b48ae646e839a2777caa17737eaf28f820cad9133b0bdac"
+install = "tar.gz"
+as = "root.ext4"

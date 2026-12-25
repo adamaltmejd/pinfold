@@ -43,21 +43,13 @@ impl Boot {
         })
     }
 
-    fn artifacts(&self) -> formatter::Artifacts<'_> {
-        formatter::Artifacts {
-            kernel: &self.kernel,
-            root: &self.root,
-            initramfs: &self.initramfs,
-        }
-    }
-
     pub(super) fn empty_disk(
         &self,
         path: &Path,
         bytes: u64,
         cancel: &AtomicBool,
     ) -> io::Result<()> {
-        formatter::work_image(&self.template, path, bytes, &self.artifacts(), Some(cancel))
+        formatter::work_image(&self.template, path, bytes, Some(cancel))
     }
 
     pub(super) fn input_disk(
@@ -67,14 +59,7 @@ impl Boot {
         cancel: &AtomicBool,
     ) -> io::Result<()> {
         let (options, kib) = runtime::input_image(input, Some(cancel))?;
-        formatter::new_image_with(
-            disk,
-            kib << 10,
-            &options,
-            Some(input),
-            &self.artifacts(),
-            Some(cancel),
-        )
+        formatter::new_image(disk, kib << 10, &options, Some(input), Some(cancel))
     }
 }
 

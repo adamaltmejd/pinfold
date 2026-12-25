@@ -1,8 +1,7 @@
 # Builder bootstrap
 
 Image builds use the archive pinned in
-[`builder.toml`](../crates/pinfold/builder.toml), from a published prerelease
-or the verified offline cache.
+[`builder.toml`](../crates/pinfold/builder.toml), from a published prerelease.
 
 The `darwin-arm64` bootstrap builds an arm64 Linux guest root natively on
 Linux aarch64.
@@ -50,20 +49,7 @@ stable key for 13, from `https://ftp-master.debian.org/keys.html`:
 The Builder root workflow builds on a native arm64 Linux runner and, when
 dispatched, publishes every output file as
 [Pinned artifacts](../docs/spec/operations.md#pinned-artifacts) describes. Copy
-the release's URL and the archive, raw-root and recipe identities in its
-`manifest.json` to `builder.toml`. A rebuild is not expected to reproduce those
-bytes. The optional offline cache accepts the same exact archive,
-independently of its sidecar manifest. With `archive` naming the tar.gz and
-`digest` its `archive_sha256`:
-
-```sh
-printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
-cache="${XDG_CACHE_HOME:-$HOME/.cache}/pinfold/artifacts/builder/$digest"
-mkdir -p "$cache"
-install -m 600 "$archive" "$cache/pinfold-builder-darwin-arm64-$digest.tar.gz"
-```
-
-See [Pinned artifacts](../docs/spec/operations.md#pinned-artifacts) for how the
-CLI acquires, verifies, and installs the bootstrap; remove `darwin-arm64/` to
-reinstall after `builder-integrity`. Completed images launch without this
+the release's URL and the archive's SHA-256, `artifact.sha256` in its
+`manifest.json`, to `url` and `sha256` in `builder.toml`. A rebuild is not
+expected to reproduce those bytes. Completed images launch without the
 bootstrap.

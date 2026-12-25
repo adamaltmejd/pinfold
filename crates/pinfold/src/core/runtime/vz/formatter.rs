@@ -40,34 +40,12 @@ const POLL: Duration = Duration::from_millis(50);
 /// The most of the guest's console a failure reports.
 const CONSOLE_TAIL: u64 = 64 * 1024;
 
-/// Already-verified VM artifacts for a formatter run inside a build transaction.
-pub(crate) struct Artifacts<'a> {
-    pub kernel: &'a Path,
-    pub root: &'a Path,
-    pub initramfs: &'a Path,
-}
-
-fn run_with_artifacts(
-    cancel: Option<&AtomicBool>,
-    f: impl FnOnce(&Artifacts<'_>) -> io::Result<()>,
-) -> io::Result<()> {
-    let kernel = artifacts::kernel(cancel)?;
-    let root = artifacts::builder(cancel)?;
-    let initramfs = artifacts::initramfs()?;
-    f(&Artifacts {
-        kernel: &kernel,
-        root: &root,
-        initramfs: &initramfs,
-    })
-}
-
-/// Create and format a sparse 0600 ext4 image using pre-verified `artifacts`.
-pub(crate) fn new_image_with(
+/// Create and format a sparse 0600 ext4 image.
+pub(crate) fn new_image(
     path: &Path,
     bytes: u64,
     options: &[impl AsRef<str>],
     input: Option<&Path>,
-    artifacts: &Artifacts<'_>,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<()> {
     let payload = wire::encode_format(
@@ -78,7 +56,7 @@ pub(crate) fn new_image_with(
             .chain(options.iter().map(AsRef::as_ref)),
         input.is_some(),
     );
-    format(path, bytes, &payload, input, artifacts, cancel)
+    format(path, bytes, &payload, input, cancel)
 }
 
 /// Create a sparse 0600 Disk or `/tmp` image of `bytes` with an XFS
@@ -95,9 +73,7 @@ pub(crate) fn new_disk(
         DISK_MKFS_OPTIONS,
         false,
     );
-    run_with_artifacts(cancel, |artifacts| {
-        format(path, bytes, &payload, None, artifacts, cancel)
-    })
+    format(path, bytes, &payload, None, cancel)
 }
 
 /// Create `path`, size it and run the `FORMAT` request `payload` on it,
@@ -107,7 +83,6 @@ fn format(
     bytes: u64,
     payload: &[u8],
     input: Option<&Path>,
-    artifacts: &Artifacts<'_>,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -119,7 +94,7 @@ fn format(
         .custom_flags(nix::libc::O_NOFOLLOW)
         .open(path)?
         .set_len(bytes);
-    let made = sized.and_then(|()| run_vm(path, artifacts, FORMAT, payload, input, cancel));
+    let made = sized.and_then(|()| run_vm(path, FORMAT, payload, input, cancel));
     if made.is_err() {
         let _ = fs::remove_file(path);
     }
@@ -128,35 +103,28 @@ fn format(
 
 /// Grow an unattached Disk's XFS filesystem to its image's current size.
 pub(crate) fn resize_image(path: &Path) -> io::Result<()> {
-    run_with_artifacts(None, |artifacts| {
-        run_vm(
-            path,
-            artifacts,
-            RESIZE,
-            &wire::encode_resize("vdb"),
-            None,
-            None,
-        )
-    })
+    run_vm(path, RESIZE, &wire::encode_resize("vdb"), None, None)
 }
 
 fn run_vm(
     path: &Path,
-    artifacts: &Artifacts<'_>,
     kind: u8,
     payload: &[u8],
     input: Option<&Path>,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<()> {
+    let kernel = artifacts::kernel(cancel)?;
+    let root = artifacts::builder(cancel)?;
+    let initramfs = artifacts::initramfs()?;
     let console = PathBuf::from(format!("{}.console", path.display()));
     let deadline = Instant::now() + DEADLINE;
     let result = Vm::start(&Config {
-        kernel: artifacts.kernel,
-        initramfs: artifacts.initramfs,
+        kernel: &kernel,
+        initramfs: &initramfs,
         command_line: COMMAND_LINE,
         cpus: 1,
         memory_mib: MEMORY_MIB,
-        root: artifacts.root,
+        root: &root,
         drives: &[(path.to_path_buf(), true)],
         console: &console,
         proxy: None,
@@ -226,7 +194,6 @@ pub(crate) fn work_image(
     template: &Path,
     image: &Path,
     bytes: u64,
-    artifacts: &Artifacts<'_>,
     cancel: Option<&AtomicBool>,
 ) -> io::Result<()> {
     if let Ok(metadata) = fs::symlink_metadata(template)
@@ -235,7 +202,7 @@ pub(crate) fn work_image(
     {
         return clone(template, image);
     }
-    new_image_with(image, bytes, &[] as &[&str], None, artifacts, cancel)?;
+    new_image(image, bytes, &[] as &[&str], None, cancel)?;
     let staging = template.with_extension("ext4.staging");
     publish_template(image, template, &staging, true)
 }

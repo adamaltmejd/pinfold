@@ -129,6 +129,9 @@ pub fn install_dir(dir: &Path, fill: impl FnOnce(&Path) -> io::Result<()>) -> io
                 if entry.file_type()?.is_dir() {
                     walk(root, &path, files)?;
                 } else {
+                    // Nothing checks an install again, so its bytes must be
+                    // down before the rename says it is whole.
+                    fs::File::open(&path)?.sync_all()?;
                     files.push(
                         path.strip_prefix(root)
                             .expect("a read_dir path stays under root")
