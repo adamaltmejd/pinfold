@@ -171,6 +171,7 @@ impl Lease {
 
 async fn admit(project: &str, intent: Intent, signals: &mut Signals) -> io::Result<Option<Lease>> {
     let _maintenance = maintenance(project, signals).await?;
+    let relay = matches!(intent, Intent::Keep) && rex::wanted();
     let mut noticed = false;
     loop {
         let (launch, deadline, discovered) =
@@ -194,14 +195,14 @@ async fn admit(project: &str, intent: Intent, signals: &mut Signals) -> io::Resu
                     generation,
                     snapshot,
                 },
-                Intent::Keep | Intent::KeepRex => Request::Keep {
+                Intent::Keep => Request::Keep {
                     project: project.to_string(),
                     generation,
                     snapshot,
-                    rex: matches!(intent, Intent::KeepRex),
+                    rex: relay,
                 },
             };
-            let reply_bound = matches!(intent, Intent::KeepRex).then_some(rex::REPLY_DEADLINE);
+            let reply_bound = relay.then_some(rex::REPLY_DEADLINE);
             let Some((stream, reply)) =
                 admission(&record, request, signals, deadline, reply_bound).await?
             else {
@@ -238,6 +239,7 @@ async fn admit(project: &str, intent: Intent, signals: &mut Signals) -> io::Resu
         }
         let (mut stream, mut diagnostics) =
             spawn_owner(&resolved.snapshot, &resolved.values, &launch, &_maintenance)?;
+        let snapshot = relay.then(|| resolved.snapshot.clone());
         let sent = wire::write::<Request>(
             &mut stream,
             Request::Bootstrap {
@@ -302,13 +304,49 @@ async fn admit(project: &str, intent: Intent, signals: &mut Signals) -> io::Resu
             Reply::Admitted { generation, .. } => {
                 return Ok(Some(Lease::new(stream, generation)));
             }
-            Reply::Kept { rex, .. } => {
+            Reply::Kept { generation, .. } => {
+                drop(launch);
                 let _ = forward_diagnostics("pinfold start: started", signals).await;
-                let _ = rex::report(rex, signals).await;
+                if let Some(snapshot) = snapshot {
+                    // Writing that line can consume the signal that should end the start.
+                    if signals.last().is_some() {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    relay_started(project, &generation, snapshot, signals).await?;
+                }
                 return Ok(None);
             }
             other => return Err(reply_error(other)),
         }
+    }
+}
+
+/// Ask the box this client started for the relay, as a second start does. If
+/// that box has ended, so does the start: nothing asks or starts another.
+async fn relay_started(
+    project: &str,
+    generation: &str,
+    snapshot: Snapshot,
+    signals: &mut Signals,
+) -> io::Result<()> {
+    let ended = || io::Error::other(ended_line("ended", generation));
+    let record = ownership::record(&state::box_name(project))?
+        .filter(|record| record.generation == generation)
+        .ok_or_else(ended)?;
+    let request = Request::Keep {
+        project: project.to_string(),
+        generation: generation.to_string(),
+        snapshot,
+        rex: true,
+    };
+    let (deadline, bound) = (Instant::now() + CONTROL, Some(rex::REPLY_DEADLINE));
+    match admission(&record, request, signals, deadline, bound).await? {
+        Some((_, Reply::Kept { rex, .. })) => {
+            let _ = rex::report(rex, signals).await;
+            Ok(())
+        }
+        Some((_, other)) => Err(reply_error(other)),
+        None => Err(ended()),
     }
 }
 
@@ -376,7 +414,7 @@ fn client(project: &str, args: Option<&[String]>) -> io::Result<i32> {
         let mut signals = Signals::with_hangup()?;
         let label = if args.is_some() { "pinfold" } else { "pinfold start" };
         let result = async {
-        let intent = if args.is_some() { Intent::Join } else if rex::wanted() { Intent::KeepRex } else { Intent::Keep };
+        let intent = if args.is_some() { Intent::Join } else { Intent::Keep };
         let interactive = interactive();
         let mut admitted = admit(project, intent, &mut signals).await;
         let mut set_up = false;

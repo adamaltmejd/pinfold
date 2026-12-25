@@ -196,7 +196,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
             }
         };
         let (_, listener) = control.expect("up_project binds control socket");
-        let mut control = ControlPlane {
+        let control = ControlPlane {
             listener,
             accept_open,
             tasks: startup_tasks,
@@ -210,45 +210,13 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         } else if stop_requested || disconnected {
             Some(Ok(Shutdown::Signal))
         } else {
-            match wait_phase(
-                timeout_at(Instant::now() + CONTROL, box_.ended_if_ready()),
-                None,
-                &mut control,
-                &mut signals,
-                &mut heartbeat,
-                &mut writer,
-                &project,
-                &run_id,
-                &mut stop_waiters,
-            )
-            .await
-            {
-                Ok(result) => result.map_err(|_| timed_out()).and_then(|r| r).transpose(),
-                Err(reason) => Some(reason),
-            }
+            timeout_at(Instant::now() + CONTROL, box_.ended_if_ready())
+                .await
+                .map_err(|_| timed_out())
+                .and_then(|r| r)
+                .transpose()
         };
         let relay = rex::Rex::new(&run_id, &project);
-        // A first start's Rex setup yields to stop, box exit, a signal or the client leaving.
-        let (stopped, status) = if stopped.is_none() && matches!(intent, Intent::KeepRex) {
-            match wait_phase(
-                relay.request(),
-                Some(box_),
-                &mut control,
-                &mut signals,
-                &mut heartbeat,
-                &mut writer,
-                &project,
-                &run_id,
-                &mut stop_waiters,
-            )
-            .await
-            {
-                Ok(status) => (None, status),
-                Err(reason) => (Some(reason), None),
-            }
-        } else {
-            (stopped, None)
-        };
         if let Some(reason) = stopped {
             let box_ = owned_box.take().expect("owned box");
             let (drain_done, drain) =
@@ -295,7 +263,7 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         nix::unistd::dup2_stderr(File::options().write(true).open("/dev/null")?)?;
         let box_ = owned_box.take().expect("owned box");
         // Commit before acknowledgement, including when that acknowledgement is lost.
-        let reply = if keep { Reply::Kept { name: plan.name.clone(), generation: run_id.clone(), rex: status } }
+        let reply = if keep { Reply::Kept { name: plan.name.clone(), generation: run_id.clone(), rex: None } }
             else { Reply::Admitted { name: plan.name.clone(), generation: run_id.clone() } };
         let acknowledged = wire::write::<Reply>(&mut writer, reply).await;
         drop(launch);
@@ -502,54 +470,6 @@ async fn serve(
     let result = finish.await;
     let _ = drain.await;
     result
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn wait_phase<T>(
-    future: impl std::future::Future<Output = T>,
-    mut box_: Option<&mut Box>,
-    control: &mut ControlPlane,
-    signals: &mut Signals,
-    heartbeat: &mut tokio::time::Interval,
-    writer: &mut OwnedWriteHalf,
-    project: &str,
-    generation: &str,
-    stop_waiters: &mut Vec<UnixStream>,
-) -> Result<T, io::Result<Shutdown>> {
-    tokio::pin!(future);
-    loop {
-        let has_box = box_.is_some();
-        let box_ref = box_.as_deref_mut();
-        tokio::select! {
-            biased;
-            reason = async {
-                match box_ref {
-                    Some(box_) => box_.ended().await,
-                    None => std::future::pending().await,
-                }
-            }, if has_box => break Err(reason),
-            _ = signals.recv() => break Err(Ok(Shutdown::Signal)),
-            Some(event) = control.received.recv() => match event {
-                Event::Depart { .. } => break Err(Ok(Shutdown::Signal)),
-                Event::Request { stream, request } => {
-                    if handle_startup_request(stream, *request, project, generation, false, stop_waiters).await {
-                        break Err(Ok(Shutdown::Signal));
-                    }
-                }
-            },
-            value = &mut future => break Ok(value),
-            Some(_) = control.tasks.join_next(), if !control.tasks.is_empty() => {},
-            _ = heartbeat.tick() => { let _ = wire::write::<Reply>(writer, Reply::Starting {}).await; },
-            accepted = control.listener.accept(), if control.accept_open => {
-                let _ = queue_accepted(
-                    accepted,
-                    &mut control.accept_open,
-                    &mut control.tasks,
-                    &control.events,
-                );
-            },
-        }
-    }
 }
 
 async fn teardown(
