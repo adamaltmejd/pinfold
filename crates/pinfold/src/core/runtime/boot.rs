@@ -2,7 +2,7 @@
 //! (`init/wire.rs`), and the host's side of the boot connection.
 
 use std::ffi::{OsStr, OsString};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -88,7 +88,8 @@ impl Drives {
 pub(crate) struct Boot {
     request: Vec<u8>,
     seeding: Option<Seeding>,
-    env: Vec<(OsString, OsString)>,
+    /// The encoded ENV frame.
+    env: Vec<u8>,
 }
 
 impl Boot {
@@ -123,10 +124,21 @@ impl Boot {
             trust: plan.trust.as_deref().unwrap_or_default().as_bytes(),
             status: &status,
         };
+        let vars = env(plan, values, image_env)?;
+        let mut payload = Vec::from((vars.len() as u32).to_be_bytes());
+        for (name, value) in &vars {
+            wire::put(&mut payload, name.as_bytes());
+            wire::put(&mut payload, value.as_bytes());
+        }
+        // Encoded before the VM starts: a guest that has read BOOT waits for
+        // this frame, so one too large to send must fail first.
+        let mut env = Vec::new();
+        write_frame(&mut env, ENV, &payload)
+            .map_err(|error| io::Error::other(format!("the box's environment: {error}")))?;
         Ok(Boot {
             request: request.encode(),
             seeding: seeding.cloned(),
-            env: env(plan, values, image_env)?,
+            env,
         })
     }
 
@@ -145,13 +157,7 @@ impl Boot {
             if let Some(seeding) = &self.seeding {
                 disk::send_seeds(&seeding.relative, &seeding.seeds, &mut transport)?;
             }
-            let mut env = Vec::new();
-            env.extend((self.env.len() as u32).to_be_bytes());
-            for (name, value) in &self.env {
-                wire::put(&mut env, name.as_bytes());
-                wire::put(&mut env, value.as_bytes());
-            }
-            write_frame(&mut transport, ENV, &env)
+            transport.write_all(&self.env)
         })();
         // A guest that failed early has stopped reading; its FAILED says why.
         let answer = read_frame(&mut transport);
