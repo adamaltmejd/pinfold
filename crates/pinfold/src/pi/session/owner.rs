@@ -369,12 +369,10 @@ async fn serve(
                     }
                     let fields = match &request {
                         Request::Join { snapshot: candidate, .. } | Request::Keep { snapshot: candidate, .. } => snapshot.differences(candidate),
-                        Request::Probe { roots, .. } => snapshot.roots.differences(roots),
                         _ => unreachable!(),
                     };
                     if !fields.is_empty() { let _ = wire::write::<Reply>(&mut stream, Reply::Error { reason: "config-changed".into(), fields }).await; continue; }
                     match request {
-                        Request::Probe { .. } => { let _ = wire::write::<Reply>(&mut stream, Reply::Compatible {}).await; },
                         Request::Keep { rex: false, .. } => { keep = true; let _ = wire::write::<Reply>(&mut stream, Reply::Kept { name: name.to_owned(), generation: generation.clone(), rex: None }).await; },
                         // Relay setup runs exec helpers; admission and box_.ended() keep running.
                         Request::Keep { rex: true, .. } => {

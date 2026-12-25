@@ -52,7 +52,7 @@ impl<'de> Deserialize<'de> for Bytes {
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Roots {
+struct Roots {
     config: Bytes,
     state: Bytes,
     cache: Bytes,
@@ -61,7 +61,7 @@ pub(crate) struct Roots {
 }
 
 impl Roots {
-    pub(crate) fn resolve() -> io::Result<Self> {
+    fn resolve() -> io::Result<Self> {
         let home = dirs::home()?;
         Ok(Self {
             config: Bytes::canonical(&dirs::config_dir()?)?,
@@ -73,7 +73,7 @@ impl Roots {
         })
     }
 
-    pub(crate) fn differences(&self, candidate: &Self) -> Vec<String> {
+    fn differences(&self, candidate: &Self) -> Vec<String> {
         let mut fields: Vec<String> = [
             (self.config != candidate.config, "roots.config"),
             (self.state != candidate.state, "roots.state"),
@@ -138,7 +138,7 @@ enum EnvSource {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Snapshot {
-    pub(crate) roots: Roots,
+    roots: Roots,
     profile: ProfileSelection,
     image: Image,
     resources: Resources,

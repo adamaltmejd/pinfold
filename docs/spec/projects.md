@@ -30,7 +30,7 @@ The selected profile's `home.sh` and the project's `home.sh` install into the ho
 
 ### Admission and secret IPC
 
-Joining and keeping never change running policy or credentials. Different host roots or effective startup configuration refuse as `config-changed`, naming differing fields. Values and fingerprints are omitted.
+Joining and keeping never change running policy or credentials. Different host roots or effective startup configuration refuse as `config-changed`, naming differing fields. A client from another root may refuse first for what that root lacks, such as `no-config`. Values and fingerprints are omitted.
 
 Comparison uses the owner's in-memory startup snapshot, not its launch record:
 
@@ -177,6 +177,6 @@ Resolution follows symlinked ancestors, including missing suffixes. `-- CMD` and
 
 ### `list` and `doctor`
 
-- **`pinfold list [--json]`:** Lists configured and running projects with their status and profile. `--json` emits one JSON line per project: `name`, `status` (`running`, `starting`, `stopping`, `stopped`, or `unavailable`), `profile` (string or `null`), and `configured` (boolean).
+- **`pinfold list [--json]`:** Lists configured and running projects with their status and profile. `--json` emits one JSON line per project: `name`, `status` (`running`, `starting`, `stopping`, `stopped`, or `unavailable`), `profile` (string or `null`), and `configured` (boolean). Status comes from the project's claim and locks; no owner is asked. A box that is stopping, or whose owner hangs, can say `running`, and so can a dead one while `stop`, `rm`, or `clean` resolves it. Otherwise a claim whose owner died says `unavailable`.
 - **`pinfold doctor`:** In a configured project, the `Logins` line names each effective login route (reads configuration only: no value, and not whether a variable is set). When the runtime is ready, lists each running pinfold box host-wide with its memory limit.
 - **`pinfold doctor --artifacts`:** Lists the host `codex` helper, `vmm`, and `builder` with version, path (helper executable or install directory), and whether each is cached. Nothing is downloaded.

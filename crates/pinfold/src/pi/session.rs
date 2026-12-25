@@ -36,7 +36,7 @@ use crate::core::r#box::Signals;
 use crate::core::runtime::{self, ExecContext};
 use crate::core::{clean, ownership, runs};
 use crate::formatting::terminal_text;
-use crate::pi::session_snapshot::{OpValues, Resolved, Roots, Snapshot};
+use crate::pi::session_snapshot::{OpValues, Resolved, Snapshot};
 use crate::pi::session_wire::{self as wire, Intent, Reply, Request};
 use crate::pi::{launch, rex, state};
 
@@ -177,16 +177,6 @@ async fn admit(project: &str, intent: Intent, signals: &mut Signals) -> io::Resu
         let (launch, deadline, discovered) =
             locked_discovery(project, signals, &mut noticed).await?;
         if let Some(record) = discovered {
-            let request = Request::Probe {
-                project: project.to_string(),
-                generation: record.generation.clone(),
-                roots: Roots::resolve()?,
-            };
-            match admission(&record, request, signals, deadline, None).await? {
-                Some((_, Reply::Compatible {})) => {}
-                Some((_, other)) => return Err(reply_error(other)),
-                None => continue,
-            }
             let Resolved { snapshot, .. } = resolve_spec(project, false, signals).await?;
             let generation = record.generation.clone();
             let request = match intent {

@@ -3,20 +3,16 @@
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::time::Duration;
 
 use nix::fcntl::{Flock, FlockArg};
 use tokio::time::Instant;
 
 use super::CONTROL;
-use super::control::{control_work, forward_diagnostics, timed_out, wait_tick};
+use super::control::{control_work, forward_diagnostics, wait_tick};
 use crate::core::r#box::Signals;
 use crate::core::plan::PROJECT_PREFIX;
-use crate::core::runtime::sockets;
 use crate::core::{clean, ownership, runs};
 use crate::formatting::terminal_text;
-use crate::pi::session_snapshot::Roots;
-use crate::pi::session_wire::{self as wire, Reply, Request};
 use crate::pi::state;
 
 pub(super) fn launch_key(project: &str) -> String {
@@ -166,10 +162,6 @@ pub(super) fn discover(
     Ok((live, removed))
 }
 
-fn running_profile(record: &ownership::Record) -> Option<String> {
-    runs::launch_profile(&record.generation, &record.name)
-}
-
 pub(crate) enum ProjectStatus {
     Stopped,
     Starting,
@@ -178,63 +170,22 @@ pub(crate) enum ProjectStatus {
     Unavailable,
 }
 
-/// Observe the existing owner without admitting a client or recovering stale state.
+/// What the project's claim and locks say, without asking its owner.
 pub(crate) fn project_status(project: &str) -> io::Result<ProjectStatus> {
-    let claim = ownership::record(&state::box_name(project))?;
-    let record = match claim.filter(|record| serves(project, record)) {
-        Some(record) if record.ready => record,
-        _ if ownership::lock_alive(&launch_key(project))? => return Ok(ProjectStatus::Starting),
-        Some(_) => return Ok(ProjectStatus::Unavailable),
-        None => return Ok(ProjectStatus::Stopped),
-    };
-    let generation = &record.generation;
-    let deadline = std::time::Instant::now() + Duration::from_secs(1);
-    let remaining = || {
-        deadline
-            .checked_duration_since(std::time::Instant::now())
-            .filter(|duration| !duration.is_zero())
-            .ok_or_else(timed_out)
-    };
-    let result = (|| -> io::Result<Reply> {
-        let mut stream = sockets::connect(&sockets::control(generation))?;
-        wire::peer(&stream)?;
-        stream.set_write_timeout(Some(remaining()?))?;
-        wire::write_blocking(
-            &mut stream,
-            Request::Probe {
-                project: project.to_string(),
-                generation: generation.clone(),
-                roots: Roots::resolve()?,
-            },
-        )?;
-        stream.set_read_timeout(Some(remaining()?))?;
-        wire::read_blocking(&mut stream)
-    })();
-    match result {
-        Ok(Reply::Compatible {}) => Ok(ProjectStatus::Running {
-            profile: running_profile(&record),
-        }),
-        Ok(Reply::Error { reason, .. }) if reason == "config-changed" => {
-            Ok(ProjectStatus::Running {
-                profile: running_profile(&record),
-            })
-        }
-        Ok(Reply::Starting {}) => Ok(ProjectStatus::Starting),
-        Ok(Reply::Draining {
-            generation: draining,
-        }) if draining == *generation => Ok(ProjectStatus::Stopping),
-        // The owner is ready before it admits its first client.
-        Err(error)
-            if !matches!(
-                error.kind(),
-                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-            ) && ownership::lock_alive(&launch_key(project))?
-                && ownership::name_alive(&record.name)? =>
-        {
-            Ok(ProjectStatus::Starting)
-        }
-        _ => Ok(ProjectStatus::Unavailable),
-    }
+    let name = state::box_name(project);
+    // Before the claim: an owner that ends cleanly removes its claim first.
+    let alive = ownership::name_alive(&name)?;
+    let claim = ownership::record(&name)?;
+    Ok(match claim.filter(|record| serves(project, record)) {
+        Some(record) if (record.ready || record.retiring) && !alive => ProjectStatus::Unavailable,
+        Some(record) if record.retiring => ProjectStatus::Stopping,
+        Some(record) if record.ready => ProjectStatus::Running {
+            profile: runs::launch_profile(&record.generation, &record.name),
+        },
+        _ if ownership::lock_alive(&launch_key(project))? => ProjectStatus::Starting,
+        Some(_) => ProjectStatus::Unavailable,
+        None => ProjectStatus::Stopped,
+    })
 }
 
 /// The claim of the project's box, while its owner lives. It serves commands
