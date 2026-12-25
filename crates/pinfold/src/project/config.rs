@@ -1,4 +1,4 @@
-//! Pi configuration: the project's file under pinfold's host configuration
+//! Project configuration: the project's file under pinfold's host configuration
 //! directory, the selected profile, and the host environment.
 
 use std::collections::BTreeMap;

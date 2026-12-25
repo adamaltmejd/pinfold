@@ -38,6 +38,8 @@ they are not a spec.
 - The whole-tree audit (the `code-cleanup` skill) runs when the operator asks
   or after a large change, not before each release.
 - Action commit pins change only in reviewed manual updates.
+- A kernel pin's review compares `guest-kernel/build.sh` at its release's target
+  commit with the pull request's.
 
 ## Releases
 
@@ -45,7 +47,9 @@ they are not a spec.
 2. Run `scripts/bump-pins.py` and `cargo update`, and ship what they move with
    the version bump. No scheduled job does.
 3. Merge that pull request with CI green, then push an annotated tag
-   `v<version>` on the merge commit. Its message becomes the release notes.
+   `v<version>` on the merge commit. Its message becomes the release notes:
+   `git tag -a v<version> --cleanup=verbatim -F <notes>`. Without that flag git
+   drops the `##` headings, and a pushed `v*` tag cannot be moved.
 
 Every GitHub release's notes carry a "Caller changes" heading: each change to
 the box spec, a JSON line, an exit code or a CLI flag since the last release,
@@ -58,8 +62,7 @@ counts beside the last release's.
 ## Tests
 
 The suite is `crates/e2e`: one test per row of the Guarantees table in
-`docs/guarantees.md` (indexed in `docs/ARCHITECTURE.md`). It runs on the
-self-hosted Mac runner in CI for every
+`docs/guarantees.md`. It runs on the self-hosted Mac runner in CI for every
 same-repo pull request and release tag.
 
 - **End-to-end only.** No unit tests, mocks, runtime stubs, or test-only code
