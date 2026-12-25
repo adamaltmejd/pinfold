@@ -8,7 +8,7 @@ use rustls::ServerConfig;
 
 use super::http::Plain;
 use crate::core::login;
-use crate::core::plan::{Egress, Route, Target, Values};
+use crate::core::plan::{Egress, Route, Scope, Target, Values};
 use crate::core::{ca, network};
 
 /// The box's `NO_PROXY`: its own loopback servers are not egress (#497).
@@ -42,12 +42,6 @@ pub(super) enum Allow {
     Listed(Vec<String>),
     /// Any name. Only [`super::start_build`] serves it, so no box spec reaches it.
     Any,
-}
-
-#[derive(Clone, Default)]
-pub(super) struct Scope {
-    pub methods: Vec<String>,
-    pub paths: Vec<String>,
 }
 
 /// A route's upstream. No `Debug`: an injected header holds a credential.
@@ -119,10 +113,7 @@ impl Rules {
                         base_path: "",
                         headers,
                         login: false,
-                        scope: Scope {
-                            methods: inject.methods.clone(),
-                            paths: inject.paths.clone(),
-                        },
+                        scope: route.scope(),
                     };
                     if https {
                         routed.insert(host, upstream);
@@ -131,15 +122,11 @@ impl Rules {
                     }
                 }
                 Route::Login(login) if login.uses_host_codex() => {
-                    let scope = Scope {
-                        methods: login.methods.clone(),
-                        paths: login.paths.clone(),
-                    };
                     for serving in login.served().map_err(io::Error::other)? {
                         let upstream = Upstream::Codex {
                             target: login.target().map_err(io::Error::other)?,
                             login: codex.clone().expect("up resolves a Codex login's token"),
-                            scope: scope.clone(),
+                            scope: route.scope(),
                         };
                         routed.insert(serving.name, upstream);
                     }
@@ -148,10 +135,6 @@ impl Rules {
                     let served = login.resolve(values).map_err(|error| {
                         io::Error::other(format!("{} login route {name:?}: {error}", login.login))
                     })?;
-                    let scope = Scope {
-                        methods: login.methods.clone(),
-                        paths: login.paths.clone(),
-                    };
                     for served in served {
                         routed.insert(
                             served.name,
@@ -160,7 +143,7 @@ impl Rules {
                                 base_path: served.base_path,
                                 headers: served.headers,
                                 login: true,
-                                scope: scope.clone(),
+                                scope: route.scope(),
                             },
                         );
                     }

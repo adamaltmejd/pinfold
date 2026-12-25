@@ -31,6 +31,13 @@ pub struct Serving {
     pub base_path: &'static str,
 }
 
+/// A route's optional limits on requests; an empty list limits nothing.
+#[derive(Default, PartialEq)]
+pub struct Scope {
+    pub methods: Vec<String>,
+    pub paths: Vec<String>,
+}
+
 /// What a route sends at a host it serves, to compare two routes that
 /// share one.
 #[derive(PartialEq)]
@@ -83,11 +90,15 @@ impl Route {
         }
     }
 
-    pub(super) fn scope_key(&self) -> (&[String], &[String]) {
-        match self {
-            Route::Address(_) => (&[], &[]),
+    pub fn scope(&self) -> Scope {
+        let (methods, paths) = match self {
+            Route::Address(_) => return Scope::default(),
             Route::Inject(inject) => (&inject.methods, &inject.paths),
             Route::Login(login) => (&login.methods, &login.paths),
+        };
+        Scope {
+            methods: methods.clone(),
+            paths: paths.clone(),
         }
     }
 
@@ -729,13 +740,8 @@ fn valid_header_name(name: &str) -> bool {
         && !proxy::hop_by_hop(name)
 }
 
-pub(super) fn validate_scope(
-    name: &str,
-    methods: &[String],
-    paths: &[String],
-    is_github: bool,
-) -> Result<(), String> {
-    for method in methods {
+pub(super) fn validate_scope(name: &str, scope: &Scope, is_github: bool) -> Result<(), String> {
+    for method in &scope.methods {
         let valid = !method.is_empty()
             && method.bytes().all(|byte| {
                 byte.is_ascii_uppercase()
@@ -748,12 +754,12 @@ pub(super) fn validate_scope(
             )));
         }
     }
-    if is_github && !paths.is_empty() {
+    if is_github && !scope.paths.is_empty() {
         return Err(invalid(format!(
             "github login route {name:?} does not support `paths`"
         )));
     }
-    for path in paths {
+    for path in &scope.paths {
         let valid = path.starts_with('/')
             && (path == "/" || !path.ends_with('/'))
             && !path.contains(['?', '#', '\\', '%', ';'])
