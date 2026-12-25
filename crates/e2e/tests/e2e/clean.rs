@@ -28,12 +28,12 @@ fn cleanup_removes_only_pinfolds_garbage() {
     // Sabotage (not run): in cli/clean.rs, make `project_state_exists` return
     // false. `clean` then removes the idle project's image,
     // whose state is still there.
-    // Sabotage (not run): in core/clean.rs's `remove_images`, drop the
-    // in-use test, and in catalog.rs's `remove`, the lease test.
-    // `clean` then removes the retired profile image the live
-    // project's box runs. Dropping only the in-use test passes: the live
-    // owner's lease still keeps the image.
-    // The retired profile's image going is the positive control.
+    // Sabotage (not run): in catalog.rs's `remove`, drop the lease test.
+    // `clean` then removes the retired profile image the live project's box
+    // runs. The retired profile's image going is the positive control.
+    // Sabotage (not run): in catalog.rs's `collect_unreferenced`, drop the
+    // lease test. The rebuild then deletes the image it superseded under the
+    // live box. That image going once the box stopped is the control.
     // Sabotage (not run): in core/image.rs's `build`, give an agent image
     // empty family labels. The idle project's agent image then stays after
     // its state is gone.
@@ -97,8 +97,7 @@ fn cleanup_removes_only_pinfolds_garbage() {
     let (live, idle) = (Facts::of(&env, &live), Facts::of(&env, &idle));
     // The agent image's repository (Images).
     let idle_agent = format!("localhost/pinfold/agents-project-{}:latest", idle.id);
-    // The live box's image, by id: which of its tags stays is not the
-    // guarantee.
+    // The live box's image, by id: a rebuild moves its name below.
     let listed = run(
         env.command().args([
             "box",
@@ -191,33 +190,42 @@ fn cleanup_removes_only_pinfolds_garbage() {
         .project
         .pinfold(&["--", "sh", "-c", "cat \"$HOME/e2e-marker\" /tmp/e2e-box"]);
     assert_eq!(read.ok("read back"), format!("kept\n{box_mark}"));
+
+    // A rebuild moves the name off the live box's image, which stays until
+    // the box stops.
+    build_retired(&env, "e2e-boxed", "FROM debian:trixie-slim\n");
+    assert!(has_image(&env, &boxed_id), "a build removed {boxed_id}");
+    live.project.pinfold(&["stop"]).ok("stop");
+    let hold = hold_maintenance();
+    let cleaned = run(env.command().arg("clean"), COMMAND);
+    drop(hold);
+    assert_eq!(cleaned.code, 0, "{cleaned:?}");
+    assert!(!has_image(&env, &boxed_id), "clean kept {boxed_id}");
 }
 
 /// Two profile images built in `env`'s cache root from another
 /// configuration root, over a `base` of the Debian base alone. `env`'s
 /// own configuration root has neither profile, so both are retired.
 fn retired_profiles(env: &TestEnv) -> [String; 2] {
+    ["e2e-retired", "e2e-boxed"]
+        .map(|name| build_retired(env, name, "FROM localhost/pinfold/profile-base:latest\n"))
+}
+
+fn build_retired(env: &TestEnv, name: &str, recipe: &str) -> String {
     let side = env.root().join("side-config");
-    let profiles = side.join("pinfold/profiles");
-    let names = ["e2e-retired", "e2e-boxed"];
-    for (name, recipe) in [
-        ("base", "FROM debian:trixie-slim\n"),
-        (names[0], "FROM localhost/pinfold/profile-base:latest\n"),
-        (names[1], "FROM localhost/pinfold/profile-base:latest\n"),
-    ] {
-        fs::create_dir_all(profiles.join(name)).unwrap();
-        fs::write(profiles.join(name).join("Containerfile"), recipe).unwrap();
+    for (name, recipe) in [("base", "FROM debian:trixie-slim\n"), (name, recipe)] {
+        let profile = side.join("pinfold/profiles").join(name);
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join("Containerfile"), recipe).unwrap();
     }
-    names.map(|name| {
-        let built = run(
-            env.command()
-                .env("XDG_CONFIG_HOME", &side)
-                .args(["build", "--profile", name]),
-            BUILD,
-        );
-        assert_eq!(built.code, 0, "build --profile {name}: {built:?}");
-        format!("localhost/pinfold/profile-{name}:latest")
-    })
+    let built = run(
+        env.command()
+            .env("XDG_CONFIG_HOME", &side)
+            .args(["build", "--profile", name]),
+        BUILD,
+    );
+    assert_eq!(built.code, 0, "build --profile {name}: {built:?}");
+    format!("localhost/pinfold/profile-{name}:latest")
 }
 
 /// Whether `box up` finds `image`, a reference or an image id: a box

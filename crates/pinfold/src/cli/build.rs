@@ -154,7 +154,7 @@ pub fn build(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     let built = below.expect("a build has a recipe");
     println!("{}", built.latest);
     match configured {
-        Some((name, config)) => crate::pi::home::run(&name, &config, &built.reference, forced),
+        Some((name, config)) => crate::pi::home::run(&name, &config, &built.id, forced),
         None => Ok(0),
     }
 }

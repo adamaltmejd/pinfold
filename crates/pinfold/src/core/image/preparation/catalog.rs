@@ -7,6 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::time::{Duration, SystemTime};
 
 use nix::fcntl::{Flock, FlockArg};
 use ring::digest;
@@ -22,6 +23,9 @@ use crate::init::{OCI_BYTES, ROOT_BYTES};
 const HEADER_MAX: usize = 8 << 10;
 const JSON_MAX: u64 = 1 << 20;
 const OBJECT_MAX: usize = 4096;
+/// How long after its publication a caller image no name points to stays: the
+/// id its `built` line named must still start a box when the caller uses it.
+const CALLER_IMAGE_GRACE: Duration = Duration::from_secs(60 * 60);
 const INDEX: &str = "application/vnd.oci.image.index.v1+json";
 const MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json";
 const CONFIG: &str = "application/vnd.oci.image.config.v1+json";
@@ -758,7 +762,6 @@ pub fn reuse_managed(
         return Ok(None);
     }
     let latest = format!("{repository}:latest");
-    let prefix = format!("{repository}:");
     let candidate = {
         let _lock = startup_lock("catalog")?;
         let catalog = read_catalog()?;
@@ -782,15 +785,10 @@ pub fn reuse_managed(
         if convert && image.recipe.as_deref() != Some(&super::job::converter_recipe()) {
             return Ok(None);
         }
-        let Some(reference) = catalog.references.iter().rev().find_map(|(tag, target)| {
-            (target == &id && tag != &latest && tag.starts_with(&prefix)).then(|| tag.clone())
-        }) else {
-            return Ok(None);
-        };
         let guard = startup_lock(&id)?;
-        (id, reference, image.clone(), guard)
+        (id, image.clone(), guard)
     };
-    let (id, reference, image, _guard) = candidate;
+    let (id, image, _guard) = candidate;
     let layout = image_dir(&id)?.join("oci");
     let cancel = AtomicBool::new(false);
     let check = verify_stored_layout(
@@ -810,7 +808,6 @@ pub fn reuse_managed(
     });
     match check {
         Ok(()) => Ok(Some(crate::core::image::Built {
-            reference,
             latest,
             id,
             labels: image.labels,
@@ -917,7 +914,8 @@ fn verify_layout(
 }
 
 /// Install immutable verified OCI bytes and a completed conversion before
-/// publishing every build ref in one atomic catalog generation.
+/// moving `name`, a repository's `latest`, to them in one atomic catalog
+/// generation. The image it named before is [`collect_unreferenced`]'s.
 ///
 /// The heavy hashing runs outside the exclusive catalog lock while a
 /// per-image shared lease blocks `remove` and `collect_unreferenced` for this
@@ -927,18 +925,19 @@ fn verify_layout(
 pub fn publish(
     verified: Verified,
     root: Option<(&Path, &str, u64, &str)>,
-    tags: &[String],
+    name: &str,
     cancel: &AtomicBool,
 ) -> io::Result<(String, Option<String>)> {
     check_cancel(cancel)?;
     digest_hex(&verified.id)?;
-    if tags.is_empty()
-        || tags.iter().any(|tag| {
-            !tag.starts_with("localhost/pinfold/") || tag.chars().any(char::is_whitespace)
+    let repository = name
+        .strip_suffix("latest")
+        .filter(|repository| {
+            repository.starts_with("localhost/pinfold/")
+                && repository.ends_with(':')
+                && !repository.contains(char::is_whitespace)
         })
-    {
-        return Err(invalid("image-store: invalid publication"));
-    }
+        .ok_or_else(|| invalid("image-store: invalid publication"))?;
     let mut image = Image {
         labels: verified.labels,
         env: verified.env,
@@ -1025,9 +1024,16 @@ pub fn publish(
         image.root_sha = existing.root_sha.clone();
         image.root_bytes = existing.root_bytes;
     }
-    for tag in tags {
-        catalog.references.insert(tag.clone(), verified.id.clone());
-    }
+    // An unchanged image starts its grace again.
+    File::open(&target)?.set_modified(SystemTime::now())?;
+    // Any other tag, as 0.26.0 made for every build, would hold its image
+    // forever.
+    catalog
+        .references
+        .retain(|other, _| !other.starts_with(repository));
+    catalog
+        .references
+        .insert(name.to_string(), verified.id.clone());
     let id = verified.id.clone();
     catalog.images.insert(verified.id, image);
     commit(&catalog, Some(cancel)).map(|durability| (id, durability))
@@ -1108,13 +1114,14 @@ fn verify_stored_layout(
     Ok(())
 }
 
-/// Remove a reference while it names image `id`; a last reference is
-/// retained while a box or build owns its image. Catalog replacement precedes removal of immutable bytes.
-pub fn remove(reference: &str, id: &str) -> io::Result<()> {
+/// Remove a reference if it names image `id`. Returns false for the last
+/// reference of an image a box or build uses, which stays. Catalog
+/// replacement precedes removal of immutable bytes.
+pub fn remove(reference: &str, id: &str) -> io::Result<bool> {
     let _lock = lock("catalog", FlockArg::LockExclusive)?;
     let mut catalog = read_catalog()?;
     if catalog.references.get(reference).map(String::as_str) != Some(id) {
-        return Ok(());
+        return Ok(true);
     }
     let last = catalog
         .references
@@ -1123,7 +1130,7 @@ pub fn remove(reference: &str, id: &str) -> io::Result<()> {
         .count()
         == 1;
     if last && leased(id)? {
-        return Err(io::Error::new(io::ErrorKind::WouldBlock, "image-in-use"));
+        return Ok(false);
     }
     catalog.references.remove(reference);
     if last {
@@ -1135,13 +1142,14 @@ pub fn remove(reference: &str, id: &str) -> io::Result<()> {
     if last {
         crate::core::absent_ok(fs::remove_dir_all(image_dir(id)?))?;
     }
-    Ok(())
+    Ok(true)
 }
 
-/// Collect immutable output left before publication or after the last ref's
-/// removal: an image directory the catalog does not name and no lease holds.
-/// The exclusive catalog lock excludes new leases, and per-image leases
-/// protect active readers and in-flight publishers.
+/// Delete every image no name points to: one a build superseded, or output
+/// left before its publication. An image a box or build uses stays, and so
+/// does a caller image in its grace. The exclusive catalog lock excludes new
+/// leases, and per-image leases protect active readers and in-flight
+/// publishers. The catalog forgets the images before their bytes go.
 pub fn collect_unreferenced() -> io::Result<()> {
     let directory = store()?;
     match fs::symlink_metadata(&directory) {
@@ -1151,8 +1159,9 @@ pub fn collect_unreferenced() -> io::Result<()> {
         Err(error) => return Err(error),
     }
     let _lock = lock("catalog", FlockArg::LockExclusive)?;
-    let catalog = read_catalog()?;
-    let mut removed = false;
+    let mut catalog = read_catalog()?;
+    let recorded = catalog.images.len();
+    let mut unused = Vec::new();
     for entry in fs::read_dir(&directory)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -1162,16 +1171,41 @@ pub fn collect_unreferenced() -> io::Result<()> {
         let id = format!("sha256:{name}");
         if digest_hex(&id).is_err()
             || !entry.file_type()?.is_dir()
-            || catalog.images.contains_key(&id)
+            || catalog.references.values().any(|named| *named == id)
             || leased(&id)?
         {
             continue;
         }
-        fs::remove_dir_all(entry.path())?;
-        removed = true;
+        if let Some(image) = catalog.images.get(&id)
+            && caller_image(image)
+            && !entry
+                .metadata()?
+                .modified()?
+                .elapsed()
+                .is_ok_and(|age| age > CALLER_IMAGE_GRACE)
+        {
+            continue;
+        }
+        catalog.images.remove(&id);
+        unused.push(entry.path());
     }
-    if removed {
+    if catalog.images.len() != recorded
+        && let Some(error) = commit(&catalog, None)?
+    {
+        eprintln!("pinfold: image-store: committed removal durability: {error}");
+    }
+    for path in &unused {
+        fs::remove_dir_all(path)?;
+    }
+    if !unused.is_empty() {
         File::open(directory)?.sync_all()?;
     }
     Ok(())
+}
+
+/// Whether no profile or project is the image's source.
+fn caller_image(image: &Image) -> bool {
+    crate::core::clean::FAMILY_LABELS
+        .iter()
+        .all(|label| image.labels.get(*label).is_none_or(String::is_empty))
 }

@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use nix::fcntl::Flock;
 
@@ -24,9 +24,6 @@ pub const FAMILY_LABELS: [&str; 2] = [PROFILE_LABEL, PROJECT_LABEL];
 pub const BASE_LABEL: &str = "dev.pinfold.base";
 pub const OWNER_LABEL: &str = "dev.pinfold.owner";
 const PASS_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-/// A caller build tag made within this window is never removed: the ref its
-/// `built` line named must still come up when the caller uses it later.
-const CALLER_IMAGE_GRACE: Duration = Duration::from_secs(60 * 60);
 
 /// Run the daily pass if a day has passed. A problem goes to stderr; the
 /// caller's command continues.
@@ -53,10 +50,9 @@ fn maintain_due() -> io::Result<()> {
     fs::create_dir_all(&state)?;
     fs::write(&stamp, [])?;
     // Every step is attempted; a failure is reported and the rest continue.
-    // A dead box's claim stays until `clean` or `box down` retires it, and
-    // pins its image meanwhile.
+    // A dead box's claim stays until `clean` or `box down` retires it.
     report("runs", runs::retired().and_then(remove_paths));
-    report("images", keep_newest_images(None));
+    report("images", image::collect_unreferenced());
     report("sockets", sweep_sockets());
     Ok(())
 }
@@ -241,27 +237,6 @@ pub fn path_bytes(path: &Path) -> u64 {
     }
 }
 
-/// Keep the newest build of every `localhost/pinfold/` repository any
-/// image's tags name. `only` limits the pass to one repository, the one a
-/// build just made. A failing repository is reported and the rest
-/// continue.
-pub fn keep_newest_images(only: Option<&str>) -> io::Result<()> {
-    let images = image::list_images()?;
-    let in_use = in_use_images()?;
-    let mut references = reference_counts(&images);
-    let repositories: BTreeSet<&str> = images
-        .iter()
-        .filter_map(|image| repository(&image.reference))
-        .filter(|repository| only.is_none_or(|only| only == *repository))
-        .collect();
-    for repository in repositories {
-        if let Err(error) = keep_newest_image_from(&images, &in_use, &mut references, repository) {
-            eprintln!("pinfold: maintenance: images: {repository}: {error}");
-        }
-    }
-    Ok(())
-}
-
 /// The `localhost/pinfold/` repository a reference tags.
 fn repository(reference: &str) -> Option<&str> {
     let (repository, _) = reference.rsplit_once(':')?;
@@ -270,113 +245,31 @@ fn repository(reference: &str) -> Option<&str> {
         .then_some(repository)
 }
 
-/// The ids of the images every claimed box runs, and every image a start
-/// leases: the one in-use rule [`keep_newest_images`] and [`remove_images`]
-/// share. Dead or alive, every claim counts.
-fn in_use_images() -> io::Result<BTreeSet<String>> {
-    let mut ids = BTreeSet::new();
-    for record in ownership::records()?
-        .into_iter()
-        .filter(|record| !record.retiring)
-    {
-        if let Some(described) = record.described {
-            ids.insert(described.image_id);
-        }
-    }
-    for image in crate::core::image::preparation::catalog::list()? {
-        if crate::core::image::preparation::catalog::leased(&image.id)? {
-            ids.insert(image.id);
-        }
-    }
-    Ok(ids)
-}
-
 /// The caller image name a reference tags, `localhost/pinfold/image-<NAME>:<tag>`.
 /// `None` for any other reference.
 fn caller_source(reference: &str) -> Option<&str> {
     repository(reference)?.strip_prefix("localhost/pinfold/image-")
 }
 
-/// The number of references the store lists for each image id, so the
-/// in-use rule can tell an image's last tag. "Last tag" counts every
-/// reference in the store, of any name or source.
-fn reference_counts(images: &[ImageInfo]) -> BTreeMap<String, usize> {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for image in images {
-        *counts.entry(image.id.clone()).or_default() += 1;
-    }
-    counts
-}
-
-/// Keep the newest build tag of `repository`, removing older build
-/// tags, from a pass's listings: `images` and `in_use` are read once for
-/// every repository, and `references` counts each image's tags as removals
-/// happen, so a later repository sees what the earlier ones left. A tag of an
-/// image a listed box uses is removed while another reference still names
-/// the image; the image's last tag stays, and is reported like a failed
-/// removal.
-fn keep_newest_image_from(
-    images: &[ImageInfo],
-    in_use: &BTreeSet<String>,
-    references: &mut BTreeMap<String, usize>,
-    repository: &str,
-) -> io::Result<()> {
-    // One entry per build tag, oldest first, naming its image.
-    let mut builds: BTreeMap<(SystemTime, String), String> = BTreeMap::new();
-    for image in images
-        .iter()
-        .filter(|image| self::repository(&image.reference) == Some(repository))
-    {
-        if let Some(built) = build_time(&image.reference) {
-            builds.insert((built, image.reference.clone()), image.id.clone());
-        }
-    }
-    let mut failures = Vec::new();
-    for ((built, reference), id) in builds.into_iter().rev().skip(1) {
-        if caller_source(&reference).is_some()
-            && !built.elapsed().is_ok_and(|age| age > CALLER_IMAGE_GRACE)
-        {
-            continue;
-        }
-        // A box keeps an image's last tag alive; any other tag of that
-        // image only untags it, so it goes.
-        if in_use.contains(&id) && references.get(&id).copied().unwrap_or(0) <= 1 {
-            failures.push(format!("{reference}: in use"));
-            continue;
-        }
-        if let Err(error) = image::remove_image(&reference, &id) {
-            // Every removal carries its reference in the runtime's error;
-            // join them into the one line the caller prints.
-            failures.push(error.to_string());
-        } else {
-            *references.entry(id).or_default() -= 1;
-        }
-    }
-    if failures.is_empty() {
-        return Ok(());
-    }
-    Err(io::Error::other(failures.join("; ")))
-}
-
-/// What [`remove_images`] removed, and what a listed box still uses.
+/// What [`remove_images`] removed, and what a box still uses.
 /// `pinfold image rm` prints both lists.
 pub struct Removed {
-    /// The ids it untagged, one each.
+    /// The ids it took a name from, one each.
     pub ids: Vec<String>,
-    /// The ids whose last tag stayed because a listed box uses the image.
+    /// The ids whose last name stayed because a box uses the image.
     pub in_use: Vec<String>,
 }
 
 /// The profile and project sources the store's images name, as
-/// `(label, source)`, each with whether a listed box uses one of its
+/// `(label, source)`, each with whether a box uses one of its
 /// images.
 pub fn managed_sources() -> io::Result<BTreeMap<(&'static str, String), bool>> {
-    let in_use = in_use_images()?;
     let mut sources = BTreeMap::new();
     for image in image::list_images()? {
+        let in_use = image::preparation::catalog::leased(&image.id)?;
         for label in FAMILY_LABELS {
             if let Some(source) = image.labels.get(label).filter(|value| !value.is_empty()) {
-                *sources.entry((label, source.clone())).or_default() |= in_use.contains(&image.id);
+                *sources.entry((label, source.clone())).or_default() |= in_use;
             }
         }
     }
@@ -396,50 +289,20 @@ pub fn source_images(label: Option<&str>, source: &str) -> io::Result<Vec<ImageI
     Ok(images)
 }
 
-/// Remove the tags of `listed` that still name the image they did, except an
-/// image's last tag while a listed box uses it. Return the ids untagged and
-/// whose last tag stayed. Another name's tags on a shared image stay.
+/// Remove the names in `listed` that still name the image they did, except
+/// an image's last name while a box uses it: a project's sessions find its
+/// running box's image by that name. Another name of a shared image stays.
 pub fn remove_images(listed: &[ImageInfo]) -> io::Result<Removed> {
-    let listing = image::list_images()?;
-    let in_use = in_use_images()?;
-    // Every reference the store lists, so an image's last tag counts
-    // another name's and another source's, not only this source's. Two
-    // builds of unchanged inputs share one image, and two names one by tag.
-    let mut references = reference_counts(&listing);
-    let (mut untagged, mut kept) = (BTreeSet::new(), BTreeSet::new());
-    // Build tags go first, so an image a box uses keeps `latest`, the stable
-    // ref a project names it by: its sessions still join the box.
-    let mut images: Vec<&ImageInfo> = listing
-        .iter()
-        .filter(|now| {
-            listed
-                .iter()
-                .any(|image| image.reference == now.reference && image.id == now.id)
-        })
-        .collect();
-    images.sort_by_key(|image| build_time(&image.reference).is_none());
-    for image in images {
-        let count = references.entry(image.id.clone()).or_default();
-        // With a box using the image, its last tag stays.
-        if in_use.contains(&image.id) && *count <= 1 {
+    let (mut unnamed, mut kept) = (BTreeSet::new(), BTreeSet::new());
+    for image in listed {
+        if image::remove_image(&image.reference, &image.id)? {
+            unnamed.insert(image.id.clone());
+        } else {
             kept.insert(image.id.clone());
-            continue;
         }
-        image::remove_image(&image.reference, &image.id)?;
-        *count -= 1;
-        untagged.insert(image.id.clone());
     }
     Ok(Removed {
-        ids: untagged.difference(&kept).cloned().collect(),
+        ids: unnamed.difference(&kept).cloned().collect(),
         in_use: kept.into_iter().collect(),
     })
-}
-
-/// A build tag's time: its `<build>` starts with the build's nanoseconds
-/// since the epoch in hex. `None` for `latest`, a dangling image's id and
-/// any other reference that is not a build tag.
-fn build_time(reference: &str) -> Option<SystemTime> {
-    let (_, tag) = reference.rsplit_once(':')?;
-    let nanos = u64::from_str_radix(tag.split('-').next()?, 16).ok()?;
-    Some(UNIX_EPOCH + Duration::from_nanos(nanos))
 }

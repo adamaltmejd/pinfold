@@ -16,13 +16,14 @@ pub(crate) mod preparation;
 
 use crate::dirs;
 pub use preparation::{
-    build_cache_bytes, list_images, purge_build_cache, remove_image, resolve_image,
+    build_cache_bytes, collect_unreferenced, list_images, purge_build_cache, remove_image,
+    resolve_image,
 };
 
 /// The recipe a managed image was built from ([`recipe_hash`]).
 pub const CONTAINERFILE_LABEL: &str = "dev.pinfold.containerfile-sha256";
 
-/// The agent build's argument naming the image beneath by unique ref.
+/// The agent build's argument naming the image beneath.
 pub const BASE_ARG: &str = "PINFOLD_BASE";
 /// The agent build's argument that is new on every build, so a stage
 /// declaring it reruns.
@@ -108,9 +109,7 @@ pub struct Build<'a> {
 
 /// The image one build made.
 pub struct Built {
-    /// The unique ref, `<repository>:<build>`.
-    pub reference: String,
-    /// The stable ref, `<repository>:latest`, now naming the same image.
+    /// The name, `<repository>:latest`, the build moved to the image.
     pub latest: String,
     /// The image's id in the runtime, what a box's `ready` and `list`
     /// report as `image.id`.
@@ -139,14 +138,12 @@ pub fn reuse(
     preparation::reuse_managed(&repository, &expected_hash, base.unwrap_or(""), convert)
 }
 
-/// Build one source's image, tag it uniquely and move the stable ref to it,
-/// then run retention for the source's images. The inner `Err` is the
+/// Build one source's image, move its name to it, then delete the images no
+/// name points to. The inner `Err` is the
 /// build's output when the build ran and failed.
 pub fn build(build: Build) -> io::Result<Result<Built, String>> {
-    // A new build's id, the `<build>` of its unique tag. It starts with the
-    // build's nanoseconds since the epoch in hex, which retention orders
-    // builds by. It is never a label, so a cached build of unchanged inputs
-    // returns the existing image.
+    // New on every build. It is never a label, so a cached build of unchanged
+    // inputs returns the existing image.
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
@@ -156,8 +153,8 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
     // The runtime copies the base image's labels onto the new image, so
     // every family label goes on every image: a profile's or project's own
     // with its source and the other empty, the agent image's both as the
-    // image beneath has them, a caller's both empty. Retention groups by
-    // repository; source-gone removal finds an agent image by its labels.
+    // image beneath has them, a caller's both empty. Source-gone removal
+    // finds an agent image by its labels, and collection a caller's.
     for family in clean::FAMILY_LABELS {
         let value = match &build.source {
             Source::Profile(name) if family == clean::PROFILE_LABEL => name,
@@ -169,7 +166,7 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
     }
     let mut build_args = BTreeMap::new();
     if let Source::Agents(beneath) = &build.source {
-        build_args.insert(BASE_ARG.to_string(), beneath.reference.clone());
+        build_args.insert(BASE_ARG.to_string(), beneath.latest.clone());
         build_args.insert(RESOLVE_ARG.to_string(), id.clone());
     }
     // Likewise the base: the caller set the resolved digest, or this makes
@@ -197,12 +194,11 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
         Source::Caller(name) => format!("localhost/pinfold/image-{name}"),
     };
     let latest = format!("{repository}:latest");
-    let reference = format!("{repository}:{id}");
     let request = |context: &Path, containerfile: &Path| {
         preparation::build(BuildRequest {
             context: context.to_path_buf(),
             containerfile: containerfile.to_path_buf(),
-            tags: vec![latest.clone(), reference.clone()],
+            name: latest.clone(),
             labels: labels.clone(),
             cache: build.cache,
             convert: build.convert,
@@ -231,15 +227,10 @@ pub fn build(build: Build) -> io::Result<Result<Built, String>> {
         Err(output) => return Ok(Err(output)),
     };
     // A failure here is reported but never fails the build that succeeded.
-    if let Err(error) = clean::keep_newest_images(Some(&repository)) {
+    if let Err(error) = collect_unreferenced() {
         eprintln!("pinfold: maintenance: {error}");
     }
-    Ok(Ok(Built {
-        reference,
-        latest,
-        id,
-        labels,
-    }))
+    Ok(Ok(Built { latest, id, labels }))
 }
 
 /// What a caller asks `pinfold image build` for.
@@ -311,15 +302,15 @@ pub struct ImageInfo {
     pub runnable: bool,
 }
 
-/// One image build: a context, a Containerfile, the names to tag the result
-/// with, and the labels to record on it.
+/// One image build: a context, a Containerfile, the name to move to the
+/// result, and the labels to record on it.
 pub struct BuildRequest {
     /// The build context.
     pub context: PathBuf,
     /// The Containerfile, inside the context or not.
     pub containerfile: PathBuf,
-    /// The image names to tag the built image with.
-    pub tags: Vec<String>,
+    /// The name to move to the built image, `<repository>:latest`.
+    pub name: String,
     /// Labels to put on the image, for Maintenance to find it by.
     pub labels: BTreeMap<String, String>,
     /// Whether the runtime may reuse its layer cache. Without it every step

@@ -323,7 +323,7 @@ async fn run_transaction(
         let root = converted.as_ref().map(|(path, sha, bytes, recipe)| {
             (path.as_path(), sha.as_str(), *bytes, recipe.as_str())
         });
-        catalog::publish(verified, root, &request.tags, &worker_cancel)
+        catalog::publish(verified, root, &request.name, &worker_cancel)
     })
     .await
     .map_err(io::Error::other)?
@@ -370,13 +370,13 @@ fn prepare(request: &BuildRequest, state: &Path, cancel: &AtomicBool) -> io::Res
     }
     // A managed build's CLI resolved the image beneath it before this
     // snapshot: for a profile or project recipe the profile image it
-    // `FROM`s by its stable ref, for the agent stage the image its base
-    // argument names by unique ref. Bind that ref to the recorded identity
-    // even if another publisher has since moved or removed it.
+    // `FROM`s, for the agent stage the image its base argument names. Bind
+    // that name to the recorded identity even if another publisher has since
+    // moved or removed it.
     let bound = match request.labels.get(clean::BASE_LABEL) {
         Some(id) if !id.is_empty() => {
             let reference = match request.build_args.get(crate::core::image::BASE_ARG) {
-                Some(reference) => reference.clone(),
+                Some(name) => name.trim_end_matches(":latest").to_string(),
                 None => catalog::resolve(id)?
                     .and_then(|image| image.labels.get(clean::PROFILE_LABEL).cloned())
                     .filter(|profile| !profile.is_empty())

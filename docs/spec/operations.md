@@ -10,8 +10,8 @@ pinfold removes only `dev.pinfold.*` images and boxes, and state under its own d
 
 Automatic passes never prompt:
 
-- **After a build:** Keep only the newest build per repository (profile, project, agent, or caller image name), ordered by tag. Remove older builds' tags; an image goes with its last tag, along with its dangling layers. An image a box still uses keeps its last tag and pins only itself; usage is read from every box claim, including dead owners'. A caller build created in the last hour stays so the ref named by its `built` line can still start; past the hour, the newest-build rule applies.
-- **Daily pass:** Runs at most once a day at the start of a working command. It prunes leftover sockets named by no claim, builds older than each repository's newest (the after-build rule, applied even when no build follows), and inactive runs' records (below).
+- **After a build:** Delete every image no name points to ([images.md](images.md#names-and-labels)), so also the one the build superseded. An image a box or build uses stays: its owner holds a lease on it, and a VM a lock on its root. A caller image stays for an hour after its build, so the id named by its `built` line can still start.
+- **Daily pass:** Runs at most once a day at the start of a working command. It prunes leftover sockets named by no claim, images no name points to (the after-build rule), and inactive runs' records (below).
   - **Skipped by:** `--version`, `--help`, `doctor`, `config`, `cp`, `events`, `list`, `stat`, `profile`, `profile list`, `box list`, `box down`, `box inspect`, `box stat`, `box cp`, `clean`, `rm`, `stop`, and the private owner entrypoint.
   - **`box up`:** Runs after admission, before startup preparation; an admission refusal runs no pass.
   - **Project commands:** Defer until their session lease has ended.
@@ -24,23 +24,23 @@ A run is inactive when its generation owns no lifetime lock. An inactive run's d
 
 ### `image rm`, `clean` and `rm`
 
-`pinfold image rm NAME` retires a caller image name by removing every tag of `NAME`, regardless of age, and no other name's ([images.md](images.md#caller-images-image-build-and-image-rm)).
+`pinfold image rm NAME` retires a caller image name, and deletes its image unless another name points to it. The last name of an image a box uses stays ([images.md](images.md#caller-images-image-build-and-image-rm)).
 
 `pinfold clean [--dry-run]` lists sizes, then removes:
 
 - Everything automatic, immediately, plus every dead owner's claim that no VM holds. The next build also retires a dead build's; `box down NAME` retires one box's.
 - Artifact `<name>/<version>` directories that this binary does not pin, and `init/<sha256>` directories of other builds' inits. Another installed version may pin them, so the daily pass leaves them, and `clean` keeps them all while a box of its state root starts, a disk of it is resized, or a build of its cache root runs. A started VM needs none of them, though its box's owner uses the Codex helper again at each token refresh. A version whose artifact is gone installs it again on its next use.
-- The unused build cache, every builder root's, so also one another installed version uses (only exclusively claimed, idle, owned builder caches; the daily pass never removes one), and each image directory in pinfold's `images/` store not named by the catalog and held by no image lease.
-- Every tag of a profile, project, or agent image whose source is gone (an agent image's source is the image beneath it), honoring the in-use rule: a profile with no directory under the configuration root and no built-in of its name; a project with no directory under the state root's `projects/` (created by its first start or home step). Sources are judged under the invoking roots. A project's images go under exclusive ownership, with its state's absence rechecked. A project built but never run has no state, so its images go too. Never automatic.
+- The unused build cache, every builder root's, so also one another installed version uses (only exclusively claimed, idle, owned builder caches; the daily pass never removes one).
+- The names of each profile, project, or agent image whose source is gone (an agent image's source is the image beneath it), with the image; an image a box uses keeps its last name: a profile with no directory under the configuration root and no built-in of its name; a project with no directory under the state root's `projects/` (created by its first start or home step). Sources are judged under the invoking roots. A project's images go under exclusive ownership, with its state's absence rechecked. A project built but never run has no state, so its images go too. Never automatic.
 
 `clean` then measures again and reports what it freed, in total and per category. Image bytes are not among those categories. Run records are a category of their own. `--dry-run` only lists sizes and what `clean` would remove.
 
 `pinfold rm NAME [--yes]` deletes one project's home and project disks, images, and state directory. Without `NAME` or `-p NAME` it refuses `project-required`; `PINFOLD_PROJECT` is not used.
 
 - It holds the project's exclusive ownership throughout, including while it asks. It refuses `project-in-use` while a box or command of the project runs or starts, the home step runs, or a claim or VM (`disk export`'s included) holds either disk, and checks the disks again after the answer. A dead owner's claim is first retired as `stop` does, which fails while a VM holds its images.
-- It lists each disk, each image by its tags, and the state with their sizes, then asks on the terminal, where only `y` or `yes` agrees. Without a terminal it refuses `confirmation-required` unless `--yes` is given. Only listed images go; a later `clean` removes one built meanwhile. A project with nothing to remove exits `0`.
+- It lists each disk, each image by its names, and the state with their sizes, then asks on the terminal, where only `y` or `yes` agrees. Without a terminal it refuses `confirmation-required` unless `--yes` is given. Only listed images go; a later `clean` removes one built meanwhile. A project with nothing to remove exits `0`.
 - Before deleting, it durably marks the state directory. Then go the disks, durably, the images, and last the state directory with the mark. While the mark stands, starts and home steps refuse `project-removing`, so an interrupted `rm` never leaves one disk to run beside a new partner; running `rm` again finishes it.
-- An image a box uses keeps its last tag; a later `clean` removes it.
+- An image a box uses keeps its last name; a later `clean` removes it.
 
 ### `doctor` disk use
 

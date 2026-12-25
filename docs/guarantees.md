@@ -151,7 +151,7 @@ each test's sabotage lives in its comment. See
 
 - **Test:** `crates/e2e/tests/e2e/clean.rs::cleanup_removes_only_pinfolds_garbage`
 - **Contract:** `clean` never removes a project's state or disks, configuration
-  files, the newest image of a project whose state remains, or an image a box
+  files, the current image of a project whose state remains, or an image a box
   uses, and `clean --dry-run` removes nothing. `rm` removes only the project it
   names (never `PINFOLD_PROJECT`'s), only once confirmed, never a live one, and
   keeps its configuration.
@@ -171,10 +171,12 @@ each test's sabotage lives in its comment. See
     of the idle one, the live project's state and disks stay, and a write still
     reads back through its box. The idle project's configuration file is
     unchanged.
+  - A rebuild that moves the name off the live box's image keeps that image.
 - **Positive control:**
   - `clean` removes the second retired profile's image (`box up` refuses
     `image-missing`), the unpinned version, and the other builder root's cache.
   - `rm --yes` of the idle project removes its state, disks, and images.
+  - Once the live box stops, `clean` removes the image the rebuild superseded.
 
 <a id="g26"></a>
 ### G26 — Credentials stay on the host
