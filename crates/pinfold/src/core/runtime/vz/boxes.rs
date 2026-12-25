@@ -248,8 +248,10 @@ pub struct Box {
     booted: Option<(oneshot::Receiver<UnixStream>, Boot)>,
     handshake: Option<tokio::task::JoinHandle<io::Result<UnixStream>>>,
     boot_cancel: Arc<AtomicBool>,
-    /// The guest reported a failed boot, or ended during it.
-    boot_failed: bool,
+    /// The guest cannot be ready: it lacks part of its boot input, or its
+    /// boot failed. Settled once the handshake is joined; a guest that has
+    /// all its input counts as ready, whose READY may be unread.
+    unready: Arc<AtomicBool>,
     broker: Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>,
 }
 
@@ -321,7 +323,7 @@ impl Box {
             booted: Some((boot_stream, boot)),
             handshake: None,
             boot_cancel: Arc::default(),
-            boot_failed: false,
+            unready: Arc::new(AtomicBool::new(true)),
             broker: Some((stop, broker)),
         })
     }
@@ -340,8 +342,14 @@ impl Box {
         };
         let connector = self.connector.clone();
         let cancel = self.boot_cancel.clone();
+        let unready = self.unready.clone();
         self.handshake = Some(tokio::task::spawn_blocking(move || {
-            boot.run(stream, &cancel)?;
+            boot.run(stream, &cancel, &unready).inspect_err(|_| {
+                // A guest whose boot a stop cancelled may still be ready.
+                if !cancel.load(Ordering::Acquire) {
+                    unready.store(true, Ordering::Release);
+                }
+            })?;
             memory_stream(&connector, &cancel)
         }));
         let joined = tokio::select! {
@@ -356,10 +364,7 @@ impl Box {
         self.handshake.take();
         let stream = joined
             .map_err(|error| error.to_string())?
-            .map_err(|error| {
-                self.boot_failed = true;
-                error.to_string()
-            })?;
+            .map_err(|error| error.to_string())?;
         self.requests
             .send(Request::Heartbeat(stream))
             .map_err(|_| "the box's watcher ended".to_string())?;
@@ -411,10 +416,10 @@ impl Box {
     pub async fn down(&mut self) -> io::Result<Stopped> {
         let worker = self.cancel_boot().await;
         let ended = self.ended.borrow().is_some();
-        // PID 1 syncs the disks before it reports a failed boot, then exits,
-        // so its restart would leave an unmount unanswered.
-        let unmounted = if ended || self.boot_failed {
-            Err(io::Error::other("the guest ended first"))
+        // Nothing in an unready guest answers an unmount, and no box work ran
+        // in it. A disk it had mounted replays its log at the next mount.
+        let unmounted = if ended || self.unready.load(Ordering::Acquire) {
+            Err(io::Error::other("the guest ended first or was never ready"))
         } else {
             self.keep_awake().await;
             let connector = self.connector.clone();

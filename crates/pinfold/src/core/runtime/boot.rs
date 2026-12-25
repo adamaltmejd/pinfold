@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::core::disk::{self, Directory, Seeding};
 use crate::core::pipe::Bounded;
@@ -143,8 +143,14 @@ impl Boot {
     }
 
     /// Answer the guest's boot connection: BOOT, the seeds' stream and the
-    /// box's environment, then READY or FAILED.
-    pub(crate) fn run(self, stream: UnixStream, cancel: &AtomicBool) -> io::Result<()> {
+    /// box's environment, then READY or FAILED. Clears `unready` once the
+    /// guest has all of its input.
+    pub(crate) fn run(
+        self,
+        stream: UnixStream,
+        cancel: &AtomicBool,
+        unready: &AtomicBool,
+    ) -> io::Result<()> {
         stream.set_nonblocking(true)?;
         let mut transport = Bounded {
             stream: &stream,
@@ -157,7 +163,9 @@ impl Boot {
             if let Some(seeding) = &self.seeding {
                 disk::send_seeds(&seeding.relative, &seeding.seeds, &mut transport)?;
             }
-            transport.write_all(&self.env)
+            transport.write_all(&self.env)?;
+            unready.store(false, Ordering::Release);
+            Ok(())
         })();
         // A guest that failed early has stopped reading; its FAILED says why.
         let answer = read_frame(&mut transport);
