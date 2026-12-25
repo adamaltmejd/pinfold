@@ -57,6 +57,7 @@ pub struct BoxInfo {
     pub running: bool,
     /// The box's memory limit in bytes.
     pub memory_limit: u64,
+    pub state_dir: PathBuf,
 }
 
 /// One box's run facts, as `pinfold box stat` reports them. A field is
@@ -146,11 +147,8 @@ fn info(record: ownership::Record, running: bool) -> Option<BoxInfo> {
         image_id: described.image_id,
         image_ref: described.image_ref,
         created: described.created,
+        state_dir: record.state_dir,
     })
-}
-
-fn known_info(record: ownership::Record) -> io::Result<Option<BoxInfo>> {
-    Ok(running(&record)?.and_then(|running| info(record, running)))
 }
 
 /// Whether a VM of the claim runs: the VM process holds an exclusive
@@ -216,19 +214,6 @@ pub fn create_disk(name: &str, bytes: u64) -> io::Result<()> {
 /// Grow `name`'s filesystem to its image's size in the formatter VM.
 pub fn resize_disk(name: &str) -> io::Result<()> {
     vz::formatter::resize_image(&disk_path(name)?)
-}
-
-/// The box as inventory observes it after init's ready protocol. The
-/// caller publishes ready only after this succeeds.
-pub fn finish_start(name: &str) -> io::Result<BoxInfo> {
-    // The owner holds this name. Other boxes cannot decide its readiness.
-    known_info(record(name)?)?
-        .filter(|box_| box_.running)
-        .ok_or_else(|| {
-            io::Error::other(format!(
-                "the runtime does not list box {name:?} running after ready"
-            ))
-        })
 }
 
 /// Run `argv` in the running box `generation` with inherited or given stdio, through
@@ -303,7 +288,10 @@ pub fn list() -> io::Result<Vec<BoxInfo>> {
 }
 
 pub fn inspect(name: &str) -> io::Result<Option<BoxInfo>> {
-    ownership::record(name)?.map_or(Ok(None), known_info)
+    let Some(record) = ownership::record(name)? else {
+        return Ok(None);
+    };
+    Ok(running(&record)?.and_then(|running| info(record, running)))
 }
 
 /// Every disk in this state root.

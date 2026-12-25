@@ -14,14 +14,14 @@ use crate::core::ownership::StopAnswer;
 use crate::core::plan::{Disk, Env, Mount, MountKind, Plan, Route, Values, guest_path, valid_name};
 use crate::core::profile::{Profile, Seed};
 use crate::core::runs::{self, Terminal};
-use crate::core::runtime::{self, BoxInfo, Child, Prepared, Stopped};
+use crate::core::runtime::{self, Child, Prepared, Stopped};
 use crate::core::{ca, disk, login, ownership, proxy};
 use crate::dirs;
 
 /// A started box, owned by this process.
 pub struct Box {
-    /// The box's full label set, as the runtime reports it once the box is
-    /// ready, the image's labels included.
+    /// The box's full label set as its claim records it, the image's labels
+    /// included.
     pub labels: BTreeMap<String, String>,
     /// The id of the image `image_ref` resolved to.
     pub image_id: String,
@@ -412,7 +412,7 @@ impl Box {
         let mut labels = identity.labels.clone();
         labels.extend(plan.labels.clone());
         claim.describe(ownership::Described {
-            labels,
+            labels: labels.clone(),
             image_id: identity.id.clone(),
             image_ref: image.clone(),
             created: crate::core::rfc3339(crate::core::now() as i64),
@@ -549,11 +549,16 @@ impl Box {
             // A new disk holds its seeds once the guest is ready, so it stays
             // even if a later step fails.
             disk::filled(&created).map_err(Stop::Failed)?;
-            let observed = runtime::finish_start(&plan.name)?;
+            // If macOS stopped holding these locks, a killed owner's disks could attach twice.
+            if !runtime::inspect(&plan.name)?.is_some_and(|box_| box_.running) {
+                return Err(Stop::Failed(io::Error::other(
+                    "the box's VM holds no lock on its images",
+                )));
+            }
             // Last before ready: every ready run has a launch record, and a
             // run that fails to start leaves none.
-            runs::write_launch(&run_id, launch_record(&plan, &observed, &image))?;
-            Ok((observed.labels, egress_log))
+            runs::write_launch(&run_id, launch_record(&plan, &labels, &identity.id, &image))?;
+            Ok(egress_log)
         };
         let started = tokio::select! {
             biased;
@@ -564,8 +569,8 @@ impl Box {
         };
         let started =
             started.and_then(|result| claim.ready().map(|()| result).map_err(Stop::Failed));
-        let (labels, egress_log) = match started {
-            Ok(started) => started,
+        let egress_log = match started {
+            Ok(egress_log) => egress_log,
             Err(stop) => {
                 progress
                     .cancel
@@ -871,10 +876,15 @@ struct Starting {
     booting: Option<tokio::task::JoinHandle<io::Result<Child>>>,
 }
 
-/// The launch record's fields from the prepared plan and the started box.
+/// The launch record's fields from the prepared plan and the claimed box.
 /// Built field by field: the plan holds env values and header sources, which
 /// the record never does.
-fn launch_record(plan: &Plan, observed: &BoxInfo, image_ref: &str) -> serde_json::Value {
+fn launch_record(
+    plan: &Plan,
+    labels: &BTreeMap<String, String>,
+    image_id: &str,
+    image_ref: &str,
+) -> serde_json::Value {
     let egress = plan.egress.as_ref().map(|egress| {
         let mut routes = serde_json::Map::new();
         // Two routes serving one host send the same thing there (validate),
@@ -938,9 +948,9 @@ fn launch_record(plan: &Plan, observed: &BoxInfo, image_ref: &str) -> serde_json
             "name": "vz",
             "version": runtime::version().ok(),
         },
-        "image": { "id": &observed.image_id, "ref": image_ref },
+        "image": { "id": image_id, "ref": image_ref },
         "profile": &plan.profile,
-        "labels": &observed.labels,
+        "labels": labels,
         "mounts": mounts,
         "disks": disks,
         "env": plan.env.keys().collect::<Vec<_>>(),
