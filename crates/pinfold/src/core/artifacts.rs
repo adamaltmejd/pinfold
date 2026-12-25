@@ -3,15 +3,14 @@
 use crate::core::process::CommandGuard;
 
 use std::fs;
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use ring::digest;
 use serde::Deserialize;
 
 use crate::dirs;
@@ -37,167 +36,17 @@ static VMM: LazyLock<Artifact> = LazyLock::new(|| {
     toml::from_str(include_str!("../../vmm.toml")).expect("the embedded vmm.toml parses")
 });
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Builder {
-    #[serde(rename = "os-arch")]
-    os_arch: String,
-    url: String,
-    archive_sha256: String,
-    archive_bytes: u64,
-    root_sha256: String,
-    root_bytes: u64,
-    /// Kept in the pin for review; nothing reads it.
-    #[expect(dead_code)]
-    recipe_sha256: String,
-}
-
-/// The builder bootstrap.
-static BUILDER: LazyLock<Builder> = LazyLock::new(|| {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct PinFile {
-        builder: [Builder; 1],
-    }
-    let [builder] = toml::from_str::<PinFile>(include_str!("../../builder.toml"))
-        .expect("the embedded builder.toml parses")
-        .builder;
-    builder
+/// The image builder's root disk.
+static BUILDER: LazyLock<Artifact> = LazyLock::new(|| {
+    toml::from_str(include_str!("../../builder.toml")).expect("the embedded builder.toml parses")
 });
 
 pub fn builder_identity() -> &'static str {
-    &BUILDER.archive_sha256
+    BUILDER.version()
 }
 
 pub fn kernel_identity() -> &'static str {
-    &VMM.version
-}
-
-fn builder_dir() -> io::Result<PathBuf> {
-    Ok(dirs::artifacts_dir()?
-        .join("builder")
-        .join(&BUILDER.archive_sha256))
-}
-
-/// Install the pinned builder from its archive cache or public download.
-pub fn builder(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
-    let version = builder_dir()?;
-    let os_arch = &BUILDER.os_arch;
-    let installed = version.join(os_arch);
-    let deadline = Instant::now() + DOWNLOAD_TIMEOUT;
-    dirs::install_dir(&installed, |staging| {
-        let archive = version.join(format!(
-            "pinfold-builder-{os_arch}-{}.tar.gz",
-            BUILDER.archive_sha256
-        ));
-        let snapshot = staging.join(".archive");
-        let limit = BUILDER.archive_bytes.min(DOWNLOAD_LIMIT);
-        if archive.is_file() {
-            builder_file(
-                &archive,
-                limit,
-                &BUILDER.archive_sha256,
-                Some(&snapshot),
-                deadline,
-                cancel,
-            )?;
-        } else {
-            let (total, actual) = super::download::file(
-                &BUILDER.url,
-                &snapshot,
-                super::pipe::remaining(deadline, cancel, "builder install")?,
-                limit,
-                cancel,
-            )?;
-            if total != limit {
-                return Err(io::Error::other("builder-integrity: size mismatch"));
-            }
-            if actual != BUILDER.archive_sha256 {
-                return Err(io::Error::other("builder-integrity: checksum mismatch"));
-            }
-        }
-        let root = staging.join("root.ext4");
-        let output = fs::File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&root)?;
-        // Bootstrap bytes are publisher-pinned. Only their named root is
-        // streamed to our fixed path; archive ownership and paths are not applied.
-        let child = Command::new("tar")
-            .arg("-xOzf")
-            .arg(&snapshot)
-            .arg("root.ext4")
-            .stdin(std::process::Stdio::null())
-            .stdout(output)
-            .stderr(std::process::Stdio::null())
-            .spawn_guarded()?;
-        if !super::process::wait_child(child, deadline, cancel, "builder install")?.success() {
-            return Err(io::Error::other("builder archive extraction failed"));
-        }
-        builder_root(&root, deadline, cancel)?;
-        fs::remove_file(snapshot)
-    })?;
-    let root = installed.join("root.ext4");
-    builder_root(&root, deadline, cancel)?;
-    Ok(root)
-}
-
-fn builder_root(path: &Path, deadline: Instant, cancel: Option<&AtomicBool>) -> io::Result<()> {
-    builder_file(
-        path,
-        BUILDER.root_bytes,
-        &BUILDER.root_sha256,
-        None,
-        deadline,
-        cancel,
-    )
-}
-
-fn builder_file(
-    path: &Path,
-    bytes: u64,
-    expected: &str,
-    copy: Option<&Path>,
-    deadline: Instant,
-    cancel: Option<&AtomicBool>,
-) -> io::Result<()> {
-    let mut input = fs::File::open(path)?;
-    let metadata = input.metadata()?;
-    if !metadata.is_file() || metadata.len() != bytes {
-        return Err(io::Error::other("builder-integrity: size mismatch"));
-    }
-    let mut output = copy
-        .map(|path| {
-            fs::File::options()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(path)
-        })
-        .transpose()?;
-    let mut hash = digest::Context::new(&digest::SHA256);
-    let mut total = 0;
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        super::pipe::remaining(deadline, cancel, "builder verification")?;
-        let read = input.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        total += read as u64;
-        if total > bytes {
-            return Err(io::Error::other("builder-integrity: size mismatch"));
-        }
-        hash.update(&buffer[..read]);
-        if let Some(output) = &mut output {
-            output.write_all(&buffer[..read])?;
-        }
-    }
-    if total != bytes || super::hex(hash.finish().as_ref()) != expected {
-        return Err(io::Error::other("builder-integrity: checksum mismatch"));
-    }
-    Ok(())
+    VMM.version()
 }
 
 /// One pinned host helper or infrastructure release.
@@ -205,7 +54,8 @@ fn builder_file(
 #[serde(deny_unknown_fields)]
 struct Artifact {
     name: String,
-    version: String,
+    /// The asset's digest when absent.
+    version: Option<String>,
     asset: [Asset; 1],
 }
 
@@ -243,6 +93,11 @@ impl Artifact {
         &self.asset[0]
     }
 
+    /// What names the install directory: every change to the asset changes it.
+    fn version(&self) -> &str {
+        self.version.as_deref().unwrap_or(&self.asset().sha256)
+    }
+
     /// Download and install the pinned asset if the cache lacks it, and
     /// return its directory.
     fn install(&self, cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
@@ -255,7 +110,7 @@ impl Artifact {
     fn dir(&self) -> io::Result<PathBuf> {
         Ok(dirs::artifacts_dir()?
             .join(&self.name)
-            .join(&self.version)
+            .join(self.version())
             .join(&self.asset().os_arch))
     }
 
@@ -269,7 +124,9 @@ impl Artifact {
         if actual != asset.sha256 {
             return Err(io::Error::other(format!(
                 "{} {} {url}: checksum mismatch: expected {}, got {actual}",
-                self.name, self.version, asset.sha256
+                self.name,
+                self.version(),
+                asset.sha256
             )));
         }
         let target = staging.join(&asset.path);
@@ -320,6 +177,11 @@ pub fn kernel(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
     Ok(VMM.install(cancel)?.join("Image"))
 }
 
+/// Install [`BUILDER`] if the cache lacks it, returning the root disk's path.
+pub fn builder(cancel: Option<&AtomicBool>) -> io::Result<PathBuf> {
+    Ok(BUILDER.install(cancel)?.join("root.ext4"))
+}
+
 /// The `aarch64-unknown-linux-musl` init the CLI embeds (build.rs).
 static INIT: &[u8] = include_bytes!(env!("PINFOLD_INIT"));
 
@@ -360,28 +222,14 @@ pub fn pins() -> io::Result<Vec<Pin>> {
         let dir = artifact.dir()?;
         Ok(Pin {
             name: &artifact.name,
-            version: &artifact.version,
+            version: artifact.version(),
             path: dir.clone(),
             cached: dirs::installed(&dir)?,
         })
     };
     let mut helper = pin(&CODEX_HELPER)?;
     helper.path.push("codex-app-server");
-    let mut pins = vec![helper, pin(&VMM)?];
-    let path = builder_dir()?.join(&BUILDER.os_arch);
-    pins.push(Pin {
-        name: "builder",
-        version: &BUILDER.archive_sha256,
-        cached: dirs::installed(&path)?
-            && builder_root(
-                &path.join("root.ext4"),
-                Instant::now() + DOWNLOAD_TIMEOUT,
-                None,
-            )
-            .is_ok(),
-        path,
-    });
-    Ok(pins)
+    Ok(vec![helper, pin(&VMM)?, pin(&BUILDER)?])
 }
 
 /// Every `<name>/<version>` in the cache this binary neither pins nor embeds.
@@ -390,14 +238,12 @@ pub fn unpinned_versions() -> io::Result<Vec<PathBuf>> {
     let init = super::sha256_hex(INIT);
     for name in dirs::entries(&dirs::artifacts_dir()?)? {
         for version in dirs::entries(&name.path())? {
-            let pinned = [&*CODEX_HELPER, &*VMM].iter().any(|artifact| {
+            let pinned = [&*CODEX_HELPER, &*VMM, &*BUILDER].iter().any(|artifact| {
                 name.file_name() == artifact.name.as_str()
-                    && version.file_name() == artifact.version.as_str()
+                    && version.file_name() == artifact.version()
             });
-            let builder = name.file_name() == "builder"
-                && version.file_name() == BUILDER.archive_sha256.as_str();
             let init = name.file_name() == "init" && version.file_name() == init.as_str();
-            if !pinned && !builder && !init {
+            if !pinned && !init {
                 unpinned.push(version.path());
             }
         }
