@@ -22,7 +22,7 @@ pub(super) fn launch_key(project: &str) -> String {
 /// Whether `record` is the box of the project's sessions. Its home step's
 /// box has the same name and attaches no project disk. A claim that has not
 /// attached its disks yet counts as the sessions' box.
-fn serves(project: &str, record: &ownership::Record) -> bool {
+pub(super) fn serves(project: &str, record: &ownership::Record) -> bool {
     let [_, disk] = state::disk_names(project);
     record.disks.is_empty() || record.disks.iter().any(|attached| attached.name == disk)
 }

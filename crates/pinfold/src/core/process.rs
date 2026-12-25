@@ -278,6 +278,15 @@ impl Listener {
             }
         }
     }
+
+    /// A connection already in the backlog, which the runtime may not have
+    /// reported yet.
+    pub(crate) fn accept_queued(&self) -> Option<tokio::net::UnixStream> {
+        let _guard = fork_guard();
+        let (socket, _) = self.socket.get_ref().accept().ok()?;
+        socket.set_nonblocking(true).ok()?;
+        tokio::net::UnixStream::from_std(socket).ok()
+    }
 }
 
 pub(crate) trait CommandGuard {

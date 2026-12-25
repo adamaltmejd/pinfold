@@ -13,7 +13,8 @@ use control::{
 };
 pub(crate) use discovery::{ProjectStatus, live_box, project_status, running_projects};
 use discovery::{
-    discover, elsewhere, launch_key, locked_discovery, maintenance, stop_timed_out, try_launch,
+    discover, elsewhere, launch_key, locked_discovery, maintenance, serves, stop_timed_out,
+    try_launch,
 };
 pub(crate) use owner::owner;
 use setup::{confirm_first_run, confirm_setup, missing_image, run_setup_build};
@@ -531,22 +532,30 @@ pub(crate) fn stop(project_flag: Option<&str>, args: &[String]) -> io::Result<i3
             let stopped = async {
                 let deadline = Instant::now() + CONTROL;
                 loop {
-                    if let Some(record) = ownership::record(&name)? {
-                        return stop_target(project.clone(), record, &mut signals, deadline).await;
-                    }
-                    // An owner frees the project lock after its record and
-                    // before its name.
-                    if let Some(_launch) = try_launch(&project)?
-                        && !ownership::name_alive(&name)?
-                    {
-                        let discovery_project = project.clone();
-                        let (live, removed) =
-                            control_work(&mut signals, Some(deadline), move || {
-                                discover(&discovery_project, true)
-                            })
-                            .await?;
-                        if live.is_none() {
-                            return Ok(removed);
+                    match ownership::record(&name)? {
+                        // A home step's box is not `stop`'s to end while it runs.
+                        Some(record)
+                            if serves(&project, &record) || !ownership::name_alive(&name)? =>
+                        {
+                            return stop_target(record, &mut signals).await;
+                        }
+                        Some(_) => {}
+                        // An owner frees the project lock after its record and
+                        // before its name.
+                        None => {
+                            if let Some(_launch) = try_launch(&project)?
+                                && !ownership::name_alive(&name)?
+                            {
+                                let discovery_project = project.clone();
+                                let (live, removed) =
+                                    control_work(&mut signals, Some(deadline), move || {
+                                        discover(&discovery_project, true)
+                                    })
+                                    .await?;
+                                if live.is_none() {
+                                    return Ok(removed);
+                                }
+                            }
                         }
                     }
                     wait_tick(&mut signals, Some(deadline)).await?;

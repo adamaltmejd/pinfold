@@ -178,7 +178,6 @@ struct StartOptions<'a> {
     profile: Option<Profile>,
     expected_image: Option<&'a str>,
     cancel_start: Option<tokio::sync::watch::Receiver<bool>>,
-    control_ready: Option<tokio::sync::oneshot::Sender<(String, crate::core::process::Listener)>>,
 }
 
 impl Box {
@@ -210,8 +209,7 @@ impl Box {
     }
 
     /// `values` hold the `op` values the project client read and sent, so
-    /// none is read here. `control` receives the project's generation and
-    /// prebound control listener as soon as the ownership claim is published.
+    /// none is read here.
     pub(crate) async fn up_project(
         plan: &Plan,
         values: &Values,
@@ -219,7 +217,6 @@ impl Box {
         image_id: &str,
         signals: &mut Signals,
         cancel: tokio::sync::watch::Receiver<bool>,
-        control: tokio::sync::oneshot::Sender<(String, crate::core::process::Listener)>,
     ) -> Result<Box, UpError> {
         Self::up_disks(
             plan,
@@ -229,7 +226,6 @@ impl Box {
                 profile: Some(profile),
                 expected_image: Some(image_id),
                 cancel_start: Some(cancel),
-                control_ready: Some(control),
                 ..StartOptions::default()
             },
         )
@@ -247,7 +243,6 @@ impl Box {
             profile,
             expected_image,
             mut cancel_start,
-            control_ready,
         } = options;
         // The spec rules are the first refusal, before anything is created
         // or resolved. Only `box up` reads `op` itself: the project client
@@ -359,12 +354,6 @@ impl Box {
         let state_dir = dirs::box_state_dir(&plan.name)?;
         let mut claim = take_claim(&plan, &state_dir, signals, &mut cancel_start).await?;
         let run_id = claim.generation().to_string();
-        if let Some(control_ready) = control_ready {
-            let listener = claim
-                .bind_control()
-                .map_err(|error| ownership_error(&plan, error))?;
-            let _ = control_ready.send((run_id.clone(), listener));
-        }
         plan.labels
             .insert(ownership::GENERATION_LABEL.to_string(), run_id.clone());
         // The inventory is this record. Its labels are the box's and under
@@ -744,11 +733,7 @@ pub fn down(name: &str) -> io::Result<()> {
     if let Some(lock) = ownership::try_name_lock(name)? {
         return remove_orphan(lock);
     }
-    // The owner answers only after teardown, which includes the guest's
-    // unmount under its own deadline.
-    let wait = ownership::STOP_TIMEOUT + runtime::vsock::UNMOUNT_TIMEOUT;
-    let stopped =
-        ownership::request_stop(name, observed.as_ref(), std::time::Instant::now() + wait);
+    let stopped = ownership::request_stop(name, observed.as_ref());
     match stopped {
         Ok(StopAnswer::Done) => return Ok(()),
         Ok(StopAnswer::Unclean) => return Err(io::Error::other(DISKS_UNCLEAN)),

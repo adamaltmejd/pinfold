@@ -102,7 +102,7 @@ pub(super) fn reply_error(reply: Reply) -> io::Error {
     }
 }
 
-pub(super) async fn connect(
+async fn connect(
     generation: &str,
     signals: &mut Signals,
     deadline: Instant,
