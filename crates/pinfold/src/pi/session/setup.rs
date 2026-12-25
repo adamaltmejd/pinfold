@@ -1,11 +1,9 @@
-//! First-run interactive project setup and managed image build relay.
+//! First-run interactive project setup and the offered image build.
 
 use std::fs;
 use std::io::{self, IsTerminal, Read};
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::process::CommandExt;
 use std::process::Stdio;
-use std::time::Duration;
 
 use nix::libc;
 
@@ -139,41 +137,35 @@ pub(super) fn missing_image(
 
 pub(super) async fn run_setup_build(project: &str, signals: &mut Signals) -> io::Result<()> {
     use crate::core::process::AsyncCommandGuard;
-    use nix::sys::signal::{Signal, killpg};
-    use nix::unistd::Pid;
+    use nix::sys::signal::{Signal, kill};
     let mut command = tokio::process::Command::new(std::env::current_exe()?);
     command
         .args(["build", project])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    command.as_std_mut().process_group(0);
-    let mut child = command.kill_on_drop(true).spawn_guarded()?;
-    let group = Pid::from_raw(child.id().expect("just spawned") as i32);
-    // The build's group is in the background, where `stty tostop` would stop
-    // its terminal writes. This foreground client writes them instead.
-    let mut relay = tokio::spawn(relay_output(child.stderr.take().expect("piped stderr")));
+        .kill_on_drop(true);
+    // A closing terminal hangs up the build too, which would end it before it
+    // cleans up. This client passes its own hangup on as TERM instead.
+    // SAFETY: signal(2) is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let mut child = command.spawn_guarded()?;
+    let build = nix::unistd::Pid::from_raw(child.id().expect("just spawned") as i32);
     let status = tokio::select! {
         biased;
         _ = signals.recv() => {
-            // TERM lets the builder retire its VM on cancellation.
-            let _ = killpg(group, Signal::SIGTERM);
+            // Ctrl-C reaches the build too, but a `kill` may name only this
+            // client. TERM lets the build retire its VM.
+            let _ = kill(build, Signal::SIGTERM);
             child.wait().await?;
-            relay.abort();
             return Err(io::ErrorKind::Interrupted.into());
         }
         status = child.wait() => status?,
     };
-    tokio::select! {
-        biased;
-        _ = signals.recv() => {
-            relay.abort();
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        relayed = &mut relay => relayed
-            .map_err(|_| io::Error::other("build output relay failed"))?
-            .map_err(|error| io::Error::other(format!("build output relay failed: {error}")))?,
-    }
     if status.success() {
         Ok(())
     } else {
@@ -181,34 +173,4 @@ pub(super) async fn run_setup_build(project: &str, signals: &mut Signals) -> io:
             "the build failed; the project box did not start",
         ))
     }
-}
-
-async fn relay_output(mut source: tokio::process::ChildStderr) -> io::Result<()> {
-    use tokio::io::{AsyncReadExt, Interest, unix::AsyncFd};
-    let relay = crate::core::process::StdioRelay::new(2, false)?;
-    // SAFETY: the relay owns its pipe endpoint until `into_inner`.
-    let mut sink = unsafe { AsyncFd::register_with_interest(relay, Interest::WRITABLE) }?;
-    let mut bytes = [0; 8192];
-    loop {
-        let count = source.read(&mut bytes).await?;
-        if count == 0 {
-            break;
-        }
-        let mut rest = &bytes[..count];
-        while !rest.is_empty() {
-            let written = sink
-                .async_io_mut(Interest::WRITABLE, |relay| io::Write::write(relay, rest))
-                .await?;
-            if written == 0 {
-                return Err(io::ErrorKind::WriteZero.into());
-            }
-            rest = &rest[written..];
-        }
-    }
-    let mut relay = sink.into_inner();
-    relay.close();
-    while !relay.finished()? {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    Ok(())
 }

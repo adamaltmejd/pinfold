@@ -41,10 +41,12 @@ impl Source {
     }
 }
 
-/// The host values a plan's sources name, keyed by source. The process
-/// that starts a launch reads them once; every later reader takes this
-/// table. An unset variable, and a reference not yet read, has no entry; a
-/// failed read keeps its cause. No `Debug`: it holds secrets.
+/// The host values a plan's sources name, keyed by source. A process
+/// reads them once, and its later readers take this table. A project's owner
+/// reads the variables from the environment its client gave it, and takes the
+/// `op` values that client read. An unset variable, and a reference not yet
+/// read, has no entry; a failed read keeps its cause. No `Debug`: it holds
+/// secrets.
 #[derive(Clone, Default)]
 pub struct Values {
     values: BTreeMap<Source, OsString>,
