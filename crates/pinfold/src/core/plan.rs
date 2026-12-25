@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use routes::LOGIN_PLACEHOLDER;
-pub use routes::{GITHUB_REDIRECTS, PiCredential, PiProvider, Route, Target};
+pub use routes::{GITHUB_REDIRECTS, PiCredential, PiProvider, Route, Scope, Target};
 pub use sources::{Source, Values};
 pub use validate::check_reserved_labels;
 pub(crate) use validate::guest_path;

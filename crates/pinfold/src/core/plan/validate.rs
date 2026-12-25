@@ -243,7 +243,7 @@ impl Plan {
                                 != serving.to.trim_end_matches('/')
                                 || shared.base_path != serving.base_path
                                 || first.credential()? != route.credential()?
-                                || first.scope_key() != route.scope_key() =>
+                                || first.scope() != route.scope() =>
                         {
                             return Err(invalid(format!(
                                 "routes {other:?} and {name:?} both serve {} with different upstreams, credentials or scopes",
@@ -270,14 +270,14 @@ impl Plan {
                         }
                     }
                     Route::Inject(inject) => {
-                        validate_scope(name, &inject.methods, &inject.paths, false)?;
+                        validate_scope(name, &route.scope(), false)?;
                         if let Some(values) = values {
                             inject.resolve(name, values)?;
                         }
                     }
                     Route::Login(login) => {
                         login.check(name)?;
-                        validate_scope(name, &login.methods, &login.paths, login.is_github())?;
+                        validate_scope(name, &route.scope(), login.is_github())?;
                         // pi takes one login route per pi provider, the
                         // other agents one each.
                         if login.is_pi() {
