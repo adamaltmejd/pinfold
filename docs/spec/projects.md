@@ -43,7 +43,7 @@ When an owner's box start is refused as `spec` or `login`, it passes the reason 
 
 A `from` host variable is read once per launch from the starting client's environment, and an `op://` reference once by that client (see [box.md](box.md) for `op read` bounds); a joining or keeping client reads its current values only for the admission comparison. A `from` name the box spec refuses, a missing variable, or a missing injecting or login route variable refuses the start before any owner starts: the client names the key and variable on stderr and exits `125`.
 
-Host `from` values travel like `PINFOLD_ENV_*` values: in the detached owner's environment and in the in-memory admission snapshot sent over the private project socket. The owner starts the box with the snapshot's values. An `op://` value travels to the owner beside the startup snapshot, never in a host environment or in any snapshot a joining client sends; before recording anything, the owner refuses as `session-protocol` values that are not exactly the declared references, each once, within the read's bounds.
+Host `from` values travel like `PINFOLD_ENV_*` values, in the detached owner's environment, and the owner starts the box with those. The in-memory snapshot sent over the private project socket holds them for comparison only. An `op://` value travels to the owner beside the startup snapshot, never in a host environment or in any snapshot a joining client sends. Before claiming anything, the owner refuses a declared source without a value as `up` does, naming it.
 
 ## Rex relay
 

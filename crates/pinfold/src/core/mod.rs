@@ -90,22 +90,6 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-pub(crate) fn decode_hex(value: &[u8]) -> io::Result<Vec<u8>> {
-    let decoded: Option<Vec<u8>> = value
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| {
-            std::str::from_utf8(pair)
-                .ok()
-                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-        })
-        .collect();
-    decoded
-        .filter(|_| value.len().is_multiple_of(2))
-        .ok_or_else(|| io::Error::other("invalid encoded environment"))
-}
-
 /// A fresh random hex token: SHA-256 of 16 bytes from /dev/urandom.
 pub(crate) fn random_hex() -> io::Result<String> {
     let mut bytes = [0; 16];
