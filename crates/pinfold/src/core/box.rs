@@ -209,9 +209,9 @@ impl Box {
         .await
     }
 
-    /// `values` are the ones the project client read and sent. `control`
-    /// receives the project's generation and prebound control listener as
-    /// soon as the ownership claim is published.
+    /// `values` hold the `op` values the project client read and sent, so
+    /// none is read here. `control` receives the project's generation and
+    /// prebound control listener as soon as the ownership claim is published.
     pub(crate) async fn up_project(
         plan: &Plan,
         values: &Values,
