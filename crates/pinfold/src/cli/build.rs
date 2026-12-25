@@ -2,10 +2,11 @@
 
 use std::io;
 
-use super::{println, project_config, usage};
+use super::{println, usage};
 use crate::core::clean;
 use crate::core::image::{self, Build, Context, Source};
 use crate::core::profile::Profile;
+use crate::project::config::Config;
 
 pub fn build(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     let mut cache = true;
@@ -36,7 +37,7 @@ pub fn build(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
         Some(name) => (Some(Profile::load(name)?), None),
         None => {
             let project = crate::project::state::select_project(explicit, project_flag)?;
-            let config = project_config(&project)?;
+            let config = Config::load(&project)?;
             if config.image.is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,

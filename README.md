@@ -28,7 +28,7 @@ With [Homebrew](https://brew.sh):
 brew install adamaltmejd/tap/pinfold
 ```
 
-Upgrade later with `brew upgrade pinfold` (stop running boxes first).
+Upgrade later with `brew upgrade pinfold` (the release notes say whether to stop running boxes first).
 
 ## Quickstart
 

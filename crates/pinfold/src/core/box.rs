@@ -36,7 +36,7 @@ pub struct Box {
     /// free: whoever waits for the name can delete the image.
     _image_lease: nix::fcntl::Flock<std::fs::File>,
     ownership: ownership::Claim,
-    /// The spec's disks, recorded clean once `down` removes the box.
+    /// The spec's disks: an unclean stop matters only to a writable one.
     disks: Vec<Disk>,
     /// Released once `down` succeeds, before the claim's name lock, so a
     /// caller that saw the box end finds the project lock free.
@@ -341,11 +341,11 @@ impl Box {
                 .map_err(|error| refused(&plan, RefusalReason::Spec, error))?;
         }
         let codex = resolve_logins(&plan, &values, signals, &mut cancel_start).await?;
-        // The image's identity labels are the box's too. Every image
-        // also carries the other
-        // families empty, so pinfold's own label (`dev.pinfold.project` for
-        // `pinfold -- CMD`) must win over the image's empty one. A caller spec
-        // cannot name this namespace, so no other clash can happen.
+        // The image's identity labels are the box's too. Every image also
+        // carries the other families empty, so pinfold's own label
+        // (`dev.pinfold.project` for `pinfold -- CMD`) must win over the
+        // image's empty one. A caller spec cannot name this namespace, so no
+        // other clash can happen.
         for (key, value) in identity.labels.clone() {
             if key.starts_with("dev.pinfold.") {
                 plan.labels.entry(key).or_insert(value);

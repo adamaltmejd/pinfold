@@ -1,7 +1,7 @@
 # Guarantees
 
 Each guarantee maps 1:1 to a test in `crates/e2e/tests/e2e/*.rs`, with its
-positive control in the same run. Row numbers are stable (gaps are cut rows);
+positive control in the same run. Numbers are stable (gaps are cut guarantees);
 each test's sabotage lives in its comment. See
 [ARCHITECTURE.md](ARCHITECTURE.md) and `AGENTS.md` for testing policy.
 

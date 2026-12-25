@@ -3,10 +3,7 @@
 use std::io;
 
 use super::clean::CleanPlan;
-use super::{
-    exit_code, human_size, print_profile, print_table, println, project_config, project_files,
-    usage,
-};
+use super::{exit_code, human_size, print_profile, print_table, println, project_files, usage};
 use crate::core::artifacts;
 use crate::core::image;
 use crate::core::plan::Route;
@@ -41,7 +38,7 @@ pub fn doctor(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     let mut findings = Vec::new();
     let project = selected
         .as_deref()
-        .map(|name| project_config(name).map(|config| (name.to_string(), config)));
+        .map(|name| Config::load(name).map(|config| (name.to_string(), config)));
     let version = runtime::version()
         .map_err(|e| findings.push(format!("Runtime version: {e}")))
         .ok();
@@ -184,7 +181,7 @@ pub fn config(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
         }
     }
     let project = crate::project::state::select_project(explicit, project_flag)?;
-    let config = project_config(&project)?;
+    let config = Config::load(&project)?;
     let reference = crate::project::launch::resolve_image(&config, &project);
     let resolved = image::resolve_image(&reference);
     let report = config_report(&project, &config, &reference, &resolved)?;
