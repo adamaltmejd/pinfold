@@ -1,8 +1,8 @@
 # Builder bootstrap
 
-Image builds use the
-[digest-pinned archive](https://github.com/adamaltmejd/pinfold/releases/download/builder-root-e39424f4e0d84c7b6b48ae646e839a2777caa17737eaf28f820cad9133b0bdac/pinfold-builder-darwin-arm64-e39424f4e0d84c7b6b48ae646e839a2777caa17737eaf28f820cad9133b0bdac.tar.gz)
-from a published prerelease or the verified offline cache.
+Image builds use the archive pinned in
+[`builder.toml`](../crates/pinfold/builder.toml), from a published prerelease
+or the verified offline cache.
 
 The `darwin-arm64` bootstrap builds an arm64 Linux guest root natively on
 Linux aarch64.
@@ -47,17 +47,16 @@ stable key for 13, from `https://ftp-master.debian.org/keys.html`:
 - `04B54C3CDCA79751B16BC6B5225629DF75B188BD`
 - `41587F7DB8C774BCCF131416762F67A0B2C39DE4`
 
-The workflow builds `darwin-arm64` on a native arm64 Linux runner and uploads build
-artifacts only. Publishing is by hand: a prerelease tagged
-`builder-root-<archive-sha256>` carrying every output file.
-
-`crates/pinfold/builder.toml` embeds the intended URL and reviewed archive,
-raw-root and recipe identities. A rebuild is not expected to reproduce
-those bytes. The optional offline cache accepts the same exact archive,
-independently of its sidecar manifest. With `archive` naming the tar.gz:
+The Builder root workflow builds on a native arm64 Linux runner and, when
+dispatched, publishes every output file as
+[Pinned artifacts](../docs/spec/operations.md#pinned-artifacts) describes. Copy
+the release's URL and the archive, raw-root and recipe identities in its
+`manifest.json` to `builder.toml`. A rebuild is not expected to reproduce those
+bytes. The optional offline cache accepts the same exact archive,
+independently of its sidecar manifest. With `archive` naming the tar.gz and
+`digest` its `archive_sha256`:
 
 ```sh
-digest=e39424f4e0d84c7b6b48ae646e839a2777caa17737eaf28f820cad9133b0bdac
 printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/pinfold/artifacts/builder/$digest"
 mkdir -p "$cache"

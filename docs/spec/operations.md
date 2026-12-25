@@ -64,6 +64,12 @@ Each such launch also compares all bundled profiles against their last observed 
 
 Image agents report their own versions ([images.md](images.md#agent-stage)). The host Codex authentication helper is the only agent pin; it never enters a box.
 
+### Publishing
+
+The guest kernel and the builder root are each built and published by their own workflow, dispatched by hand on the pull request's branch. The digest is then committed to the same pull request, so the suite tests the artifact before the change merges. Only a reviewed pin with its digest makes pinfold use an artifact. A published artifact is a prerelease and is never replaced; one that no pin names is unused.
+
+GitHub lets a workflow publish only a commit whose workflow files match `main`'s. Rebase the branch first; a workflow edit merges in an earlier pull request.
+
 ### Shared downloader
 
 Artifact downloads and the release check share a bounded HTTPS-only downloader. It ignores curl configuration, rejects HTTP redirects, caps artifact transfers at 512 MiB and 5 minutes, and checks SHA-256 before installation. Cancellation kills and reaps the transfer before startup cleanup.
