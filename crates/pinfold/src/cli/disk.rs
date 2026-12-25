@@ -62,7 +62,6 @@ pub fn disk(args: &[String]) -> io::Result<i32> {
                     "ALLOCATED",
                     "CAPACITY",
                     "INODES",
-                    "STATE",
                     "ATTACHED",
                     "ORIGIN",
                 ]
@@ -70,7 +69,6 @@ pub fn disk(args: &[String]) -> io::Result<i32> {
                 .to_vec(),
             ];
             for found in disks {
-                let clean = !disk::unclean(&found.name)?;
                 let usage = (!disk::unfilled(&found.name)?)
                     .then_some(found.usage)
                     .flatten();
@@ -92,7 +90,6 @@ pub fn disk(args: &[String]) -> io::Result<i32> {
                             "inodes_used": usage.map(|u| u.inodes_used),
                             "inodes_total": usage.map(|u| u.inodes_total),
                             "attached": boxes,
-                            "clean": clean,
                         })
                     );
                 } else {
@@ -123,7 +120,6 @@ pub fn disk(args: &[String]) -> io::Result<i32> {
                         human_size(found.allocated),
                         human_size(found.size),
                         inodes,
-                        if clean { "clean" } else { "unclean" }.to_string(),
                         if holders.is_empty() {
                             "—".to_string()
                         } else {
@@ -234,10 +230,6 @@ fn resize_disk(name: &str, size: &str, json: bool) -> io::Result<i32> {
             &format!("disk {name:?} is absent or unfilled"),
         )),
         disk::Resize::InUse(detail) => Ok(refuse(RefusalReason::DiskInUse, &detail)),
-        disk::Resize::Unclean => Ok(refuse(
-            RefusalReason::DiskUnclean,
-            &format!("disk {name:?} is unclean; attach it writable once to recover it"),
-        )),
         disk::Resize::Smaller { current, target } => Ok(refuse(
             RefusalReason::Spec,
             &format!(

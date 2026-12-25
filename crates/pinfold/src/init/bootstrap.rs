@@ -274,7 +274,15 @@ pub(super) fn mount(
     data: Option<&str>,
 ) -> io::Result<()> {
     nix::mount::mount(Some(source), target, Some(fstype), flags, data).map_err(|error| {
-        io::Error::other(format!("mount {source} on {}: {error}", target.display()))
+        let reason = match error {
+            // XFS replays its log at a mount, which a read-only device refuses.
+            nix::errno::Errno::EROFS if fstype == "xfs" => {
+                "disk-unclean: its last box did not unmount it; start and stop that box once, then try again"
+                    .to_string()
+            }
+            _ => error.to_string(),
+        };
+        io::Error::other(format!("mount {source} on {}: {reason}", target.display()))
     })
 }
 

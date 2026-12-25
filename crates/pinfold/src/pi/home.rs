@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::core::r#box::{Box, Shutdown, Signals, UpError};
 use crate::core::runtime::{self, ExecContext};
-use crate::core::{disk, sha256_hex};
+use crate::core::sha256_hex;
 use crate::formatting::terminal_text;
 use crate::pi::config::{self, Config};
 use crate::pi::{launch, session, state};
@@ -199,13 +199,12 @@ pub(crate) fn run(
                 return Err(failed(failure));
             }
             down.map_err(|error| failed(format!("the box did not stop: {error}")))?;
-            // Only a requested stop that synced and unmounted the home disk clears
-            // its mark (Disks), and an audit failure overrides the stop.
-            let [home, _] = state::disk_names(id);
+            // Only a requested stop that synced and unmounted the home disk
+            // counts, and an audit failure overrides the stop.
             if box_.audit_failed() {
                 return Err(failed("the box ended: audit-log".to_string()));
             }
-            if disk::unclean(&home)? {
+            if box_.unclean().is_some() {
                 return Err(failed("the box did not stop cleanly".to_string()));
             }
             state::record_home(id, &hash)?;

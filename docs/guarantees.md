@@ -108,32 +108,31 @@ each test's sabotage lives in its comment. See
 
 - **Test:** `crates/e2e/tests/e2e/disk.rs::disks_persist_and_attach_exclusively`
 - **Contract:** A disk outlives its box, and keeps every completed write when box
-  work kills the box's own exec service. One box at a time writes it, and a disk
-  left unclean is not read until a writable run recovers it. A disk a running
-  VM holds is never removed or resized, whatever the claims say. Space box
+  work kills the box's own exec service. One box at a time writes it, and a
+  crashed box's disk is not read until a writable mount recovers it. A disk a
+  running VM holds is never removed or resized, whatever the claims say. Space box
   work deletes returns to the host while the box runs. A box pauses before the
   host volume with its disks is full, when its writes would be lost, and
   stopping it while paused keeps its completed writes. Offline `disk resize`
-  grows only an unattached, clean disk and never shrinks it.
+  grows only an unattached disk, a crashed box's included, and never shrinks it.
 - **Scenario:**
   - Two writable `up`s race for one new disk: exactly one runs, and the other is
     refused `disk-in-use`.
   - After the writer's owner is `SIGKILL`ed, a read-only attachment is refused
     `disk-in-use` while the dead box's claim stands.
-  - Once `box down` retires the claim, the same read-only attachment is refused
-    `disk-unclean` until a writable run ends.
+  - Once `box down` retires the claim, the same read-only attachment fails as
+    `disk-unclean`.
   - `disk rm` and `disk resize` are refused `disk-in-use` while the dead box's
-    claim stands, and `disk resize` is refused `disk-unclean` after `box down`.
+    claim stands. After `box down`, an offline `disk resize` from `1G` to `2G`
+    succeeds on the crashed disk, and shrinking back is refused `spec`.
   - With a running box's lock and owner record gone, `disk rm` and `disk resize`
     of its disk, attached writable or read-only, are still refused
     `disk-in-use`, and the image stays.
-  - The writable run that recovers the disk appends to a file without a sync and
-    kills every process it can signal, which ends the box as `exited`. The next
-    writable run reads the append.
+  - The next writable run appends to a file without a sync and kills every
+    process it can signal, which ends the box as `exited`. The next writable
+    run reads the append.
   - That next run writes a 256 MiB file and deletes it; while the box still
     runs, the image's allocated bytes on the host fall by at least 240 MiB.
-  - After that run and an offline `disk resize` from `1G` to `2G`, shrinking
-    back from `2G` to `1G` is refused `spec`.
   - After the last box, `disk rm` removes the image file.
   - With the state root on a small volume and 4 GiB free there, a box holds a
     new command back. Filled again, the paused box stops clean, and the next box
@@ -141,8 +140,7 @@ each test's sabotage lives in its comment. See
     never ran.
 - **Positive control:**
   - A file one box writes is read by the next box that attaches the disk.
-  - After that run and an offline `disk resize` from `1G` to `2G`, the
-    read-only box reads the file on a `>1.5 GiB` filesystem.
+  - After that run, a read-only box reads the file on a `>1.5 GiB` filesystem.
   - The image grew by at least 240 MiB when the 256 MiB file was written.
   - The first command held back completes once space is back.
 

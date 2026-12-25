@@ -1,7 +1,7 @@
 //! Guarantees 11 and 45: a disk outlives its box, attaches to one writer
-//! at a time, is not read while unclean and returns deleted space as the box
-//! runs, and its box pauses before the Mac volume is full; export writes only
-//! a new destination.
+//! at a time, is not read after a crash until a writable mount recovers it
+//! and returns deleted space as the box runs, and its box pauses before the
+//! Mac volume is full; export writes only a new destination.
 
 use std::fs;
 use std::os::fd::AsRawFd;
@@ -173,18 +173,19 @@ fn pauses_before_the_mac_is_full() {
 
 #[test]
 fn disks_persist_and_attach_exclusively() {
-    // Sabotage (run): delete the `disk-unclean` refusal in core/disk.rs's
-    // `claim`. The read-only attachment after `box down` then comes ready.
+    // Sabotage (run by hand): in init/bootstrap.rs, mount read-only XFS
+    // attachments with `norecovery`. The read-only attachment after
+    // `box down` then comes ready.
     // Sabotage (run by hand): in init/bootstrap.rs, mount XFS attachments
     // without `discard`. The running box's image then never shrinks.
-    // Sabotage (not run): in core/disk.rs's `resize`, drop the attachment,
-    // unclean, or shrink guard; `disk resize` then succeeds instead of
-    // refusing `disk-in-use`, `disk-unclean`, or `spec`.
+    // Sabotage (not run): in core/disk.rs's `resize`, drop the attachment or
+    // shrink guard; `disk resize` then succeeds instead of refusing
+    // `disk-in-use` or `spec`.
     // Sabotage (run): in init/formatter.rs's `RESIZE`, skip `xfs_growfs`;
     // the guest `stat -f` size stays below 1 GiB after resize.
-    // The writable recovery run, `disk resize` to 2G, and the read-only run
-    // after it are the positive controls; the image's growth by the written
-    // file is the reclaim's.
+    // `disk resize` to 2G, the writable runs and the read-only run after them
+    // are the positive controls; the image's growth by the written file is
+    // the reclaim's.
     base_image();
     let env = TestEnv::new("disk-attach");
     let disk = format!("e2e-{}-attach", std::process::id());
@@ -223,13 +224,13 @@ fn disks_persist_and_attach_exclusively() {
     assert_eq!(write.code, 0, "{write:?}");
 
     // The dead writer's claim pins the disk until `box down` retires it; then
-    // the disk is unclean until a writable run ends.
+    // the disk is not read until a writable mount replays its log.
     let reader = box_name("attach-reader");
     let hold = hold_maintenance();
     let dead = writer.kill_owner();
     // Sabotage (not run): the same holder check, dropped, lets the
-    // read-only attachment through to the unclean check, which refuses
-    // `disk-unclean`, not `disk-in-use`.
+    // read-only attachment through to the guest, which fails it as
+    // `disk-unclean` instead of refusing `disk-in-use`.
     assert_eq!(
         refusal(env.start(&spec(&reader, &disk, true))),
         "disk-in-use"
@@ -268,18 +269,30 @@ fn disks_persist_and_attach_exclusively() {
     );
     let down = run(env.command().args(["box", "down", writer_name]), COMMAND);
     assert_eq!(down.code, 0, "{down:?}");
-    assert_eq!(
-        refusal(env.start(&spec(&reader, &disk, true))),
-        "disk-unclean"
-    );
+    let line = match env.start(&spec(&reader, &disk, true)) {
+        Ok(up) => panic!("read a crashed box's disk: {}", up.ready()),
+        Err(line) => line,
+    };
+    assert_eq!(line["event"], "failed", "{line}");
+    let detail = line["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains("disk-unclean"), "{line}");
+    let image = env
+        .state_home()
+        .join("pinfold/disks")
+        .join(format!("{disk}.xfs"));
+    // Grow the crashed disk offline, and refuse to shrink it back.
     let (code, lines) = resize(&env, "2G");
+    assert_eq!(code, 0, "{lines:?}");
+    assert_eq!(fs::metadata(&image).unwrap().len(), 2u64 << 30);
+    let (code, lines) = resize(&env, "1G");
     assert_eq!(code, 1, "{lines:?}");
     assert_eq!(
         (&lines[0]["event"], &lines[0]["reason"]),
-        (&json!("refused"), &json!("disk-unclean")),
+        (&json!("refused"), &json!("spec")),
         "{}",
         lines[0]
     );
+    assert_eq!(fs::metadata(&image).unwrap().len(), 2u64 << 30);
     // Only now: the guard's cleanup could itself retire the claim.
     drop(hold);
     drop(dead);
@@ -308,10 +321,6 @@ fn disks_persist_and_attach_exclusively() {
 
     // The recovery run writes and deletes a file. The freed blocks return
     // to the host while the box runs.
-    let image = env
-        .state_home()
-        .join("pinfold/disks")
-        .join(format!("{disk}.xfs"));
     let allocated = || fs::metadata(&image).unwrap().blocks() * 512;
     // Blocks a file reuses were already allocated, so both checks allow a
     // sixteenth of slack.
@@ -371,21 +380,6 @@ fn disks_persist_and_attach_exclusively() {
     refused_unclaimed(&first);
 
     drop(recovery);
-
-    // Grow the clean stopped 1G disk to 2G offline and refuse shrinking back
-    // to 1G.
-    let (code, lines) = resize(&env, "2G");
-    assert_eq!(code, 0, "{lines:?}");
-    assert_eq!(fs::metadata(&image).unwrap().len(), 2u64 << 30);
-    let (code, lines) = resize(&env, "1G");
-    assert_eq!(code, 1, "{lines:?}");
-    assert_eq!(
-        (&lines[0]["event"], &lines[0]["reason"]),
-        (&json!("refused"), &json!("spec")),
-        "{}",
-        lines[0]
-    );
-    assert_eq!(fs::metadata(&image).unwrap().len(), 2u64 << 30);
 
     // After the writable run ends with `down`, a read-only one comes up
     // and reads the file the discards kept and the expanded filesystem.

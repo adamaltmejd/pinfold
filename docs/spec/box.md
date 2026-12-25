@@ -51,9 +51,9 @@ On refusal, `up` prints one line instead of `ready` and exits `1`:
 {"event":"refused","box":NAME,"reason":REASON,"detail":TEXT}
 ```
 
-- `REASON` is `spec`, `profile`, `runtime`, `image-missing`, `name-in-use`, `login`, `disk-in-use`, `disk-unclean` ([storage.md](storage.md)), or `runtime-path`.
+- `REASON` is `spec`, `profile`, `runtime`, `image-missing`, `name-in-use`, `login`, `disk-in-use` ([storage.md](storage.md)), or `runtime-path`.
 - `box` is the `name` of stdin's first JSON value when it is an object with a string `name`, else `null`.
-- Early refusals create no box, box state, disk, seeds, or extracted profile resources. `disk-in-use` and `disk-unclean` are decided after the claim; they release it and leave no state.
+- Early refusals create no box, box state, disk, seeds, or extracted profile resources. `disk-in-use` is decided after the claim; it releases it and leaves no state.
 - `image-missing` means `up` could not resolve `image` in the local image catalog ([images.md](images.md)).
 
 When `up` fails after it began creating, it runs failed-start cleanup, prints one line instead of `ready` or `down`, and exits `1`:
@@ -62,7 +62,7 @@ When `up` fails after it began creating, it runs failed-start cleanup, prints on
 {"event":"failed","box":NAME,"detail":TEXT}
 ```
 
-Failed-start cleanup retires the claim and removes its state once no VM of it holds an image ([runtime.md](runtime.md)); otherwise the claim, state, and disks remain unclean. Fetched artifacts and stable coordination lock files may remain.
+Failed-start cleanup retires the claim and removes its state once no VM of it holds an image ([runtime.md](runtime.md)); otherwise the claim and state remain, and the disks stay attached. Fetched artifacts and stable coordination lock files may remain.
 
 ### `box exec`
 
@@ -91,7 +91,7 @@ Asks the box's owner to tear down over a host-only control socket, addressing th
 - When the stop `down` itself began was unclean ([`box up`](#box-up)), the box is gone, and `down` says so on stderr and exits `1`. A `down` that arrives after a signal or stdin's end began the stop learns only that the box is gone, and exits `0`.
 - Orphan removal acquires the lifetime lock and rechecks the generation before removing anything so an old observation cannot remove a replacement.
 - **Claims directory:** `pinfold/<boot session>` below the per-user directory `getconf DARWIN_USER_DIR` names holds locks and owner records. It depends on no `TMPDIR`, `HOME`, or XDG variable, and macOS never cleans it; under `/tmp` it deletes regular files over three days old. Persistent lock files are not unlinked while their boot lasts.
-- **Reboot:** a claim from an earlier boot is dead and holds nothing. The first command to take a lock after a boot removes earlier boots' claims and their boxes' state directories, `/tmp` images included, before anything new is claimed. Disks and their unclean marks stay. A state directory that cannot be removed is reported once and left.
+- **Reboot:** a claim from an earlier boot is dead and holds nothing. The first command to take a lock after a boot removes earlier boots' claims and their boxes' state directories, `/tmp` images included, before anything new is claimed. Disks stay. A state directory that cannot be removed is reported once and left.
 
 ### `box list`
 

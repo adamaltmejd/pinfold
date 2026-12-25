@@ -94,7 +94,7 @@ model, the controls, and what is not protected.
   before box work starts: sparse 64 GiB XFS, root-owned, mode `1777`, empty,
   mounted `nodev`. Host allocation follows use
   ([Space reclamation](spec/storage.md#space-reclamation)).
-  Not a Disk (no name, claim, or clean mark); never unmounted, trimmed, or synced.
+  Not a Disk (no name or claim); never unmounted, trimmed, or synced.
   Image-preparation builder, converter, and formatter VMs keep a tmpfs `/tmp`.
 - **Unprivileged workload:** all box work runs as host `uid:gid` with an empty
   capability bounding set and `no_new_privs`.
