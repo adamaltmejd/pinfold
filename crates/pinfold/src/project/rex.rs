@@ -19,8 +19,8 @@ use crate::core::ownership;
 use crate::core::process::{AsyncCommandGuard, Listener};
 use crate::core::runtime;
 use crate::core::runtime::sockets::{self, HostSocket};
-use crate::pi::session::forward_diagnostics;
-use crate::pi::session_wire as wire;
+use crate::project::session::forward_diagnostics;
+use crate::project::session_wire as wire;
 
 /// init in the box: the exec service's own executable.
 const INIT: &str = "/proc/self/exe";

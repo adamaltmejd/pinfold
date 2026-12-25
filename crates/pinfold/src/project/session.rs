@@ -36,9 +36,9 @@ use crate::core::r#box::Signals;
 use crate::core::runtime::{self, ExecContext};
 use crate::core::{clean, ownership, runs};
 use crate::formatting::terminal_text;
-use crate::pi::session_snapshot::{Resolved, Snapshot};
-use crate::pi::session_wire::{self as wire, Intent, Reply, Request};
-use crate::pi::{launch, rex, state};
+use crate::project::session_snapshot::{Resolved, Snapshot};
+use crate::project::session_wire::{self as wire, Intent, Reply, Request};
+use crate::project::{launch, rex, state};
 
 const CONTROL: Duration = Duration::from_secs(10);
 
@@ -410,13 +410,13 @@ fn client(project: &str, args: Option<&[String]>) -> io::Result<i32> {
         let mut set_up = false;
         if interactive
             && admitted.as_ref().err().and_then(io::Error::get_ref)
-                .is_some_and(|cause| cause.is::<crate::pi::config::NoConfig>())
+                .is_some_and(|cause| cause.is::<crate::project::config::NoConfig>())
         {
             let command = args.and_then(|args| args.first()).map(String::as_str);
             let Some(profile) = confirm_first_run(project, command, &mut signals).await? else {
                 return Ok(125);
             };
-            if !crate::pi::config::create(project, Some(&profile))?.1 {
+            if !crate::project::config::create(project, Some(&profile))?.1 {
                 return Err(io::Error::other("project configuration appeared during setup; run the command again"));
             }
             set_up = true;

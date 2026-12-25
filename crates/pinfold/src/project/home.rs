@@ -1,5 +1,5 @@
 //! `pinfold build`'s home step: the profile's and the project's `home.sh`,
-//! run in a transient box on the project's home disk (pi layer, Home step).
+//! run in a transient box on the project's home disk (project layer, Home step).
 
 use std::io::{self, Write};
 use std::os::fd::AsFd;
@@ -11,8 +11,8 @@ use crate::core::r#box::{Box, Shutdown, Signals, UpError};
 use crate::core::runtime::{self, ExecContext};
 use crate::core::sha256_hex;
 use crate::formatting::terminal_text;
-use crate::pi::config::{self, Config};
-use crate::pi::{launch, session, state};
+use crate::project::config::{self, Config};
+use crate::project::{launch, session, state};
 
 /// The guest directory the profile's `home/` files are copied to.
 const PROFILE_HOME: &str = "/tmp/pinfold-profile-home";
@@ -26,9 +26,8 @@ struct Step {
     then: &'static str,
 }
 
-/// Run the step for the project at `root` on `image`, the agent image's
-/// id, after its build. `forced` is `--home`. Returns build's
-/// exit code.
+/// Run the project's step on `image`, the agent image's id, after its
+/// build. `forced` is `--home`. Returns build's exit code.
 pub(crate) fn run(
     project_name: &str,
     config: &Config,

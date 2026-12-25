@@ -31,7 +31,7 @@ fn profile_list() -> io::Result<i32> {
             names.insert(name.to_string());
         }
     }
-    let selected = crate::pi::state::optional_project(None, None)
+    let selected = crate::project::state::optional_project(None, None)
         .ok()
         .flatten()
         .and_then(|name| project_config(&name).ok())

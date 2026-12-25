@@ -11,7 +11,7 @@ use crate::core::plan::PROJECT_PREFIX as PIN;
 use crate::dirs;
 use crate::formatting::terminal_text;
 
-/// `$HOME` in a pi box: the home disk's guest path.
+/// `$HOME` in a project box: the home disk's guest path.
 pub const HOME: &str = "/home/pinfold";
 
 /// The project disk's guest path.

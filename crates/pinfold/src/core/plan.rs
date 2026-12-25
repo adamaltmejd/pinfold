@@ -45,7 +45,7 @@ pub struct Plan {
     #[serde(skip)]
     pub trust: Option<String>,
     /// Guest-facing project metadata for `/etc/pinfold/status.json`: set by
-    /// the pi layer, never read from a box spec.
+    /// the project layer, never read from a box spec.
     #[serde(skip)]
     pub project_status: Option<BoxProjectStatus>,
 }

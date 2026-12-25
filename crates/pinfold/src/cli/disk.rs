@@ -47,8 +47,8 @@ pub fn disk(args: &[String]) -> io::Result<i32> {
                 BTreeMap::new()
             } else {
                 let mut origins = BTreeMap::new();
-                for project in crate::pi::state::state_dirs()? {
-                    for name in crate::pi::state::disk_names(&project) {
+                for project in crate::project::state::state_dirs()? {
+                    for name in crate::project::state::disk_names(&project) {
                         origins.insert(name, project.clone());
                     }
                 }

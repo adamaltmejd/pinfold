@@ -8,8 +8,8 @@ use crate::core::image::ImageInfo;
 use crate::core::plan::{Disk, Egress, Env, Plan};
 use crate::core::{clean, disk, image};
 use crate::formatting::terminal_text;
-use crate::pi::config::Config;
-use crate::pi::state;
+use crate::project::config::Config;
+use crate::project::state;
 
 /// The admitted image a launch uses, also reported without resolving the
 /// runtime: an explicit image, or the agent image over the selected

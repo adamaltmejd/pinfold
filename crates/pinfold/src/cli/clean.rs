@@ -97,7 +97,9 @@ fn retired_sources() -> io::Result<Vec<(&'static str, String, bool)>> {
 
 /// Whether `projects/<id>` exists under the state root.
 fn project_state_exists(id: &str) -> io::Result<bool> {
-    Ok(crate::pi::state::state_dirs()?.iter().any(|dir| dir == id))
+    Ok(crate::project::state::state_dirs()?
+        .iter()
+        .any(|dir| dir == id))
 }
 
 /// `profile-<name>` or `project-<id>`, as the image's repository names it.

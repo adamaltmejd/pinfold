@@ -13,7 +13,7 @@ use crate::core::r#box::Signals;
 use crate::core::plan::PROJECT_PREFIX;
 use crate::core::{clean, ownership, runs};
 use crate::formatting::terminal_text;
-use crate::pi::state;
+use crate::project::state;
 
 pub(super) fn launch_key(project: &str) -> String {
     format!("project-launch:{project}")

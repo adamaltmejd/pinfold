@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::core::r#box::DISKS_UNCLEAN;
-use crate::pi::session_snapshot::Snapshot;
+use crate::project::session_snapshot::Snapshot;
 
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
@@ -96,7 +96,7 @@ pub(crate) enum Reply {
     Kept {
         name: String,
         generation: String,
-        rex: Option<crate::pi::rex::Status>,
+        rex: Option<crate::project::rex::Status>,
     },
     Left {},
     Draining {

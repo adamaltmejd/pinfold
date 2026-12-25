@@ -1,4 +1,4 @@
-//! The pi layer: project configuration, per-project state and disks, and box
+//! The project layer: project configuration, per-project state and disks, and box
 //! launch.
 
 pub mod config;

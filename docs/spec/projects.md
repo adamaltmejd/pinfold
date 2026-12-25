@@ -1,8 +1,8 @@
 # Projects, configuration, and CLI
 
-Owns the pi layer, detached project owners, the Rex relay, project configuration, protected paths, and the top-level CLI. Back to [ARCHITECTURE.md](../ARCHITECTURE.md).
+Owns the project layer, detached project owners, the Rex relay, project configuration, protected paths, and the top-level CLI. Back to [ARCHITECTURE.md](../ARCHITECTURE.md).
 
-## pi layer
+## Project layer
 
 - **Command:** `pinfold [-p NAME] -- CMD [args…]` runs the complete literal argv in the image, including empty arguments and `--help`. No shell or implicit agent is added.
 - **State:** A project stores host state under `~/.local/state/pinfold/projects/<name>/`, a persistent `pin-<name>-home` disk at `/home/pinfold`, and a persistent project disk `pin-<name>-project` at `/work` (`<name>` is the project name). Agent settings, sessions, and caches sit at their default paths in the home disk.
@@ -145,11 +145,11 @@ Resolution follows symlinked ancestors, including missing suffixes. `-- CMD` and
 
 | Command | Summary | Spec |
 |---|---|---|
-| `pinfold [-p NAME] -- CMD [args…]` | Start or join a project session | [pi layer](#pi-layer) |
+| `pinfold [-p NAME] -- CMD [args…]` | Start or join a project session | [project layer](#project-layer) |
 | `pinfold list [--json]` | List configured and running projects | [list](#list-and-doctor) |
-| `pinfold cp [--force\|-f] SRC DST` | Copy files or directories between host and a running project box | [pi layer](#pi-layer), [box.md](box.md) |
-| `pinfold start [NAME]` | Keep this project's box | [pi layer](#pi-layer) |
-| `pinfold stop [NAME]` | Stop the named project's observed box | [pi layer](#pi-layer) |
+| `pinfold cp [--force\|-f] SRC DST` | Copy files or directories between host and a running project box | [project layer](#project-layer), [box.md](box.md) |
+| `pinfold start [NAME]` | Keep this project's box | [project layer](#project-layer) |
+| `pinfold stop [NAME]` | Stop the named project's observed box | [project layer](#project-layer) |
 | `pinfold build [NAME\|--profile NAME] [--no-cache] [--home]` | Build a project's image and run its home step, or build a profile's image; prints the ref | [images.md](images.md), [Home step](#home-step) |
 | `pinfold profile [list]` | List profiles (editable directory or built-in) | [images.md](images.md#profiles) |
 | `pinfold profile new NAME [--from PROFILE]` | Copy a profile to edit as files | [images.md](images.md#profiles) |

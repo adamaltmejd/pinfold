@@ -24,7 +24,7 @@ pinfold owner (dispatch2 serial queue)   |
   |                                      |         +-- workload (no_new_privs)
   +-- egress proxy (3128) <-- vsock ---->| HTTP/TLS client (lo only, no NIC)
   |     +-- route TLS MITM, cred inject  |
-  +-- Rex relay <------------ vsock ---->| Rex server (optional, pi layer)
+  +-- Rex relay <------------ vsock ---->| Rex server (optional, project layer)
   +-- virtio-fs ------------------------>| declared mounts (ro / share)
   +-- virtio-blk ----------------------->| ro root, /tmp scratch, XFS disks
 ```
@@ -73,8 +73,8 @@ pinfold owner (dispatch2 serial queue)   |
 
 | Layer | Owns | Used by |
 |---|---|---|
-| core | runtime, box lifecycle, transport, proxy, images, profiles, pinned artifacts, maintenance | programmatic callers, pi layer |
-| pi | project commands, per-project state, disks and config, herdr | the `pinfold` CLI |
+| core | runtime, box lifecycle, transport, proxy, images, profiles, pinned artifacts, maintenance | programmatic callers, project layer |
+| project | project commands, per-project state, disks and config, herdr | the `pinfold` CLI |
 | profiles | box defaults, optional image/agent recipes, home seeds, ro shared files, optional `home.sh` | applied as data |
 
 Core knows nothing of pi and reads nothing from a profile's `pinfold.toml`; pi
@@ -146,7 +146,7 @@ index and global rules.
 | [spec/login-routes.md](spec/login-routes.md) | Provider login routes & credential injection | Adding/editing Claude, GitHub, Pi routes |
 | [spec/storage.md](spec/storage.md) | Mounts, XFS disks, claims, resize, host space, export/`cp` | Working on `disk` lifecycle or copy rules |
 | [spec/images.md](spec/images.md) | Image/agent builds, internal VMs, profiles | Changing image prep or profiles |
-| [spec/projects.md](spec/projects.md) | Projects, config, protected paths, Rex, CLI | Editing pi layer, sessions, or `op` |
+| [spec/projects.md](spec/projects.md) | Projects, config, protected paths, Rex, CLI | Editing project layer, sessions, or `op` |
 | [spec/operations.md](spec/operations.md) | `clean`, `rm`, `doctor`, upgrades, pinned artifacts | Touching GC, diagnostics, upgrades, or pins |
 
 ## Guarantees

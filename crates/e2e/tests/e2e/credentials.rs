@@ -847,7 +847,7 @@ fn credentials_stay_on_the_host() {
     let ps = run(Command::new("ps").args(["-axww", "-o", "args"]), COMMAND);
     assert_eq!(ps.code, 0, "ps exit {}", ps.code);
     assert!(ps.stdout.contains(&canary), "ps shows no client argv");
-    // Sabotage (not run): in pi/session/control.rs's `spawn_owner`, pass a `from`
+    // Sabotage (not run): in project/session/control.rs's `spawn_owner`, pass a `from`
     // value as an argument. `ps` then lists it.
     assert_eq!(
         exposed(&ps.stdout, &secrets),

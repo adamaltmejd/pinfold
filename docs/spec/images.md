@@ -156,7 +156,7 @@ Running-image and build-input leases prevent removal during concurrent `clean`, 
   home/           seeds for $HOME, and the home step's data
   share/          built into its image at /opt/pinfold/profile
   agents/         optional agent recipe, agents/Containerfile
-  home.sh         optional home script (projects.md#pi-layer)
+  home.sh         optional home script (projects.md#project-layer)
 ```
 
 - **Built-ins:** `base` and `default` are built into the binary from `profile/`. `base` is the toolchain beneath every profile: Debian, the box user, and shell setup, with no agents, agent seeds, or allowlist. `default` builds on `base` and adds the agents' home seeds, its `share/`, `agents/Containerfile`, and the agents' hosts as its `allow` (`profile/default/pinfold.toml`). A user profile with the same name replaces the entire built-in; a user `base` becomes what every other profile builds on.

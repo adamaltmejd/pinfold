@@ -42,7 +42,7 @@ These answer without judgment. Run them first.
   warning is a finding.
 - **Trace tables.** Three, built with `rg`, kept in the scratchpad, by
   one subagent on the docs' tier (the work is lookup, not judgment): every key
-  `pi/config.rs` reads, to its line under `## Configuration` (`docs/spec/projects.md`), to the test
+  `project/config.rs` reads, to its line under `## Configuration` (`docs/spec/projects.md`), to the test
   that sets it; every verb and flag `cli/` (`cli.rs` and `cli/*.rs`) parses, to its line under `## CLI` (`docs/spec/projects.md`) or its owning spec, to a test; every
   guarantee row in `docs/guarantees.md`, to its test. A row with a gap
   is a finding: code without a spec line is yagni, and a spec line without
@@ -64,7 +64,7 @@ the tier below that (in Claude, Sonnet), never the smallest. Modules:
 `cli/` (`cli.rs` and `cli/*.rs`), `core/box` and `core/plan/`,
 `core/runtime` (including `vz/`), `core/proxy/`,
 `core/clean` with `core/image` and `core/artifacts`, `dirs` and `init/`,
-`pi/` (including `pi/config.rs` and `pi/session/`),
+`project/` (including `project/config.rs` and `project/session/`),
 `crates/e2e/src/lib.rs`, and the spec
 (docs/ARCHITECTURE.md, `docs/guarantees.md`, `docs/spec/*.md`, `profile/`). The test files get section 6's sweep in the same message; merge
 its list into step 3.
@@ -101,7 +101,7 @@ Examples, invented to show the shape:
 
 `core/clean.rs:L210: dup: claim records parsed twice, here and in ownership.rs. Keep ownership.rs's. [spec: none] [-31]`
 
-`pi/config.rs:L140: delete: retention.keep_failed read, set by no test and no spec line. Nothing replaces it. [spec: none] [-18]`
+`project/config.rs:L140: delete: retention.keep_failed read, set by no test and no spec line. Nothing replaces it. [spec: none] [-18]`
 
 `core/proxy.rs:L402: spec: the literal-IP refusal also covers link-local v6. Cut would weaken proxy rule 3. [spec: L338] [-9]`
 

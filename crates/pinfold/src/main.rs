@@ -6,13 +6,13 @@ mod core;
 mod dirs;
 use crate::init::formatting;
 mod init;
-mod pi;
+mod project;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
 
 use crate::cli::println;
-use crate::pi::session;
+use crate::project::session;
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();

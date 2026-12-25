@@ -8,7 +8,7 @@ use super::{human_size, println, usage};
 use crate::core::image::preparation::catalog;
 use crate::core::{absent_ok, clean, disk, image, ownership, runtime};
 use crate::formatting::terminal_text;
-use crate::pi::{config, session, state};
+use crate::project::{config, session, state};
 
 pub fn rm(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     let mut yes = false;
