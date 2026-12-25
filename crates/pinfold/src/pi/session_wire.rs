@@ -1,6 +1,6 @@
 //! Private owner admission framing. Payloads never appear in diagnostics.
 
-use std::io::{self, Read, Write};
+use std::io;
 use std::os::fd::AsFd;
 use std::time::Duration;
 
@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::core::r#box::DISKS_UNCLEAN;
-use crate::pi::session_snapshot::{OpValues, Roots, Snapshot};
+use crate::pi::session_snapshot::{OpValues, Snapshot};
 
 const MAX_FRAME: usize = 16 * 1024 * 1024;
 const FRAME_TIMEOUT: Duration = Duration::from_secs(1);
@@ -28,11 +28,6 @@ pub(crate) enum Request {
         intent: Intent,
         snapshot: Snapshot,
         op_values: OpValues,
-    },
-    Probe {
-        project: String,
-        generation: String,
-        roots: Roots,
     },
     Join {
         project: String,
@@ -56,12 +51,7 @@ impl Request {
     /// Whether a client request addresses this project and owner generation.
     pub(crate) fn addresses(&self, target_project: &str, target_generation: &str) -> bool {
         match self {
-            Self::Probe {
-                project,
-                generation,
-                ..
-            }
-            | Self::Join {
+            Self::Join {
                 project,
                 generation,
                 ..
@@ -104,7 +94,6 @@ impl Teardown {
 #[serde(tag = "verb", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum Reply {
     Starting {},
-    Compatible {},
     Admitted {
         name: String,
         generation: String,
@@ -234,25 +223,6 @@ pub(crate) async fn write<T: Serialize>(
     })
     .await
     .map_err(|_| protocol(io::ErrorKind::TimedOut))?
-}
-
-pub(crate) fn write_blocking<T: Serialize>(stream: &mut impl Write, message: T) -> io::Result<()> {
-    let body = encode(message)?;
-    let length = (body.len() as u32).to_be_bytes();
-    stream.write_all(&length).map_err(io_protocol)?;
-    stream.write_all(&body).map_err(io_protocol)
-}
-
-pub(crate) fn read_blocking<T: DeserializeOwned>(stream: &mut impl Read) -> io::Result<T> {
-    let mut length = [0u8; 4];
-    stream.read_exact(&mut length).map_err(io_protocol)?;
-    let length = u32::from_be_bytes(length) as usize;
-    if length == 0 || length > MAX_FRAME {
-        return Err(protocol(io::ErrorKind::InvalidData));
-    }
-    let mut body = vec![0u8; length];
-    stream.read_exact(&mut body).map_err(io_protocol)?;
-    decode(&body)
 }
 
 pub(crate) fn peer(stream: &impl AsFd) -> io::Result<()> {
