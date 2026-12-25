@@ -122,7 +122,6 @@ pub const MAX_RELAYS: usize = 96;
 pub const BOOT: u8 = b'B';
 pub const CLEAN: u8 = b'C';
 pub const READY: u8 = b'R';
-pub const ENV_SET: u8 = b'v';
 pub const STAT: u8 = b'S';
 pub const UNMOUNT: u8 = b'U';
 /// A macOS box's memory stream (Memory), on [`CONTROL_PORT`].
