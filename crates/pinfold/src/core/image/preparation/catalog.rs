@@ -816,10 +816,17 @@ pub fn publish(
     let layout = target.join("oci");
     // The received bytes replace what the store has of this image, which may
     // be damaged. Only a build reads a layout, and this is the one running.
+    // The exchange never leaves the image without a layout; the old one goes
+    // with the job.
     if layout.exists() {
-        fs::rename(&layout, verified.directory.with_extension("replaced"))?;
+        let job = verified.directory.parent().expect("a layout is in its job");
+        let job = File::open(job)?;
+        let image = File::open(&target)?;
+        crate::core::rename_with(&job, c"oci", &image, c"oci", nix::libc::RENAME_SWAP)?;
+        job.sync_all()?;
+    } else {
+        fs::rename(&verified.directory, &layout)?;
     }
-    fs::rename(&verified.directory, &layout)?;
     if let Some((source, root_sha, _, recipe)) = root {
         let dest = root_path(&verified.id, recipe, root_sha)?;
         if source != dest {
@@ -880,15 +887,27 @@ pub fn lease_bases(
         }
     }
     names.extend(bound);
-    for id in names.values().collect::<BTreeSet<_>>() {
+    let ids: BTreeMap<_, _> = names.iter().map(|(name, id)| (id, name)).collect();
+    for (id, name) in ids {
         check_cancel(cancel)?;
-        if !catalog.images.contains_key(id) {
+        let Some(image) = catalog.images.get(id) else {
             return Err(invalid(
                 "image-base-changed: the selected local image beneath is no longer present",
             ));
+        };
+        let layout = image_dir(id)?.join("oci");
+        if !layout.is_dir() {
+            let repair = if caller_image(image) {
+                "build that image again"
+            } else {
+                "run pinfold build --no-cache"
+            };
+            return Err(invalid(format!(
+                "image-missing: the stored layers of {name} are gone; {repair}"
+            )));
         }
         let lease = lock(id, FlockArg::LockShared)?;
-        images.push((id.clone(), image_dir(id)?.join("oci"), lease));
+        images.push((id.clone(), layout, lease));
     }
     Ok(Bases { names, images })
 }
@@ -927,8 +946,8 @@ pub fn remove(reference: &str, id: &str) -> io::Result<bool> {
 /// Delete every image no name points to: one a build superseded, or output
 /// left before its publication. An image a box or build uses stays, and so
 /// does a caller image in its grace. The exclusive catalog lock excludes new
-/// leases, and per-image leases protect active readers and in-flight
-/// publishers. The catalog forgets the images before their bytes go.
+/// leases and publishers, and per-image leases protect active readers. The
+/// catalog forgets the images before their bytes go.
 pub fn collect_unreferenced() -> io::Result<()> {
     let directory = store()?;
     match fs::symlink_metadata(&directory) {

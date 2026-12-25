@@ -146,7 +146,7 @@ pub fn build(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
                 .collect(),
         })?
         .map_err(|output| {
-            eprint!("{output}");
+            eprintln!("{}", output.trim_end());
             io::Error::other("the image build failed")
         })?;
         below = Some(built);

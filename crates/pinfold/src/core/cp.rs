@@ -495,19 +495,20 @@ impl HostStaging {
     /// copy takes its place.
     fn publish(&mut self, target: &CStr, force: bool) -> io::Result<()> {
         if !force {
-            super::rename_with(&self.parent, &self.name, target, RENAME_EXCL).map_err(|error| {
-                if error.kind() == io::ErrorKind::AlreadyExists {
-                    io::Error::other("destination-exists: destination already exists")
-                } else {
-                    error
-                }
-            })?;
+            super::rename_with(&self.parent, &self.name, &self.parent, target, RENAME_EXCL)
+                .map_err(|error| {
+                    if error.kind() == io::ErrorKind::AlreadyExists {
+                        io::Error::other("destination-exists: destination already exists")
+                    } else {
+                        error
+                    }
+                })?;
             self.published = true;
             return Ok(());
         }
-        match super::rename_with(&self.parent, &self.name, target, 0) {
+        match super::rename_with(&self.parent, &self.name, &self.parent, target, 0) {
             Err(error) if rename_needs_exchange(&error) => {
-                super::rename_with(&self.parent, &self.name, target, RENAME_SWAP)
+                super::rename_with(&self.parent, &self.name, &self.parent, target, RENAME_SWAP)
                     .map_err(exchange_failed)?;
                 // The staging name now holds the old target.
                 self.published = true;
