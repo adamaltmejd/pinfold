@@ -17,7 +17,8 @@ use tokio::time::{Instant, timeout_at};
 
 use super::{CONTROL, launch_key, protocol, timed_out, unavailable};
 use crate::core::r#box::{Box, Shutdown, Signals};
-use crate::core::runtime;
+use crate::core::process::Listener;
+use crate::core::runtime::{self, sockets};
 use crate::core::{host_space, ownership, runs};
 use crate::formatting::terminal_text;
 use crate::pi::session_snapshot::Snapshot;
@@ -102,54 +103,20 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
         }
         let plan = resolved.plan;
         let (cancel, cancelled) = watch::channel(false);
-        let (control_tx, mut control_rx) = tokio::sync::oneshot::channel();
-        let mut control_open = true;
-        let mut accept_open = true;
-        let mut control: Option<(String, crate::core::process::Listener)> = None;
-        let mut startup_tasks = tokio::task::JoinSet::new();
-        let mut stop_waiters: Vec<UnixStream> = Vec::new();
-        let mut stop_requested = false;
         let mut disconnected = false;
         let image_id = resolved.snapshot.image_id().ok_or_else(unavailable)?.to_string();
         let values = resolved.values;
         let started = {
-        let startup = Box::up_project(&plan, &values, resolved.config.profile, &image_id, &mut signals, cancelled, control_tx);
+        let startup = Box::up_project(&plan, &values, resolved.config.profile, &image_id, &mut signals, cancelled);
         tokio::pin!(startup);
         loop { tokio::select! {
             biased;
             result = &mut startup => break result,
-            bound = &mut control_rx, if control_open => {
-                control_open = false;
-                if let Ok(bound) = bound { control = Some(bound); }
-            },
-            Some(event) = received.recv() => match event {
-                Event::Depart { .. } if !disconnected => { let _ = cancel.send(true); disconnected = true; }
-                Event::Depart { .. } => {}
-                Event::Request { stream, request } => {
-                    let (generation, _) = control.as_ref().expect("control socket bound before requests");
-                    if handle_startup_request(stream, *request, &project, generation, stop_requested, &mut stop_waiters).await {
-                        stop_requested = true;
-                        let _ = cancel.send(true);
-                    }
-                }
-            },
-            Some(_) = startup_tasks.join_next(), if !startup_tasks.is_empty() => {},
+            // Only the starting client's departure: control is not bound yet.
+            Some(_) = received.recv() => { let _ = cancel.send(true); disconnected = true; },
             _ = heartbeat.tick() => { let _ = wire::write::<Reply>(&mut writer, Reply::Starting {}).await; },
-            accepted = async {
-                match &control {
-                    Some((_, listener)) => listener.accept().await,
-                    None => std::future::pending().await,
-                }
-            }, if control.is_some() && accept_open => {
-                let _ = queue_accepted(accepted, &mut accept_open, &mut startup_tasks, &events);
-            },
         }}
         };
-        if control.is_none() && control_open
-            && let Ok(bound) = control_rx.try_recv()
-        {
-            control = Some(bound);
-        }
         // Admission compares the encoded snapshot; the started proxy holds its own headers.
         drop(values);
         let box_ = match started {
@@ -168,15 +135,6 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                     let _ = state::create_state(&project);
                 }
                 drop(own_maintenance);
-                // Failed core cleanup keeps the durable claim for checked recovery.
-                let left = ownership::record(&plan.name);
-                let teardown = if matches!(left, Ok(None)) { Teardown::Clean } else { Teardown::Failed };
-                startup_tasks.abort_all();
-                while startup_tasks.join_next().await.is_some() {}
-                if let Some((generation, _)) = control.as_ref() {
-                    notify_stopped(&mut stop_waiters, &mut received, &project, generation, teardown).await;
-                }
-                left?;
                 use crate::core::r#box::UpError;
                 // A refusal whose detail pinfold wrote travels as `box up`
                 // would print it; any other, which can carry a tool's
@@ -194,32 +152,32 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 return Err(error.into());
             }
         };
-        let (_, listener) = control.expect("up_project binds control socket");
-        let control = ControlPlane {
-            listener,
-            accept_open,
-            tasks: startup_tasks,
-            events,
-            received,
-        };
         let box_ = owned_box.insert(box_);
         let run_id = box_.run_id.clone();
-        let stopped = if let Err(error) = state::create_state(&project) {
-            Some(Err(error))
-        } else if stop_requested || disconnected {
-            Some(Ok(Shutdown::Signal))
-        } else {
-            timeout_at(Instant::now() + CONTROL, box_.ended_if_ready())
-                .await
-                .map_err(|_| timed_out())
-                .and_then(|r| r)
-                .transpose()
-        };
+        // This owner still holds the launch lock, so no client looks for
+        // the control socket before the start is acknowledged.
+        let ready: Result<Listener, io::Result<Shutdown>> = async {
+            state::create_state(&project).map_err(Err)?;
+            let listener = sockets::bind(&sockets::control(&run_id))
+                .and_then(Listener::from_std)
+                .map_err(Err)?;
+            let ended = if disconnected {
+                Some(Shutdown::Signal)
+            } else {
+                timeout_at(Instant::now() + CONTROL, box_.ended_if_ready())
+                    .await
+                    .map_err(|_| timed_out())
+                    .and_then(|r| r)
+                    .map_err(Err)?
+            };
+            ended.map_or(Ok(listener), |ended| Err(Ok(ended)))
+        }
+        .await;
         let relay = rex::Rex::new(&run_id, &project);
-        if let Some(reason) = stopped {
+        let listener = match ready {
+        Ok(listener) => listener,
+        Err(reason) => {
             let box_ = owned_box.take().expect("owned box");
-            let (drain_done, drain) =
-                spawn_drain(control, stop_waiters, project.clone(), run_id.clone());
             let _ = wire::write::<Reply>(
                 &mut writer,
                 Reply::Draining {
@@ -240,10 +198,8 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
                 reason.as_ref().ok().map(Shutdown::terminal),
                 initial_reason,
                 relay,
-                drain_done,
             )
             .await;
-            let _ = drain.await;
             let _ = wire::write::<Reply>(
                 &mut writer,
                 Reply::Ended {
@@ -257,6 +213,8 @@ pub(crate) fn owner(args: &[String]) -> io::Result<i32> {
             down?;
             return Ok(125);
         }
+        };
+        let control = ControlPlane { listener, accept_open: true, tasks: tokio::task::JoinSet::new(), events, received };
         let mut leases = BTreeMap::new();
         let keep = !matches!(intent, Intent::Join);
         nix::unistd::dup2_stderr(File::options().write(true).open("/dev/null")?)?;
@@ -312,7 +270,7 @@ enum Event {
 }
 
 struct ControlPlane {
-    listener: crate::core::process::Listener,
+    listener: Listener,
     accept_open: bool,
     tasks: tokio::task::JoinSet<()>,
     events: mpsc::Sender<Event>,
@@ -334,7 +292,6 @@ async fn serve(
     let generation = box_.run_id.clone();
     let mut next = 1u64;
     let mut final_leave = None;
-    let mut stop_waiters: Vec<UnixStream> = Vec::new();
     control.tasks.spawn(host_space::watch(project.to_owned()));
     let terminal = loop {
         if leases.is_empty() && !keep {
@@ -361,10 +318,6 @@ async fn serve(
                     let request = *request;
                     if !request.addresses(project, &generation) {
                         let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await; continue;
-                    }
-                    if matches!(request, Request::Stop { .. }) {
-                        accept_stop(stream, &generation, &mut stop_waiters).await;
-                        break Ok(Shutdown::Signal.terminal());
                     }
                     let fields = match &request {
                         Request::Join { snapshot: candidate, .. } | Request::Keep { snapshot: candidate, .. } => snapshot.differences(candidate),
@@ -413,12 +366,7 @@ async fn serve(
         }
     };
     relay.begin_close();
-    let (drain_done, drain) = spawn_drain(
-        control,
-        stop_waiters,
-        project.to_string(),
-        generation.clone(),
-    );
+    let drain = tokio::spawn(drain(control, project.to_string(), generation.clone()));
     let finish = async {
         for writer in final_leave.iter_mut().chain(leases.values_mut()) {
             let _ = wire::write::<Reply>(
@@ -437,15 +385,8 @@ async fn serve(
             Ok(terminal) => (Some(terminal), None),
             Err(error) => (None, Some(error)),
         };
-        let (down, ended, reason) = teardown(
-            box_,
-            &generation,
-            terminal,
-            initial_reason,
-            relay,
-            drain_done,
-        )
-        .await;
+        let (down, ended, reason) =
+            teardown(box_, &generation, terminal, initial_reason, relay).await;
         let reply = || Reply::Ended {
             generation: generation.clone(),
             reason: reason.clone(),
@@ -465,6 +406,7 @@ async fn serve(
         down.and_then(|()| serving_error.map_or(Ok(0), Err))
     };
     let result = finish.await;
+    drain.abort();
     let _ = drain.await;
     result
 }
@@ -475,7 +417,6 @@ async fn teardown(
     terminal: Option<runs::Terminal>,
     initial_reason: &str,
     relay: rex::Rex,
-    drain_done: watch::Sender<Option<Teardown>>,
 ) -> (io::Result<()>, Teardown, String) {
     relay.close().await;
     let down = box_.down(terminal).await;
@@ -492,7 +433,6 @@ async fn teardown(
         (Ok(()), Some(_)) => Teardown::Unclean,
         (Ok(()), None) => Teardown::Clean,
     };
-    let _ = drain_done.send(Some(ended));
     (down, ended, reason)
 }
 
@@ -517,90 +457,31 @@ fn queue_accepted(
     }
 }
 
-/// Acknowledge a `Request::Stop` client and keep its stream open until teardown completes.
-async fn accept_stop(mut stream: UnixStream, generation: &str, stop_waiters: &mut Vec<UnixStream>) {
-    let _ = wire::write::<Reply>(
-        &mut stream,
-        Reply::Stopping {
-            generation: generation.into(),
-        },
-    )
-    .await;
-    stop_waiters.push(stream);
-}
-
-/// Handle a control request arriving before `serve()` begins. Returns `true`
-/// when `Request::Stop` was accepted.
-async fn handle_startup_request(
-    mut stream: UnixStream,
-    request: Request,
-    project: &str,
-    generation: &str,
-    draining: bool,
-    stop_waiters: &mut Vec<UnixStream>,
-) -> bool {
-    if !request.addresses(project, generation) {
-        let _ = wire::write::<Reply>(&mut stream, Reply::error("session-protocol")).await;
-        return false;
-    }
-    if matches!(request, Request::Stop { .. }) {
-        accept_stop(stream, generation, stop_waiters).await;
-        return true;
-    }
-    let reply = if draining {
-        Reply::Draining {
-            generation: generation.into(),
+/// Answer clients while teardown runs: the box is going, so look again.
+async fn drain(mut control: ControlPlane, project: String, generation: String) {
+    loop {
+        tokio::select! {
+            Some(event) = control.received.recv() => {
+                if let Event::Request { mut stream, request } = event {
+                    let reply = if request.addresses(&project, &generation) {
+                        Reply::Draining { generation: generation.clone() }
+                    } else {
+                        Reply::error("session-protocol")
+                    };
+                    let _ = wire::write::<Reply>(&mut stream, reply).await;
+                }
+            },
+            Some(_) = control.tasks.join_next(), if !control.tasks.is_empty() => {},
+            accepted = control.listener.accept(), if control.accept_open => {
+                let _ = queue_accepted(
+                    accepted,
+                    &mut control.accept_open,
+                    &mut control.tasks,
+                    &control.events,
+                );
+            },
         }
-    } else {
-        Reply::Starting {}
-    };
-    let _ = wire::write::<Reply>(&mut stream, reply).await;
-    false
-}
-
-/// Keep answering control requests while teardown runs: `Request::Stop` waits for
-/// `Reply::Stopped`, other valid requests receive `Reply::Draining`.
-fn spawn_drain(
-    mut control: ControlPlane,
-    mut stop_waiters: Vec<UnixStream>,
-    project: String,
-    generation: String,
-) -> (watch::Sender<Option<Teardown>>, tokio::task::JoinHandle<()>) {
-    let (drain_done, mut draining) = watch::channel(None::<Teardown>);
-    let drain = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                biased;
-                _ = draining.changed() => break,
-                Some(event) = control.received.recv() => {
-                    if let Event::Request { stream, request } = event {
-                        handle_startup_request(stream, *request, &project, &generation, true, &mut stop_waiters).await;
-                    }
-                },
-                Some(_) = control.tasks.join_next(), if !control.tasks.is_empty() => {},
-                accepted = control.listener.accept(), if control.accept_open => {
-                    let _ = queue_accepted(
-                        accepted,
-                        &mut control.accept_open,
-                        &mut control.tasks,
-                        &control.events,
-                    );
-                },
-            }
-        }
-        let teardown = draining.borrow().unwrap_or(Teardown::Failed);
-        control.tasks.abort_all();
-        while control.tasks.join_next().await.is_some() {}
-        notify_stopped(
-            &mut stop_waiters,
-            &mut control.received,
-            &project,
-            &generation,
-            teardown,
-        )
-        .await;
-    });
-    (drain_done, drain)
+    }
 }
 
 /// An accept error that ends the listener; any other is retried. The owner's
@@ -642,30 +523,4 @@ async fn watch_departure(
         Err(error) => error.kind() != io::ErrorKind::ConnectionAborted,
     };
     let _ = events.send(Event::Depart { id, leave, bad }).await;
-}
-
-/// Complete every waiting `Request::Stop` client (and any queued requests)
-/// once teardown has finished.
-async fn notify_stopped(
-    stop_waiters: &mut Vec<UnixStream>,
-    received: &mut mpsc::Receiver<Event>,
-    project: &str,
-    generation: &str,
-    teardown: Teardown,
-) {
-    while let Ok(event) = received.try_recv() {
-        if let Event::Request { stream, request } = event {
-            handle_startup_request(stream, *request, project, generation, true, stop_waiters).await;
-        }
-    }
-    for mut waiter in stop_waiters.drain(..) {
-        let _ = wire::write::<Reply>(
-            &mut waiter,
-            Reply::Stopped {
-                generation: generation.into(),
-                teardown,
-            },
-        )
-        .await;
-    }
 }

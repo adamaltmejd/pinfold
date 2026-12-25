@@ -43,10 +43,6 @@ pub(crate) enum Request {
         snapshot: Snapshot,
         rex: bool,
     },
-    Stop {
-        project: String,
-        generation: String,
-    },
     Leave {},
 }
 
@@ -63,10 +59,6 @@ impl Request {
                 project,
                 generation,
                 ..
-            }
-            | Self::Stop {
-                project,
-                generation,
             } => project == target_project && generation == target_generation,
             _ => false,
         }
@@ -109,13 +101,6 @@ pub(crate) enum Reply {
     Left {},
     Draining {
         generation: String,
-    },
-    Stopping {
-        generation: String,
-    },
-    Stopped {
-        generation: String,
-        teardown: Teardown,
     },
     Ended {
         generation: String,

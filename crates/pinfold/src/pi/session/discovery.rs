@@ -23,8 +23,12 @@ pub(super) fn launch_key(project: &str) -> String {
 /// box has the same name and attaches no project disk. A claim that has not
 /// attached its disks yet counts as the sessions' box.
 fn serves(project: &str, record: &ownership::Record) -> bool {
+    record.disks.is_empty() || attaches_project(project, record)
+}
+
+pub(super) fn attaches_project(project: &str, record: &ownership::Record) -> bool {
     let [_, disk] = state::disk_names(project);
-    record.disks.is_empty() || record.disks.iter().any(|attached| attached.name == disk)
+    record.disks.iter().any(|attached| attached.name == disk)
 }
 
 /// The host's projects with a live box, by name. Starts nothing.
@@ -73,8 +77,8 @@ pub(super) async fn maintenance(project: &str, signals: &mut Signals) -> io::Res
     }
 }
 
-/// `stop`'s expired deadline, with the launch it waited for: a home step
-/// serves no control socket, and a start may not yet.
+/// `stop`'s expired deadline, with the launch it waited for: a home step to
+/// end, or a start to claim its name and disks.
 pub(super) fn stop_timed_out(project: &str, error: io::Error) -> io::Error {
     if error.kind() == io::ErrorKind::TimedOut
         && ownership::lock_alive(&launch_key(project)).unwrap_or(false)

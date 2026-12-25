@@ -383,11 +383,6 @@ impl Claim {
         self.publish()
     }
 
-    /// Bind this claim's project control socket.
-    pub(crate) fn bind_control(&self) -> io::Result<UnixListener> {
-        UnixListener::from_std(sockets::bind(&sockets::control(self.generation()))?)
-    }
-
     /// Admit public work only after every startup operation completed.
     pub fn ready(&mut self) -> io::Result<()> {
         self.record.as_mut().expect("prepared ownership").ready = true;
@@ -461,17 +456,17 @@ impl Claim {
         if completed {
             self.record = None;
         }
-        let request = self.control.take().and_then(|control| control.request);
         if !completed && let Some(record) = self.record.as_ref() {
             crate::core::runs::write_teardown_failure(&record.generation);
         }
-        if let Some(mut request) = request {
-            let answer: &[u8] = match (completed, self.unclean) {
-                (true, false) => b"done\n",
-                (true, true) => b"unclean\n",
-                (false, _) => b"failed\n",
-            };
-            let _ = tokio::time::timeout(REQUEST_TIMEOUT, request.write_all(answer)).await;
+        if let Some(control) = self.control.take() {
+            control
+                .answer(match (completed, self.unclean) {
+                    (true, false) => b"done\n",
+                    (true, true) => b"unclean\n",
+                    (false, _) => b"failed\n",
+                })
+                .await;
         }
         cleanup
     }
@@ -492,6 +487,24 @@ impl StartupControl {
             Some(receive_stop(&self.listener, &self.generation, &mut self.reading).await?);
         Ok(())
     }
+
+    /// Tell every stop that reached the socket how the teardown ended, not
+    /// only the one that began it.
+    async fn answer(mut self, answer: &[u8]) {
+        let mut request = self.request.take();
+        loop {
+            if let Some(mut stream) = request {
+                let _ = tokio::time::timeout(REQUEST_TIMEOUT, stream.write_all(answer)).await;
+            }
+            if self.reading.is_none() {
+                let Some(stream) = self.listener.accept_queued() else {
+                    return;
+                };
+                self.reading = Some(Reading::new(stream));
+            }
+            request = read_stop(&self.generation, &mut self.reading).await;
+        }
+    }
 }
 
 /// A stop connection and the request bytes read from it so far.
@@ -499,6 +512,16 @@ struct Reading {
     stream: UnixStream,
     bytes: Vec<u8>,
     deadline: tokio::time::Instant,
+}
+
+impl Reading {
+    fn new(stream: UnixStream) -> Reading {
+        Reading {
+            stream,
+            bytes: Vec::with_capacity(64),
+            deadline: tokio::time::Instant::now() + REQUEST_TIMEOUT,
+        }
+    }
 }
 
 /// Every await is cancel safe: the accepted connection and the bytes read so
@@ -509,34 +532,39 @@ async fn receive_stop(
     reading: &mut Option<Reading>,
 ) -> io::Result<UnixStream> {
     loop {
-        let current = match reading {
-            Some(current) => current,
-            None => {
-                let (stream, _) = listener.accept().await?;
-                reading.insert(Reading {
-                    stream,
-                    bytes: Vec::with_capacity(64),
-                    deadline: tokio::time::Instant::now() + REQUEST_TIMEOUT,
-                })
-            }
-        };
-        if current.bytes.len() < 64 {
-            let mut chunk = [0; 64];
-            let free = 64 - current.bytes.len();
-            match tokio::time::timeout_at(current.deadline, current.stream.read(&mut chunk[..free]))
-                .await
-            {
-                Ok(Ok(read)) if read > 0 => current.bytes.extend_from_slice(&chunk[..read]),
-                _ => *reading = None,
-            }
-            continue;
+        if reading.is_none() {
+            let (stream, _) = listener.accept().await?;
+            *reading = Some(Reading::new(stream));
         }
-        if current.bytes.as_slice() == generation.as_bytes() {
-            return Ok(reading.take().expect("matched request").stream);
+        if let Some(stream) = read_stop(generation, reading).await {
+            return Ok(stream);
         }
-        let mut stream = reading.take().expect("complete request").stream;
-        let _ = tokio::time::timeout(REQUEST_TIMEOUT, stream.write_all(b"gone\n")).await;
     }
+}
+
+/// The connection in `reading` once it asked to stop `generation`; `None`
+/// when it asked for another or for nothing in time.
+async fn read_stop(generation: &str, reading: &mut Option<Reading>) -> Option<UnixStream> {
+    while let Some(current) = reading.as_mut()
+        && current.bytes.len() < 64
+    {
+        let mut chunk = [0; 64];
+        let free = 64 - current.bytes.len();
+        match tokio::time::timeout_at(current.deadline, current.stream.read(&mut chunk[..free]))
+            .await
+        {
+            Ok(Ok(read)) if read > 0 => current.bytes.extend_from_slice(&chunk[..read]),
+            _ => *reading = None,
+        }
+    }
+    let Reading {
+        mut stream, bytes, ..
+    } = reading.take()?;
+    if bytes == generation.as_bytes() {
+        return Some(stream);
+    }
+    let _ = tokio::time::timeout(REQUEST_TIMEOUT, stream.write_all(b"gone\n")).await;
+    None
 }
 
 impl Drop for Claim {
@@ -568,23 +596,28 @@ pub(crate) enum StopAnswer {
 }
 
 /// Ask only the generation observed before connecting. A replacement's
-/// listener refuses the old token instead of stopping its own box.
-pub(crate) fn request_stop(
-    name: &str,
-    observed: Option<&Record>,
-    deadline: Instant,
-) -> io::Result<StopAnswer> {
+/// listener refuses the old token instead of stopping its own box. The owner
+/// answers only after teardown, which includes the guest's unmount under its
+/// own deadline.
+pub(crate) fn request_stop(name: &str, observed: Option<&Record>) -> io::Result<StopAnswer> {
+    let deadline = Instant::now() + STOP_TIMEOUT + crate::core::runtime::vsock::UNMOUNT_TIMEOUT;
     // An unpublished claim is absent to this request. Adopting a record
     // later could target a replacement after an old owner removed its record.
     let Some(observed) = observed else {
         return Ok(StopAnswer::Gone);
     };
+    let mut asked = false;
     loop {
-        if try_name_lock(name)?.is_some() {
-            return Ok(StopAnswer::Gone);
-        }
-        if record(name)?.is_none_or(|current| current.generation != observed.generation) {
-            return Ok(StopAnswer::Gone);
+        let ownerless = try_name_lock(name)?.is_some();
+        if ownerless
+            || record(name)?.is_none_or(|current| current.generation != observed.generation)
+        {
+            // An owner that completes teardown answers whoever asked. Another
+            // command can retire the record of one that died.
+            return match asked {
+                true => Err(io::Error::other("the box's owner ended during teardown")),
+                false => Ok(StopAnswer::Gone),
+            };
         }
         let connected = sockets::connect(&socket_leaf(name));
         match connected {
@@ -592,6 +625,7 @@ pub(crate) fn request_stop(
                 let exchange: io::Result<StopAnswer> = (|| {
                     // A new socket's buffer takes the whole request at once.
                     stream.write_all(observed.generation.as_bytes())?;
+                    asked = true;
                     stream.set_nonblocking(true)?;
                     match stop_reply(&mut stream, deadline)?.as_slice() {
                         b"done\n" => Ok(StopAnswer::Done),
@@ -612,14 +646,7 @@ pub(crate) fn request_stop(
                                 | io::ErrorKind::ConnectionReset
                                 | io::ErrorKind::BrokenPipe
                         ) => {}
-                    Err(error) => {
-                        if record(name)?
-                            .is_none_or(|current| current.generation != observed.generation)
-                        {
-                            return Ok(StopAnswer::Gone);
-                        }
-                        return Err(error);
-                    }
+                    Err(error) => return Err(error),
                 }
             }
             // A teardown removes the socket before the record, and accepts

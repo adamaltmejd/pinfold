@@ -1,124 +1,66 @@
-//! Stopping running project owners and retiring orphaned boxes.
+//! Stopping the observed box of a project.
 
 use std::io;
 
 use tokio::time::Instant;
 
-use super::control::{connect, control_work, timed_out, wait_gone, wait_tick};
-use crate::core::r#box::Signals;
-use crate::core::{clean, ownership};
-use crate::pi::session_wire::{self as wire, Reply, Request, Teardown};
+use super::control::{control_work, timed_out, wait_gone, wait_tick};
+use super::discovery::attaches_project;
+use crate::core::r#box::{DISKS_UNCLEAN, Signals};
+use crate::core::clean;
+use crate::core::ownership::{self, StopAnswer};
 
+/// Stop the observed generation with the request `box down` sends, or retire
+/// its dead owner's claim. Returns whether this ended a box. `deadline` bounds
+/// the wait for a claim that is a home step's or may yet be.
 pub(super) async fn stop_target(
-    project: String,
-    observed: ownership::Record,
+    project: &str,
+    mut observed: ownership::Record,
     signals: &mut Signals,
     deadline: Instant,
 ) -> io::Result<bool> {
-    let mut accepted = false;
-    let teardown = loop {
-        if let Some(lock) = ownership::try_name_lock(&observed.name)? {
-            return control_work(signals, Some(deadline), move || {
-                clean::remove_orphan(&observed.name, Some(&observed.generation), &lock)
-            })
-            .await;
-        }
+    // A live home step's box is not `stop`'s to end, and a claim shows whose
+    // it is only once it records its disks.
+    while !attaches_project(project, &observed) && ownership::name_alive(&observed.name)? {
+        wait_tick(signals, Some(deadline)).await?;
         match ownership::record(&observed.name)? {
-            Some(current) if current.generation == observed.generation => {
-                if current.retiring {
-                    wait_gone(&observed, signals, Some(deadline)).await?;
-                    continue;
-                }
-            }
-            None => {
+            Some(current) if current.generation == observed.generation => observed = current,
+            _ => {
                 wait_gone(&observed, signals, Some(deadline)).await?;
                 return Ok(false);
             }
-            Some(_) => return Ok(false),
         }
-        match connect(&observed.generation, signals, deadline).await {
-            Ok(mut stream) => {
-                let send = tokio::select! {
-                    biased;
-                    _ = signals.recv() => return Err(io::ErrorKind::Interrupted.into()),
-                    _ = tokio::time::sleep_until(deadline) => return Err(timed_out()),
-                    sent = wire::write(&mut stream, Request::Stop {
-                        project: project.clone(),
-                        generation: observed.generation.clone(),
-                    }) => sent,
-                };
-                let exchange: io::Result<Teardown> = match send {
-                    Ok(()) => loop {
-                        let reply = tokio::select! {
-                            biased;
-                            _ = signals.recv() => return Err(io::ErrorKind::Interrupted.into()),
-                            _ = tokio::time::sleep_until(deadline), if !accepted => return Err(timed_out()),
-                            reply = wire::read::<Reply>(&mut stream, true) => reply,
-                        };
-                        match reply {
-                            Ok(Reply::Stopping { generation })
-                                if generation == observed.generation && !accepted =>
-                            {
-                                accepted = true;
-                            }
-                            Ok(Reply::Stopped {
-                                generation,
-                                teardown,
-                            }) if generation == observed.generation => {
-                                break if teardown == Teardown::Failed {
-                                    Err(io::Error::other("box teardown failed"))
-                                } else {
-                                    Ok(teardown)
-                                };
-                            }
-                            Ok(_) => {
-                                break Err(io::Error::other("invalid box teardown reply"));
-                            }
-                            Err(error) => break Err(error),
-                        }
-                    },
-                    Err(error) => Err(error),
-                };
-                match exchange {
-                    Ok(teardown) => break teardown,
-                    Err(error)
-                        if !accepted
-                            && matches!(
-                                error.kind(),
-                                io::ErrorKind::ConnectionAborted
-                                    | io::ErrorKind::UnexpectedEof
-                                    | io::ErrorKind::ConnectionReset
-                                    | io::ErrorKind::BrokenPipe
-                            ) => {}
-                    Err(error) => {
-                        if accepted {
-                            return Err(io::Error::new(
-                                error.kind(),
-                                format!("teardown-failed: {error}"),
-                            ));
-                        }
-                        match ownership::record(&observed.name)? {
-                            None => {
-                                wait_gone(&observed, signals, Some(deadline)).await?;
-                                return Ok(false);
-                            }
-                            Some(current) if current.generation != observed.generation => {
-                                return Ok(false);
-                            }
-                            Some(_) => return Err(error),
-                        }
-                    }
-                }
+    }
+    let target = observed.clone();
+    let answer = control_work(signals, None, move || {
+        let (name, generation) = (&target.name, &target.generation);
+        loop {
+            if let Some(lock) = ownership::try_name_lock(name)? {
+                return Ok(match clean::remove_orphan(name, Some(generation), &lock)? {
+                    true => StopAnswer::Done,
+                    false => StopAnswer::Gone,
+                });
             }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Err(error),
-            // Between publish() and bind_control(), or during teardown before
-            // retiring is visible, the control socket can be transiently absent.
-            // Retry until the deadline.
-            Err(_) => {}
+            let answer =
+                ownership::request_stop(name, Some(&target)).map_err(|error| {
+                    match error.kind() {
+                        io::ErrorKind::TimedOut => timed_out(),
+                        kind => io::Error::new(kind, format!("teardown-failed: {error}")),
+                    }
+                })?;
+            // An owner that died unasked left its claim to retire.
+            let left = matches!(answer, StopAnswer::Gone)
+                && ownership::record(name)?.is_some_and(|left| left.generation == *generation);
+            if !left {
+                return Ok(answer);
+            }
         }
-        wait_tick(signals, Some(deadline)).await?;
-    };
+    })
+    .await?;
     wait_gone(&observed, signals, None).await?;
-    teardown.result().map(|()| true)
+    match answer {
+        StopAnswer::Done => Ok(true),
+        StopAnswer::Unclean => Err(io::Error::other(DISKS_UNCLEAN)),
+        StopAnswer::Gone => Ok(false),
+    }
 }

@@ -532,7 +532,7 @@ pub(crate) fn stop(project_flag: Option<&str>, args: &[String]) -> io::Result<i3
                 let deadline = Instant::now() + CONTROL;
                 loop {
                     if let Some(record) = ownership::record(&name)? {
-                        return stop_target(project.clone(), record, &mut signals, deadline).await;
+                        return stop_target(&project, record, &mut signals, deadline).await;
                     }
                     // An owner frees the project lock after its record and
                     // before its name.

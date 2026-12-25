@@ -88,7 +88,7 @@ Asks the box's owner to tear down over a host-only control socket, addressing th
 
 - An absent, empty, or flag-like name (other than `--help` and `-h`, which print help) exits `0`, prints nothing, and leaves live boxes alone.
 - The owner acknowledges completion after teardown. `down` waits `40 s` (unmount's `30 s` plus `10 s`). A timed-out request fails without releasing ownership or removing a live owner's state.
-- When the stop `down` itself began was unclean ([`box up`](#box-up)), the box is gone, and `down` says so on stderr and exits `1`. A `down` that arrives after a signal or stdin's end began the stop learns only that the box is gone, and exits `0`.
+- After an unclean stop ([`box up`](#box-up)), the box is gone, and `down` says so on stderr and exits `1`. The owner answers every request that reached its socket, whatever began the stop. A `down` that finds the box already gone exits `0`.
 - Orphan removal acquires the lifetime lock and rechecks the generation before removing anything so an old observation cannot remove a replacement.
 - **Claims directory:** `pinfold/<boot session>` below the per-user directory `getconf DARWIN_USER_DIR` names holds locks and owner records. It depends on no `TMPDIR`, `HOME`, or XDG variable, and macOS never cleans it; under `/tmp` it deletes regular files over three days old. Persistent lock files are not unlinked while their boot lasts.
 - **Reboot:** a claim from an earlier boot is dead and holds nothing. The first command to take a lock after a boot removes earlier boots' claims and their boxes' state directories, `/tmp` images included, before anything new is claimed. Disks stay. A state directory that cannot be removed is reported once and left.
