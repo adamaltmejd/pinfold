@@ -2,17 +2,35 @@
 
 use std::io;
 
-use super::control::{control_work, timed_out, wait_gone};
+use tokio::time::Instant;
+
+use super::control::{control_work, timed_out, wait_gone, wait_tick};
+use super::discovery::attaches_project;
 use crate::core::r#box::{DISKS_UNCLEAN, Signals};
 use crate::core::clean;
 use crate::core::ownership::{self, StopAnswer};
 
 /// Stop the observed generation with the request `box down` sends, or retire
-/// its dead owner's claim. Returns whether this ended a box.
+/// its dead owner's claim. Returns whether this ended a box. `deadline` bounds
+/// the wait for a claim that is a home step's or may yet be.
 pub(super) async fn stop_target(
-    observed: ownership::Record,
+    project: &str,
+    mut observed: ownership::Record,
     signals: &mut Signals,
+    deadline: Instant,
 ) -> io::Result<bool> {
+    // A live home step's box is not `stop`'s to end, and a claim shows whose
+    // it is only once it records its disks.
+    while !attaches_project(project, &observed) && ownership::name_alive(&observed.name)? {
+        wait_tick(signals, Some(deadline)).await?;
+        match ownership::record(&observed.name)? {
+            Some(current) if current.generation == observed.generation => observed = current,
+            _ => {
+                wait_gone(&observed, signals, Some(deadline)).await?;
+                return Ok(false);
+            }
+        }
+    }
     let target = observed.clone();
     let answer = control_work(signals, None, move || {
         let (name, generation) = (&target.name, &target.generation);

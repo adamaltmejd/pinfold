@@ -609,11 +609,11 @@ pub(crate) fn request_stop(name: &str, observed: Option<&Record>) -> io::Result<
     let mut asked = false;
     loop {
         let ownerless = try_name_lock(name)?.is_some();
-        if record(name)?.is_none_or(|current| current.generation != observed.generation) {
-            return Ok(StopAnswer::Gone);
-        }
-        if ownerless {
-            // An owner that completes teardown removes its record first.
+        if ownerless
+            || record(name)?.is_none_or(|current| current.generation != observed.generation)
+        {
+            // An owner that completes teardown answers whoever asked. Another
+            // command can retire the record of one that died.
             return match asked {
                 true => Err(io::Error::other("the box's owner ended during teardown")),
                 false => Ok(StopAnswer::Gone),
@@ -646,14 +646,7 @@ pub(crate) fn request_stop(name: &str, observed: Option<&Record>) -> io::Result<
                                 | io::ErrorKind::ConnectionReset
                                 | io::ErrorKind::BrokenPipe
                         ) => {}
-                    Err(error) => {
-                        if record(name)?
-                            .is_none_or(|current| current.generation != observed.generation)
-                        {
-                            return Ok(StopAnswer::Gone);
-                        }
-                        return Err(error);
-                    }
+                    Err(error) => return Err(error),
                 }
             }
             // A teardown removes the socket before the record, and accepts
