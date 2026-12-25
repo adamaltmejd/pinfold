@@ -100,11 +100,11 @@ Each key takes the highest layer that sets it; a list replaces the ones below it
 | — | `PINFOLD_ENV_<NAME>` | — | `<NAME>` in the box from caller's value, overriding `env`'s `NAME` |
 | — | `PINFOLD_PROJECT` | — | Default project name on the host when omitted from CLI |
 
-Invalid disk sizes refuse as `spec`, naming the key. When a size key is set and its disk already exists (filled) at another size, the starting client prints a notice naming the key, both sizes, and the disk on stderr and starts with the disk unchanged. A joining client is not refused for a changed size key. `disk rm` and a new start recreate it empty at the set size.
+Invalid disk sizes refuse as `spec`, naming the key. When a size key is set and its disk already exists (filled) at another size, the starting client prints a notice naming the key, both sizes, and the disk on stderr and starts with the disk unchanged. `disk rm` and a new start recreate it empty at the set size.
 
 ### Project `mounts`
 
-`mounts` is optional (default `[]`). Each entry is `{ host = "PATH", guest = "/ABS/PATH" }`, with default `kind = "readonly"` and opt-in `kind = "share"` (kinds as in [storage.md](storage.md)).
+Each entry is `{ host = "PATH", guest = "/ABS/PATH" }`, with default `kind = "readonly"` and opt-in `kind = "share"` (kinds as in [storage.md](storage.md)).
 
 - `host` must be absolute or `~/…` (expanded under the canonical home); a relative host (including `.`) refuses as `spec`.
 - `host` and `guest` must be canonical in form: no `.` or `..` component and no repeated or trailing slash, else `spec`.
@@ -125,7 +125,7 @@ Protected paths are:
 - `artifacts/`, `artifacts/init`, and the supplied init's own directory below it
 - the host socket directory and the claims directory
 
-Resolution follows symlinked ancestors, including missing suffixes. `-- CMD` and `start` check protected paths at box start. `config edit`, `build`, and `doctor` skip folders so a refused one can be edited out. Project clients perform admission checks before automatic maintenance or notices.
+Resolution follows symlinked ancestors, including missing suffixes. `config edit`, `build`, and `doctor` skip folders so a refused one can be edited out. Project clients perform admission checks before automatic maintenance or notices.
 
 ### `config --json`
 

@@ -1,5 +1,5 @@
 //! The end-to-end suite's one test binary: one test per row of
-//! `docs/guarantees.md` (indexed in `docs/ARCHITECTURE.md`).
+//! `docs/guarantees.md`.
 
 // libtest starts tests in name order. The modules whose tests build their
 // own small images (build, clean) sort before every test that waits

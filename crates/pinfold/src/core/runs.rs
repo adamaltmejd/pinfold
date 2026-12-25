@@ -84,8 +84,8 @@ pub fn write_launch(run_id: &str, mut record: serde_json::Value) -> io::Result<(
         .map_err(|error| io::Error::new(error.kind(), format!("launch record: {error}")))
 }
 
-/// How a run ended: the `down` line's reason and detail, or pi's
-/// `sessions-ended`.
+/// How a run ended: the `down` line's reason and detail, or the
+/// project layer's `sessions-ended`.
 pub struct Terminal {
     pub reason: &'static str,
     pub detail: Option<String>,

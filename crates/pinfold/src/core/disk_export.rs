@@ -28,7 +28,7 @@ const PATH_BYTES: usize = 4096;
 const METADATA_BYTES: u64 = 16 << 20;
 pub(crate) const CONTENT_BYTES: u64 = 64 << 30;
 
-/// The caller chooses files to cross; this operation never reads Pi policy.
+/// The caller chooses files to cross; this operation never reads project policy.
 pub fn run(name: &str, destination: &Path, image: Option<&str>) -> io::Result<i32> {
     let staging = Staging::new(destination)?;
     let nonce = super::random_hex()?;

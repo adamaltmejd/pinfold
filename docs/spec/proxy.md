@@ -25,7 +25,7 @@ Egress is default deny. Only allowlisted hosts and routed hosts are reachable. W
 
 - Host name lookup has a 10 s deadline.
 - At most 192 lookups may be outstanding per process; a full budget fails as a lookup timeout does.
-- Cancellation discards a result without dialing. An abandoned lookup holds nothing of pinfold's: no credential, socket, lock, or policy reference. (A lookup still in the system resolver is the sole exception to joining workers before completed teardown.)
+- Cancellation discards a result without dialing. An abandoned lookup holds nothing of pinfold's: no credential, socket, lock, or policy reference.
 - Resolve once, then dial the checked addresses in order: 10 s per address, 30 s total.
 
 ### Refused addresses
@@ -78,8 +78,6 @@ An IPv6 address embedding an IPv4 address (IPv4-mapped, IPv4-compatible, NAT64 `
   - A fatal relay error closes both directions.
 
 ## TLS interception and box trust
-
-The proxy uses `rustls` (`ring`) as the box-side TLS server for routed hosts and as the upstream TLS client (with `rustls-native-certs` for host roots). `ring` also generates the box CA keys and signatures.
 
 - **Per-box CA:** at start, after routes resolve, the owner generates an ECDSA P-256 CA (`basicConstraints` critical, CA, path length 0) and one leaf naming every routed host, with its own P-256 key, valid from 1 day before start for 397 days.
 - **Key confinement:** the CA key exists only until the leaf is signed; the leaf key stays in memory only. Neither reaches a file, record, argv, or the box.

@@ -40,7 +40,7 @@ The caller keeps `up`'s stdin open for the life of the box; closing it triggers 
 {"event":"down","box":NAME,"run_id":ID|null,"reason":REASON}
 ```
 
-- `REASON` is `stdin-closed`, `signal` (`SIGTERM`, `SIGINT`, or an accepted `box down`), `audit-log` (an egress log append failed or would exceed its cap, or the proxy stopped serving), or `exited` (the VM ended on its own; `detail` carries `restarted`, `stopped`, or `error`, see [runtime.md](runtime.md)).
+- `REASON` is `stdin-closed`, `signal` (`SIGTERM`, `SIGINT`, or an accepted `box down`), `audit-log` ([proxy.md](proxy.md#egress-log)), or `exited` (the VM ended on its own; `detail` carries `restarted`, `stopped`, or `error`, see [runtime.md](runtime.md)).
 - **Unclean stop:** when a requested stop's unmount fails or goes unanswered with a writable disk attached, `up` says on stderr that the disks were not unmounted cleanly and recent writes may be missing. `detail` carries that text and the cause, unless the reason is `exited`.
 - Exit code: `0` for `stdin-closed` and `signal`; `1` for `exited`, `audit-log`, and an unclean stop.
 - `box` is `null` if a signal ended `up` before the spec parsed; `run_id` is `null` if ended before `ready`.

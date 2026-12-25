@@ -173,7 +173,7 @@ pinfold doctor [NAME]                     # check environment and artifacts
 
 Run `pinfold --help` or `pinfold <command> --help` for full usage.
 
-`pinfold rm` needs the project's box stopped, and keeps its configuration.
+`pinfold rm` needs the project's box stopped. It keeps the project's configuration directory, `~/.config/pinfold/projects/<name>/`.
 
 ## How it compares
 

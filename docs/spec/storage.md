@@ -19,7 +19,7 @@ Mounts, share admission, XFS disks, the disk CLI, and guest-to-host copy-stream 
 
 ### Spec fields and creation
 
-- A disk `name` is validated like a profile name and appears at most once per spec. A `name` starting with `pin-` refuses as `spec`: only a project creates such a disk (`pin-<name>-home`, `pin-<name>-project`; see [projects.md](projects.md)).
+- A disk `name` is validated like a profile name and appears at most once per spec. A `name` starting with `pin-` is reserved ([box.md](box.md#box-spec-specjson)).
 - `size` is a whole number followed by `G`, at least `1G`, default `64G`. It caps a newly created disk and is ignored for one that exists (`disk list` reports its size). A malformed `size` refuses as `spec`, naming it.
 - A disk is created on first use, empty.
 
@@ -27,7 +27,7 @@ Mounts, share admission, XFS disks, the disk CLI, and guest-to-host copy-stream 
 
 - Each disk is an XFS image with reflink at `~/.local/state/pinfold/disks/<name>.xfs`, mode `0600`, formatted with `mkfs.xfs -m reflink=1` in the formatter VM. It has no labels and no owner beyond its attachments; its file, its attachments, and its records belong to one state root (another root naming the same disk gets its own).
 - Each start's `/tmp` is an APFS clone of a 64 GiB XFS template in the state root. A build's 24 GiB work disk is an APFS clone of the build cache. Without a cache, and for each converter, it is a clone of an empty template beside the cache (formatted when absent).
-- `pinfold disk list` reads each filled disk's primary XFS superblock on the host to report filesystem used/free bytes and inode usage (advisory while attached writable).
+- `pinfold disk list` reads each filled disk's primary XFS superblock on the host to report filesystem used/free bytes and inode usage (advisory while attached writable, and after a crash until a writable mount replays the log).
 - The next `up` naming a disk pinfold created whose box never reached `ready` treats it as absent, removes it, and recreates it.
 - Before `ready`, the guest syncs the home seeds; pinfold then fsyncs each new disk's image so a disk whose box reached `ready` holds them after host power loss.
 - Every VZ disk (in box and job VMs) attaches in VZ's cached caching mode, and each writable disk attaches in VZ's full synchronization mode so guest flushes reach stable storage.

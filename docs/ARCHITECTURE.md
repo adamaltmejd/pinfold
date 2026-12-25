@@ -44,8 +44,6 @@ pinfold owner (dispatch2 serial queue)   |
   the VZ balloon without writing guest pages to host swap.
 - **Separate internal VM roles:** isolates image build, convert, and format VMs
   from agent boxes and box credentials.
-- **`ring` TLS crypto:** backs `rustls`, host SHA-256, and box CA keys/signatures
-  (serialized with fixed DER templates).
 
 ## Terms
 
@@ -77,16 +75,15 @@ pinfold owner (dispatch2 serial queue)   |
 | project | project commands, per-project state, disks and config, herdr | the `pinfold` CLI |
 | profiles | box defaults, optional image/agent recipes, home seeds, ro shared files, optional `home.sh` | applied as data |
 
-Core knows nothing of pi and reads nothing from a profile's `pinfold.toml`; pi
-reads it when building a Plan. Profiles hold no code except pi packages and
-`home.sh`. See [spec/box.md](spec/box.md), [spec/projects.md](spec/projects.md),
-and [spec/images.md](spec/images.md).
+Core knows nothing of the project layer and reads nothing from a profile's
+`pinfold.toml`; the project layer reads it when building a Plan. Profiles hold
+no code except pi packages and `home.sh`. See [spec/box.md](spec/box.md),
+[spec/projects.md](spec/projects.md), and [spec/images.md](spec/images.md).
 
 ## Threat model
 
-The primary threat is an agent reaching host data via files, credentials, or
-network position. [spec/threat-model.md](spec/threat-model.md) holds the attacker
-model, the controls, and what is not protected.
+[spec/threat-model.md](spec/threat-model.md) holds the attacker model, the
+controls, and what is not protected.
 
 ## Always applied
 
@@ -148,25 +145,6 @@ index and global rules.
 | [spec/images.md](spec/images.md) | Image/agent builds, internal VMs, profiles | Changing image prep or profiles |
 | [spec/projects.md](spec/projects.md) | Projects, config, protected paths, Rex, CLI | Editing project layer, sessions, or `op` |
 | [spec/operations.md](spec/operations.md) | `clean`, `rm`, `doctor`, upgrades, pinned artifacts | Touching GC, diagnostics, upgrades, or pins |
-
-## Guarantees
-
-Each row maps 1:1 to a test in `crates/e2e/tests/e2e/`. Gaps are cut rows.
-
-| # | Guarantee | Spec | E2E test |
-|---|---|---|---|
-| 1 | [Loopback only](guarantees.md#g1) | [box](spec/box.md) | `network::box_has_no_network_but_loopback` |
-| 2 | [Allowlisted hosts](guarantees.md#g2) | [proxy](spec/proxy.md) | `network::only_allowlisted_hosts_get_through` |
-| 5 | [No privilege gain](guarantees.md#g5) | [always applied](#always-applied) | `privilege::nothing_can_gain_privileges` |
-| 8 | [Owner death fails closed](guarantees.md#g8) | [runtime](spec/runtime.md#fail-closed-owner-death) | `owner::losing_the_owner_fails_closed` |
-| 11 | [Disk persistence](guarantees.md#g11) | [storage](spec/storage.md) | `disk::disks_persist_and_attach_exclusively` |
-| 15 | [Safe cleanup](guarantees.md#g15) | [ops](spec/operations.md) | `clean::cleanup_removes_only_pinfolds_garbage` |
-| 26 | [Host credentials](guarantees.md#g26) | [login](spec/login-routes.md) | `credentials::credentials_stay_on_the_host` |
-| 38 | [Egress audit log](guarantees.md#g38) | [proxy](spec/proxy.md), [box](spec/box.md#run-records) | `records::every_egress_decision_is_recorded_or_the_box_stops` |
-| 44 | [Build VM isolation](guarantees.md#g44) | [images](spec/images.md) | `build::image_work_stays_in_its_own_vm` |
-| 45 | [Safe export & `cp`](guarantees.md#g45) | [storage](spec/storage.md) | `disk::disk_export_writes_only_a_new_destination` |
-| 47 | [Shared project box](guarantees.md#g47) | [projects](spec/projects.md) | `sessions::a_projects_sessions_share_one_box` |
-| 48 | [Share confinement](guarantees.md#g48) | [storage](spec/storage.md#mounts-and-share-admission), [projects](spec/projects.md#protected-paths) | `share::a_share_reaches_only_its_folder_and_a_protected_path_is_refused` |
 
 ## Code
 

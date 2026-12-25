@@ -58,7 +58,7 @@ Login routes alone generate read-only configuration holding placeholder credenti
 
 ### GitHub
 
-`{ "login": "github", "from": VAR }`, where `$VAR` is a GitHub token read per the `from` rules in [box.md](box.md). Refuses `paths` as `spec`.
+`{ "login": "github", "from": VAR }`, where `$VAR` is a GitHub token read per the `from` rules in [box.md](box.md).
 
 | Routed host | Purpose | Header set |
 |---|---|---|
@@ -89,7 +89,7 @@ Login routes alone generate read-only configuration holding placeholder credenti
 `{ "login": "pi", "provider": P, "from": VAR }` (where `$VAR` is that provider's API key, or a `claude setup-token` token for `anthropic-subscription`), or `{ "login": "pi", "provider": "openai-codex" }` (using the host's Codex login as above).
 
 - With a `codex` route in the same box, both share one token and one refresh; the helper is asked once at start.
-- Refused as `spec`: a missing or unknown `P`, `from` with `openai-codex`, two routes for the same Pi provider (`anthropic` and `anthropic-subscription` both map to Pi's `anthropic`), or `provider` on any other login route.
+- Refused as `spec`: a missing or unknown `P`, `from` with `openai-codex`, or `provider` on any other login route.
 - Each entry is served at its origin's host:
 
 | `P` | Pi provider | Origin | Header set |

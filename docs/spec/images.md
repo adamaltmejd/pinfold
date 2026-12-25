@@ -11,7 +11,7 @@ An image is a toolchain. A project selects, in order:
 3. The selected profile's `Containerfile`
 4. `base`'s `Containerfile` ([Profiles](#profiles))
 
-A selected recipe's image launches as its agent image ([Agent stage](#agent-stage)); an explicit image launches as it is. An explicit `image` overrides a profile recipe. These conflicts refuse before state is created:
+A selected recipe's image launches as its agent image ([Agent stage](#agent-stage)); an explicit image launches as it is. These conflicts refuse before state is created:
 
 - Explicit `image` and a project `Containerfile` together (after layering): `image-source-conflict`.
 - No image source: `image-source-missing`.
@@ -130,8 +130,6 @@ Size caps (snapshot accounting includes filesystem allocation and directory over
 
 | Artifact | Cap |
 |---|---|
-| Builder cache disk | 24 GiB (trimmed to 8 GiB on start) |
-| Converter work disk | 24 GiB |
 | Completed raw root | 8 GiB |
 | Admitted image aggregate OCI payload | 4 GiB |
 | Local-base payloads combined | 4 GiB |
