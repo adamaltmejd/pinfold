@@ -248,6 +248,8 @@ pub struct Box {
     booted: Option<(oneshot::Receiver<UnixStream>, Boot)>,
     handshake: Option<tokio::task::JoinHandle<io::Result<UnixStream>>>,
     boot_cancel: Arc<AtomicBool>,
+    /// The guest reported a failed boot, or ended during it.
+    boot_failed: bool,
     broker: Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>,
 }
 
@@ -319,6 +321,7 @@ impl Box {
             booted: Some((boot_stream, boot)),
             handshake: None,
             boot_cancel: Arc::default(),
+            boot_failed: false,
             broker: Some((stop, broker)),
         })
     }
@@ -353,7 +356,10 @@ impl Box {
         self.handshake.take();
         let stream = joined
             .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| {
+                self.boot_failed = true;
+                error.to_string()
+            })?;
         self.requests
             .send(Request::Heartbeat(stream))
             .map_err(|_| "the box's watcher ended".to_string())?;
@@ -405,8 +411,10 @@ impl Box {
     pub async fn down(&mut self) -> io::Result<Stopped> {
         let worker = self.cancel_boot().await;
         let ended = self.ended.borrow().is_some();
-        let unmounted = if ended {
-            Err(io::Error::other("the VM ended first"))
+        // PID 1 syncs the disks before it reports a failed boot, then exits,
+        // so its restart would leave an unmount unanswered.
+        let unmounted = if ended || self.boot_failed {
+            Err(io::Error::other("the guest ended first"))
         } else {
             self.keep_awake().await;
             let connector = self.connector.clone();

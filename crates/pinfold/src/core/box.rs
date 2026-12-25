@@ -112,7 +112,6 @@ pub enum RefusalReason {
     Login,
     DiskInUse,
     DiskMissing,
-    DiskUnclean,
 }
 
 impl RefusalReason {
@@ -585,8 +584,7 @@ impl Box {
                 {
                     progress.child = Some(child);
                 }
-                // A start leaves its writable disks unclean. Its claim is
-                // retired only once no VM of it holds an image.
+                // The claim is retired only once no VM of it holds an image.
                 let (removed, status) = match progress.child.take() {
                     Some(mut child) => {
                         let removed = child.down().await;
@@ -748,15 +746,7 @@ impl Box {
                 detail: terminal.detail.or_else(|| self.unclean.clone()),
                 ..terminal
             });
-        let result = removed
-            .and_then(|stopped| workers.map(|()| stopped))
-            .and_then(|stopped| {
-                if matches!(stopped, Stopped::Clean) {
-                    disk::detached(&self.disks)
-                } else {
-                    Ok(())
-                }
-            });
+        let result = removed.and(workers);
         if !self.terminal_attempted
             && let Some(terminal) = terminal.filter(|_| result.is_ok())
         {

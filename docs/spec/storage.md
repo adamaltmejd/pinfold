@@ -50,12 +50,12 @@ Disk images are sparse. When the host volume holding the state root is full, a b
 - The 5 GiB cover what boxes write before a pause takes hold (up to 2 GiB) and the dirty page cache a stop writes out (up to a fifth of a box's memory). Several large boxes stopped at once, or another program filling the volume, can still use it up; a stop that then loses writes is reported unclean.
 - An undelivered notification is ignored. Build, converter, and formatter VMs never pause, nor does `disk export`'s box, which keeps nothing.
 
-### Attachment exclusivity and clean state
+### Attachment exclusivity and crashes
 
 - **Attachment:** recorded at `up`, after the claim. One box may attach a disk writable; while it does, another `up` naming that disk refuses as `disk-in-use`. Multiple boxes may share a disk read-only while none attaches it writable. Attachments count until confirmed runtime removal and published retirement, or removal of that claim.
 - **Unreadable claims:** a readable claim pins only its named disks, regardless of VMM liveness. A wholly unreadable claim fails closed, refusing deletion or attachment of any existing managed disk (attachment refuses as `disk-in-use`, naming the bad record). Starts using only new disks and measurement continue.
 - **Preparation errors:** a preparation error (the formatter's included) is cleaned up as a failed `up` ([box.md](box.md)). Preparation stderr retains only its latest 64 KiB in memory and is escaped when reported.
-- **Clean state:** a writable attachment records the disk unclean. A stop pinfold requests of a running box (step 7) records each disk clean once init's unmount reply reports success (not failure) and VM exit is confirmed (VZ's stopped state). A disk whose writable box ended on its own or whose owner died stays unclean: a read-only attachment refuses as `disk-unclean` until a writable attachment recovers it and ends with `down`.
+- **After a crash:** a disk whose box ended without unmounting it may hold an unreplayed log. The next writable mount, a box's or `disk resize`'s, replays it. A read-only attachment cannot, so its start fails with `disk-unclean` in the detail and leaves the disk unchanged.
 
 ## Disk CLI
 
@@ -63,27 +63,27 @@ Disk images are sparse. When the host volume holding the state root is full, a b
 
 ### `disk list [--json]`
 
-Shows each disk's allocated storage, capacity, clean state, attachments, and recorded project name (for project disks when recorded in project state; none for caller-created disks or a disk whose project state is gone).
+Shows each disk's allocated storage, capacity, attachments, and recorded project name (for project disks when recorded in project state; none for caller-created disks or a disk whose project state is gone).
 
 `disk list --json` prints one line per disk with exact byte counts (`null` for `used`, `free`, `inodes_used`, and `inodes_total` when unfilled or unreadable):
 
 ```json
-{"name":NAME,"size":BYTES,"allocated":BYTES,"used":BYTES|null,"free":BYTES|null,"inodes_used":N|null,"inodes_total":N|null,"attached":[{"box":NAME,"readonly":BOOL}],"clean":BOOL}
+{"name":NAME,"size":BYTES,"allocated":BYTES,"used":BYTES|null,"free":BYTES|null,"inodes_used":N|null,"inodes_total":N|null,"attached":[{"box":NAME,"readonly":BOOL}]}
 ```
 
 ### `disk resize NAME SIZE [--json]`
 
-Grows an unattached, clean disk offline (`<n>G`, `n >= 1`, no-op when equal):
+Grows an unattached disk offline (`<n>G`, `n >= 1`). Repeating an interrupted resize completes it:
 
-1. Marks the disk unclean before extending the backing file.
+1. Extends the backing file and syncs it.
 2. Mounts it in the formatter VM, runs `xfs_growfs -d`, and unmounts it.
-3. Syncs the host image and clears the unclean mark on success.
+3. Syncs the host image.
 
-Attached, missing or unfilled, unclean, and smaller target sizes are refused. With `--json`:
+Attached, missing or unfilled, and smaller target sizes are refused. With `--json`:
 
 ```json
 {"event":"resized","disk":NAME,"old_size":BYTES,"new_size":BYTES}
-{"event":"refused","disk":NAME,"reason":"disk-in-use"|"disk-missing"|"disk-unclean"|"spec","detail":TEXT}
+{"event":"refused","disk":NAME,"reason":"disk-in-use"|"disk-missing"|"spec","detail":TEXT}
 ```
 
 ### `disk rm NAME|--all [--json]`
@@ -106,7 +106,7 @@ Copies a stopped disk's files into a new host directory (explicitly requested un
 
 - Uses only `IMAGE` (default `localhost/pinfold/profile-base:latest`), with no profile, egress, host environment, or host destination mount. A missing image is not built or pulled automatically.
 - Supplied init streams files from a read-only attachment.
-- Existing, filled, clean, and unattached are checked under the disk claim lock; missing/unfilled, attached, and unclean refuse as `disk-missing`, `disk-in-use`, and `disk-unclean`. Export does not repair an unclean disk.
+- Existing, filled, and unattached are checked under the disk claim lock; missing/unfilled and attached refuse as `disk-missing` and `disk-in-use`. A crashed box's disk fails as `disk-unclean`, saying to start and stop its box once; export never repairs or changes a disk.
 - Validates the stream under the rules in [Copy-stream validation](#copy-stream-validation).
 - Success exits 0. With `--json`:
 

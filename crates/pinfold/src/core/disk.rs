@@ -1,9 +1,8 @@
 //! Disks: named images that outlive boxes. Attachments are recorded under
-//! each box's claim; a writable attachment marks the disk unclean until
-//! `down` confirms it. A disk pinfold creates is marked unfilled until its
+//! each box's claim. A disk pinfold creates is marked unfilled until its
 //! box is admitted; an unfilled disk counts as absent. A failed start
 //! rolls nothing back: its claim's retirement releases the disks, and the
-//! marks stay.
+//! mark stays.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -131,15 +130,6 @@ pub fn claim(
             )));
         }
         let fresh = !existing.contains(&disk.name) || unfilled(&disk.name).map_err(Err)?;
-        if disk.readonly && !fresh && unclean(&disk.name).map_err(Err)? {
-            return Err(Ok((
-                RefusalReason::DiskUnclean,
-                format!(
-                    "disk {:?} was not detached cleanly; attach it writable once to recover it",
-                    disk.name
-                ),
-            )));
-        }
         if fresh {
             created.push(disk.clone());
         }
@@ -169,35 +159,17 @@ pub fn claim(
                 )));
             }
             // Marked first, so a crash before `ready` leaves the mark.
-            mark(&disk.name, UNFILLED)?;
+            mark_unfilled(&disk.name)?;
             if existing.contains(&disk.name) && !runtime::remove_disk(&disk.name)? {
                 return Err(io::Error::other(held(&disk.name)));
             }
             runtime::create_disk(&disk.name, disk.bytes())?;
-            // A new disk carries no earlier start's mark.
-            unmark(&disk.name, UNCLEAN)?;
         }
         claim.attach(attachments(false))?;
-        check_cancel(cancel)?;
-        for disk in disks.iter().filter(|disk| !disk.readonly) {
-            if !unclean(&disk.name)? {
-                mark(&disk.name, UNCLEAN)?;
-            }
-        }
-        Ok(())
+        check_cancel(cancel)
     })();
     result.map_err(Err)?;
     Ok(created)
-}
-
-/// After a requested stop of a box that ran: the runtime synced and
-/// unmounted its disks, so record each writable one clean. A box that ended
-/// on its own leaves them unclean.
-pub fn detached(disks: &[Disk]) -> io::Result<()> {
-    for disk in disks.iter().filter(|disk| !disk.readonly) {
-        unmark(&disk.name, UNCLEAN)?;
-    }
-    Ok(())
 }
 
 /// Readable claims pin their named disks in this state root until retirement.
@@ -252,37 +224,28 @@ fn record_attachments(
     Ok(attached)
 }
 
-/// Written before a writable attachment; only a confirmed `down` removes it.
-const UNCLEAN: &str = "unclean";
 /// Written before pinfold creates a disk; removed once its box is admitted.
-const UNFILLED: &str = "unfilled";
-
-fn marker(name: &str, kind: &str) -> io::Result<PathBuf> {
-    Ok(runtime::disks_dir()?.join(format!("{name}.{kind}")))
-}
-
-/// Whether a writable attachment of the disk ended without `down`.
-pub fn unclean(name: &str) -> io::Result<bool> {
-    fs::exists(marker(name, UNCLEAN)?)
+fn unfilled_mark(name: &str) -> io::Result<PathBuf> {
+    Ok(runtime::disks_dir()?.join(format!("{name}.unfilled")))
 }
 
 /// Whether pinfold created the disk and its box never came ready: such a
 /// disk counts as absent.
 pub fn unfilled(name: &str) -> io::Result<bool> {
-    fs::exists(marker(name, UNFILLED)?)
+    fs::exists(unfilled_mark(name)?)
 }
 
-/// Durably: a lost mark would let a dead box's disk pass as clean or filled.
-fn mark(name: &str, kind: &str) -> io::Result<()> {
-    let path = marker(name, kind)?;
+/// Durably: a lost mark would let a dead box's disk pass as filled.
+fn mark_unfilled(name: &str) -> io::Result<()> {
+    let path = unfilled_mark(name)?;
     let dir = path.parent().expect("a marker has a directory");
     fs::create_dir_all(dir)?;
     File::create(&path)?.sync_all()?;
     File::open(dir)?.sync_all()
 }
 
-fn unmark(name: &str, kind: &str) -> io::Result<()> {
-    crate::core::absent_ok(fs::remove_file(marker(name, kind)?))
+fn unmark_unfilled(name: &str) -> io::Result<()> {
+    crate::core::absent_ok(fs::remove_file(unfilled_mark(name)?))
 }
 
 /// Once the guest reports ready, its new disks hold their seeds, synced in
@@ -295,7 +258,7 @@ pub fn filled(created: &[Disk]) -> io::Result<()> {
         // full synchronization makes guest flushes durable; this makes the
         // image's own data and metadata so.
         File::open(runtime::disk_path(&disk.name)?)?.sync_all()?;
-        unmark(&disk.name, UNFILLED)?;
+        unmark_unfilled(&disk.name)?;
     }
     if !created.is_empty() {
         File::open(runtime::disks_dir()?)?.sync_all()?;
@@ -450,8 +413,7 @@ pub fn remove(name: &str) -> io::Result<Removal> {
     if existed && !runtime::remove_disk(name)? {
         return Ok(Removal::InUse(held(name)));
     }
-    unmark(name, UNCLEAN)?;
-    unmark(name, UNFILLED)?;
+    unmark_unfilled(name)?;
     Ok(Removal::Removed { existed })
 }
 
@@ -460,11 +422,10 @@ pub enum Resize {
     Resized { old_size: u64, new_size: u64 },
     Missing,
     InUse(String),
-    Unclean,
     Smaller { current: u64, target: u64 },
 }
 
-/// Grow an unattached, clean disk to `target_bytes` offline.
+/// Grow an unattached disk to `target_bytes` offline.
 pub fn resize(name: &str, target_bytes: u64) -> io::Result<Resize> {
     let _lock = ownership::disk_lock(name)?;
     if let Some(detail) = claimed(name)? {
@@ -488,9 +449,6 @@ pub fn resize(name: &str, target_bytes: u64) -> io::Result<Resize> {
     let Some(file) = ownership::try_flock(file, FlockArg::LockExclusiveNonblock)? else {
         return Ok(Resize::InUse(held(name)));
     };
-    if unclean(name)? {
-        return Ok(Resize::Unclean);
-    }
     let old_size = metadata.len();
     if target_bytes < old_size {
         return Ok(Resize::Smaller {
@@ -498,22 +456,13 @@ pub fn resize(name: &str, target_bytes: u64) -> io::Result<Resize> {
             target: target_bytes,
         });
     }
-    if target_bytes == old_size {
-        return Ok(Resize::Resized {
-            old_size,
-            new_size: old_size,
-        });
-    }
-    // Marked unclean before any on-disk mutation; a failed or interrupted
-    // resize leaves the larger backing file marked unclean rather than
-    // truncating a partially grown filesystem.
-    mark(name, UNCLEAN)?;
+    // An interrupted resize leaves a larger image, so the filesystem grows
+    // even when the image already has the target size.
     file.set_len(target_bytes)?;
     file.sync_all()?;
     drop(file);
     runtime::resize_disk(name)?;
     File::open(&path)?.sync_all()?;
-    unmark(name, UNCLEAN)?;
     Ok(Resize::Resized {
         old_size,
         new_size: target_bytes,

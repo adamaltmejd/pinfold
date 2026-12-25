@@ -75,8 +75,8 @@ pub(super) fn format() -> ! {
             RESIZE => {
                 let device = decode_resize(&payload)?;
                 let target = Path::new("/mnt");
-                // XFS grows only mounted. The mount replays the log, which
-                // a clean Disk's unmount left empty.
+                // XFS grows only mounted. The mount first replays the log a
+                // crashed box left.
                 mount(
                     &device,
                     target,
