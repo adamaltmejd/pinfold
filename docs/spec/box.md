@@ -32,7 +32,7 @@ Once the box accepts `exec`, `up` prints one `ready` line:
 - `image.id`: the image `up` resolved `image` to; `image.ref`: the reference from the spec (or its profile). Because `list` spells `ref` as the claim records it, callers compare images by `id`.
 - `egress_log`: absolute path of the egress log ([proxy.md](proxy.md)), or `null` without `egress`.
 
-`up` boots the resolved `image.id` under a lease taken at resolution so a moved name cannot change what runs. A project start whose image name moves between the client's and owner's configuration check gets `config-changed` naming `image.id`; if it moves after the owner's check, it gets `owner-unavailable`.
+`up` boots the resolved `image.id` under a lease taken at resolution so a moved name cannot change what runs. A project start whose image name moves between the client's and owner's configuration check gets `config-changed` naming `image.id`; if it moves after the owner's check, it gets `image-changed`.
 
 The caller keeps `up`'s stdin open for the life of the box; closing it triggers `down`. After teardown, `up` prints:
 
@@ -54,7 +54,7 @@ On refusal, `up` prints one line instead of `ready` and exits `1`:
 - `REASON` is `spec`, `profile`, `runtime`, `image-missing`, `name-in-use`, `login`, `disk-in-use` ([storage.md](storage.md)), or `runtime-path`.
 - `box` is the `name` of stdin's first JSON value when it is an object with a string `name`, else `null`.
 - Early refusals create no box, box state, disk, seeds, or extracted profile resources. `disk-in-use` is decided after the claim; it releases it and leaves no state.
-- `image-missing` means `up` could not resolve `image` in the local image catalog ([images.md](images.md)).
+- `image-missing` means `up` could not resolve `image` in the local image catalog, or its converted root is missing or not of its recorded size ([images.md](images.md)).
 
 When `up` fails after it began creating, it runs failed-start cleanup, prints one line instead of `ready` or `down`, and exits `1`:
 

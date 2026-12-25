@@ -643,20 +643,17 @@ fn startup_lock(suffix: &str) -> io::Result<Flock<File>> {
 /// Resolve and protect the same generation before starting a box.
 pub fn resolve_leased(reference: &str) -> io::Result<Result<(ImageInfo, Flock<File>), String>> {
     let _lock = startup_lock("catalog")?;
-    Ok(match resolve(reference)? {
-        Some(image) if image.runnable => {
-            let lease = startup_lock(&image.id)?;
-            Ok((image, lease))
-        }
-        Some(_) => Err(
-            "image-missing: image has no runnable root; rebuild with pinfold build or pinfold image build"
-                .to_string(),
-        ),
-        None => Err(
-            "image-missing: rebuild this image with pinfold build or pinfold image build"
-                .to_string(),
-        ),
-    })
+    let Some(image) = resolve(reference)? else {
+        return Ok(Err(
+            "rebuild this image with pinfold build or pinfold image build".to_string(),
+        ));
+    };
+    let lease = startup_lock(&image.id)?;
+    match root(&image.id) {
+        Ok(_) => Ok(Ok((image, lease))),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(Err(error.to_string())),
+        Err(error) => Err(error),
+    }
 }
 
 /// The completed opaque root and image environment. This never converts.
@@ -666,25 +663,24 @@ pub fn root(id: &str) -> io::Result<(PathBuf, Vec<(String, String)>)> {
     let image = catalog
         .images
         .get(id)
-        .ok_or_else(|| invalid("image-missing: rebuild image"))?;
+        .ok_or_else(|| invalid("the image is gone; rebuild it"))?;
     Ok((check_root(id, image)?, image.env.clone()))
 }
 
 fn check_root(id: &str, image: &Image) -> io::Result<PathBuf> {
     let Some((recipe, root_sha, root_bytes)) = image.root() else {
         return Err(invalid(
-            "image-root: image has no runnable root; rebuild with pinfold build or pinfold image build",
+            "image has no runnable root; rebuild with pinfold build or pinfold image build",
         ));
     };
     let path = root_path(id, recipe, root_sha)?;
-    let metadata = fs::symlink_metadata(&path)?;
-    if !metadata.is_file()
-        || root_bytes == 0
+    if root_bytes == 0
         || root_bytes > ROOT_BYTES
-        || metadata.len() != root_bytes
+        || !fs::symlink_metadata(&path)
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == root_bytes)
     {
         return Err(invalid(
-            "image-root: completed root missing or damaged; rebuild image",
+            "the image's converted root is missing or damaged; rebuild with pinfold build or pinfold image build",
         ));
     }
     Ok(path)

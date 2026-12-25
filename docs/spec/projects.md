@@ -39,7 +39,7 @@ Comparison uses the owner's in-memory startup snapshot, not its launch record:
 
 A project admission frame is at most 16 MiB. Malformed, unsupported, or oversized private messages fail as `session-protocol`; their contents are never reported. Unavailable ownership refuses as `owner-unavailable`; an expired control deadline refuses as `owner-timeout`. Each names a running `disk export`, `rm`, start, or home step that is in the way.
 
-When an owner's box start is refused as `spec` or `login`, it passes the reason token and detail of `up`'s `refused` line to the client, which prints both and exits `125`. Any other refusal's detail can carry tool output, so the owner passes the token alone, which the client prints with a fixed sentence.
+When an owner's box start is refused as `spec`, `login`, `image-missing`, or `image-changed`, it passes the reason token and detail of `up`'s `refused` line to the client, which prints both and exits `125`. Any other refusal's detail can carry tool output, so the owner passes the token alone, which the client prints with a fixed sentence.
 
 A `from` host variable is read once per launch from the starting client's environment, and an `op://` reference once by that client (see [box.md](box.md) for `op read` bounds); a joining or keeping client reads its current values only for the admission comparison. A `from` name the box spec refuses, a missing variable, or a missing injecting or login route variable refuses the start before any owner starts: the client names the key and variable on stderr and exits `125`.
 
