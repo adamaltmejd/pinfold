@@ -38,7 +38,7 @@ A run is inactive when its generation owns no lifetime lock. An inactive run's d
 `pinfold rm NAME [--yes]` deletes one project's home and project disks, images, and state directory. Without `NAME` or `-p NAME` it refuses `project-required`; `PINFOLD_PROJECT` is not used.
 
 - It holds the project's exclusive ownership throughout, including while it asks. It refuses `project-in-use` while a box or command of the project runs or starts, the home step runs, or a claim or VM (`disk export`'s included) holds either disk, and checks the disks again after the answer. A dead owner's claim is first retired as `stop` does, which fails while a VM holds its images.
-- It lists each disk, each image by its names, and the state with their sizes, then asks on the terminal, where only `y` or `yes` agrees. Without a terminal it refuses `confirmation-required` unless `--yes` is given. Only listed images go; a later `clean` removes one built meanwhile. A project with nothing to remove exits `0`.
+- It lists each disk, each image by its names, and the state with their sizes, then asks on the terminal, where only `y` or `yes` agrees. Without a terminal it refuses `confirmation-required` unless `--yes` is given. Only listed images go, and every image no name points to, as after a build; a later `clean` removes one built meanwhile. A project with nothing to remove exits `0`.
 - Before deleting, it durably marks the state directory. Then go the disks, durably, the images, and last the state directory with the mark. While the mark stands, starts and home steps refuse `project-removing`, so an interrupted `rm` never leaves one disk to run beside a new partner; running `rm` again finishes it.
 - An image a box uses keeps its last name; a later `clean` removes it.
 

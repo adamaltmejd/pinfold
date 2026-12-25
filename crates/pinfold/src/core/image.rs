@@ -30,7 +30,7 @@ pub const BASE_ARG: &str = "PINFOLD_BASE";
 const RESOLVE_ARG: &str = "PINFOLD_AGENT_RESOLVE";
 
 /// The agent image's stable ref over the image `beneath` names, a
-/// `localhost/pinfold/<stem>:<tag>` ref.
+/// `localhost/pinfold/<stem>:latest` ref.
 pub fn agents_ref(beneath: &str) -> String {
     let stem = beneath
         .strip_prefix("localhost/pinfold/")
@@ -91,7 +91,7 @@ pub enum Source<'a> {
     /// The agent stage on the image just built beneath it, whose family
     /// labels it keeps.
     Agents(&'a Built),
-    /// A caller's image, by name; the name lives only in its tags.
+    /// A caller's image, by name; the name lives only in its reference.
     Caller(&'a str),
 }
 

@@ -32,7 +32,7 @@ Once the box accepts `exec`, `up` prints one `ready` line:
 - `image.id`: the image `up` resolved `image` to; `image.ref`: the reference from the spec (or its profile). Because `list` spells `ref` as the claim records it, callers compare images by `id`.
 - `egress_log`: absolute path of the egress log ([proxy.md](proxy.md)), or `null` without `egress`.
 
-`up` boots the resolved `image.id` under a lease taken at resolution so a moved tag cannot change what runs. A project start whose tag moves between the client's and owner's configuration check gets `config-changed` naming `image.id`; if it moves after the owner's check, it gets `owner-unavailable`.
+`up` boots the resolved `image.id` under a lease taken at resolution so a moved name cannot change what runs. A project start whose image name moves between the client's and owner's configuration check gets `config-changed` naming `image.id`; if it moves after the owner's check, it gets `owner-unavailable`.
 
 The caller keeps `up`'s stdin open for the life of the box; closing it triggers `down`. After teardown, `up` prints:
 

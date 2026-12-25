@@ -32,8 +32,10 @@ pub struct Box {
     pub egress_log: Option<PathBuf>,
     /// The box's generation, which names its run records.
     pub run_id: String,
-    ownership: ownership::Claim,
+    /// Declared before the claim, so it is released before the box's name is
+    /// free: a caller that saw the box end can delete its image.
     _image_lease: nix::fcntl::Flock<std::fs::File>,
+    ownership: ownership::Claim,
     /// The spec's disks, recorded clean once `down` removes the box.
     disks: Vec<Disk>,
     /// Released once `down` succeeds, before the claim's name lock, so a
@@ -620,8 +622,8 @@ impl Box {
             image_ref: image,
             egress_log,
             run_id,
-            ownership: claim,
             _image_lease: image_lease,
+            ownership: claim,
             disks: plan.disks.clone(),
             project,
             proxy: progress.proxy,
