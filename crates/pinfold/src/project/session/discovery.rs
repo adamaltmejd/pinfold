@@ -102,7 +102,7 @@ pub(super) async fn launch_lock(
         if !*noticed {
             *noticed = true;
             forward_diagnostics(
-                "pinfold: waiting for another command to start or join the project box",
+                "pinfold: waiting for another command or home step of the project",
                 signals,
             )
             .await?;

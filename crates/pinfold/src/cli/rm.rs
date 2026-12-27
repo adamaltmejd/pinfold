@@ -33,7 +33,7 @@ pub fn rm(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     let disk_in_use = |what: &str| {
         in_use(
             what,
-            "Wait for a running `disk export` to finish, or end that box, then retry",
+            "Wait for a running `disk export` or `disk resize`, or end the box that holds it, then retry",
         )
     };
     // Held to the end: a box, a start and the home step each hold it shared,
