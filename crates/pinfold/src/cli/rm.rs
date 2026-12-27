@@ -26,16 +26,22 @@ pub fn rm(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
             "project-required: rm needs a project NAME; PINFOLD_PROJECT is not used",
         ));
     };
-    let in_use = |what: &str| {
-        io::Error::other(format!(
-            "project-in-use: {what}; nothing removed. Run `pinfold stop {project}`, or wait for a running `disk export`"
-        ))
+    let in_use = |what: &str, advice: &str| {
+        io::Error::other(format!("project-in-use: {what}; nothing removed. {advice}"))
+    };
+    // Without a box or command of the project, `pinfold stop` ends nothing.
+    let disk_in_use = |what: &str| {
+        in_use(
+            what,
+            "Wait for a running `disk export` or `disk resize`, or end the box that holds it, then retry",
+        )
     };
     // Held to the end: a box, a start and the home step each hold it shared,
     // so the disks and state listed are what goes.
     let Some(_ownership) = ownership::try_project_lock(&project)? else {
         return Err(in_use(
             "a box, a command or the home step of the project runs",
+            &format!("Run `pinfold stop {project}`, or wait for the home step, then retry"),
         ));
     };
     // `disk export` takes no project ownership. Its live claim on a disk
@@ -44,12 +50,17 @@ pub fn rm(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     for (disk, holders) in disk::attachments(None)? {
         for (holder, _) in holders {
             if names.contains(&disk) && ownership::name_alive(&holder)? {
-                return Err(in_use(&format!("box {holder:?} attaches disk {disk:?}")));
+                return Err(disk_in_use(&format!(
+                    "box {holder:?} attaches disk {disk:?}"
+                )));
             }
         }
     }
     if session::retire_dead(&project)? {
-        return Err(in_use("another command holds the project's box"));
+        return Err(in_use(
+            "another command holds the project's box",
+            "Retry when it has finished",
+        ));
     }
 
     let disks: Vec<_> = runtime::list_disks()?
@@ -60,7 +71,7 @@ pub fn rm(project_flag: Option<&str>, args: &[String]) -> io::Result<i32> {
     let check_disks = || {
         for disk in &disks {
             if let Some(detail) = disk::in_use(&disk.name)? {
-                return Err(in_use(&detail));
+                return Err(disk_in_use(&detail));
             }
         }
         Ok(())
