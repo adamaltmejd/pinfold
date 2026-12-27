@@ -250,11 +250,8 @@ fn resize_disk(name: &str, size: &str, json: bool) -> io::Result<i32> {
                     })
                 );
             } else if old_size == new_size {
-                println!(
-                    "Unchanged {} ({})",
-                    terminal_text(name),
-                    human_size(new_size)
-                );
+                // Also a repeat that completed an interrupted resize.
+                println!("{} is {}", terminal_text(name), human_size(new_size));
             } else {
                 println!(
                     "Resized {} ({} -> {})",

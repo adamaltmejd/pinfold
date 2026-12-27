@@ -101,7 +101,11 @@ pub(super) async fn launch_lock(
         }
         if !*noticed {
             *noticed = true;
-            forward_diagnostics("pinfold: waiting for the project box to start", signals).await?;
+            forward_diagnostics(
+                "pinfold: waiting for another command to start or join the project box",
+                signals,
+            )
+            .await?;
         }
         wait_tick(signals, None).await?;
     }
